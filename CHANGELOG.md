@@ -2,6 +2,16 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.13] - 2026-11-28
+
+### New
+- A Subagents button in the tab bar opens the side panel with every running subagent of the tab you look at, stacked top to bottom. Each one keeps a readable height of at least 320 px and has the same header as a pane. When more run than fit, the panel scrolls with the wheel over the headers, and a scrollbar on its edge shows where you are.
+- Zoom works on a subagent in that panel as on a pane: it fills the panel with that subagent, and zooming again brings the others back. Moving focus works across both: right from the rightmost pane enters the stack, up and down step through the subagents and scroll to keep the focused one in view, and left goes back to the pane you came from.
+- Files, Changes, Subagents and Views each have a command you can bind a key to in Herdr's `keys.json`: `anyhost.panel-files`, `anyhost.panel-changes`, `anyhost.panel-subagents` and `anyhost.panel-cmod`.
+
+### Fixed
+- A session anyhost puts to sleep or moves to another machine keeps its place on screen. Its pane stays where it was at its full size, showing that the session sleeps, and the session comes back into that same spot. It used to leave a gap that the pane before it took over.
+
 ## [0.11.12] - 2026-11-27
 
 ### Fixed
