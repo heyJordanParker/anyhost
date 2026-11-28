@@ -1,10 +1,12 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import type { Slot } from './capture.ts'
 import { run } from './claude.ts'
 import { rootsHere } from './device.ts'
 
 export const SESSION_LABEL = 'anyhost.session'
 export const SLEEP_LABEL = 'anyhost.sleep'
+const SLOT_LABEL = 'anyhost.slot'
 const SPACE_LABEL = 'herdr.space'
 const SESSIONS_SLICE = 'anyhost-sessions.slice'
 
@@ -28,8 +30,9 @@ const isTemporary = (cwd: string, roots: { readonly home: string; readonly claud
 
 export const spaceOf = (cwd: string, checkout: string): string => (isTemporary(cwd, rootsHere()) ? 'anyhost-temporary' : checkout === '' ? 'anyhost-none' : `anyhost-w-${hex12(checkout)}`)
 
-export async function openTerminal(cwd: string, session: string, argv: readonly string[], checkout: string, isSubagent: boolean): Promise<string> {
-  const placed = isSubagent ? { [SESSION_LABEL]: session } : { [SPACE_LABEL]: spaceOf(cwd, checkout), 'herdr.tab': session.slice(0, 8), [SESSION_LABEL]: session }
+export async function openTerminal(cwd: string, session: string, argv: readonly string[], checkout: string, isSubagent: boolean, slot: Slot | undefined): Promise<string> {
+  const into = slot === undefined ? { [SPACE_LABEL]: spaceOf(cwd, checkout), 'herdr.tab': session.slice(0, 8) } : { [SPACE_LABEL]: slot.space, 'herdr.tab': slot.tab, [SLOT_LABEL]: slot.pane }
+  const placed = isSubagent ? { [SESSION_LABEL]: session } : { ...into, [SESSION_LABEL]: session }
   const labels = Object.entries(placed).flatMap(([key, value]) => ['--label', `${key}=${value}`])
   const { address } = JSON.parse(await run(inScope([hcHere(), 'run', '--bg', '--json', '--no-parent', '--cwd', cwd, ...labels, '--', ...argv]), { cwd })) as { readonly address: string }
   return address

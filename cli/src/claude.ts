@@ -4,7 +4,9 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentStatus } from '../../relay/protocol.ts'
 import { stateFolder } from './device.ts'
-import { hcPath, killTerminal, labelledTerminals } from './hc.ts'
+import type { Capture } from './capture.ts'
+import { hcPath, labelledTerminals } from './hc.ts'
+import { closeSlot, endTerminal, type End } from './herdr.ts'
 
 const EXIT_MS = Number(process.env['ANYHOST_EXIT_MS'] ?? 10_000)
 
@@ -421,12 +423,20 @@ async function ended(pids: readonly number[]): Promise<void> {
   for (const pid of stuck) if (!(await ends(pid))) throw new Error(`Claude Code, pid ${pid}, still runs ${EXIT_MS / 1000} s after its SIGKILL.`)
 }
 
-export async function stopCopy(claudeHome: string, session: string): Promise<void> {
-  const copies = await copiesOf(claudeHome, session)
+export async function stopCopy(capture: Pick<Capture, 'db' | 'roots'>, session: string, end: End): Promise<boolean> {
+  if (end === 'close') await closeSlot(capture.db, session)
+  const copies = await copiesOf(capture.roots.claudeHome, session)
   const terminals = hcPath() === undefined ? [] : await labelledTerminals(session)
-  for (const terminal of terminals) await killTerminal(terminal).catch((error: unknown) => console.error(`anyhost could not close terminal ${terminal} of ${session}: ${error instanceof Error ? error.message : String(error)}`))
+  for (const terminal of terminals) {
+    const isEnded = await endTerminal(capture.db, session, terminal, end).catch((error: unknown) => {
+      console.error(`anyhost could not close terminal ${terminal} of ${session}: ${error instanceof Error ? error.message : String(error)}`)
+      return true
+    })
+    if (!isEnded) return false
+  }
   await ended(copies)
   rmSync(pausedFile(session), { force: true })
+  return true
 }
 
 const pausedFolder = (): string => join(stateFolder(), 'paused')

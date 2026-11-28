@@ -40,7 +40,10 @@ import trash from '../../herdr/anyhost/icons/trash.svg' with { type: 'text' }
 import undo from '../../herdr/anyhost/icons/undo-2.svg' with { type: 'text' }
 import pane from '../../herdr/anyhost/main.js' with { type: 'text' }
 import placement from '../../herdr/anyhost/mod.json'
+import type { Database } from 'bun:sqlite'
+import { dropSlot, keepSlot, slotOf, type Slot } from './capture.ts'
 import { claudeStart, run } from './claude.ts'
+import { killTerminal, terminalAt } from './hc.ts'
 
 const ICONS: Record<string, string> = {
   'alarm-clock-off.svg': alarmClockOff,
@@ -362,7 +365,44 @@ async function restoreClaude(home: string, was: Installed): Promise<void> {
 
 export const PLACES = ['focus', 'peek', 'tab', 'right', 'down', 'hide'] as const
 export type Place = (typeof PLACES)[number]
-type Shown = { readonly spaces: readonly { readonly tabs: readonly { readonly terminals: readonly { readonly terminal: string; readonly pane: string | null }[] }[] }[] }
+type Shown = { readonly spaces: readonly { readonly id: string; readonly tabs: readonly { readonly id: string; readonly terminals: readonly { readonly terminal: string; readonly pane: string | null }[] }[] }[] }
+
+export type End = 'close' | 'leave' | 'sleep'
+
+async function holdSlot(session: string, terminal: string): Promise<Slot | null | undefined> {
+  const app = herdrApp()
+  if (app === undefined || !(await terminalAt(terminal))?.labels['herdr.space']) return null
+  const shown = await run([app, 'ls']).then((listed) => JSON.parse(listed) as Shown, () => undefined)
+  if (shown === undefined) return undefined
+  for (const space of shown.spaces) {
+    for (const tab of space.tabs) {
+      const pane = tab.terminals.find((each) => each.terminal === terminal)?.pane ?? null
+      if (pane === null) continue
+      const split = JSON.parse(await run([app, 'do', 'pane.split', JSON.stringify({ pane, direction: 'right', mod: 'anyhost', props: { view: 'slot', session } })])) as { readonly pane: string }
+      await run([app, 'do', 'pane.swap', JSON.stringify({ pane: split.pane, target: pane })])
+      return { space: space.id, tab: tab.id, pane: split.pane }
+    }
+  }
+  return null
+}
+
+export async function endTerminal(db: Database, session: string, terminal: string, end: End): Promise<boolean> {
+  if (end !== 'close') {
+    const slot = await holdSlot(session, terminal).catch((error: unknown) => void console.error(`${new Date().toISOString()} anyhost could not keep the pane of ${session.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`))
+    if (slot === undefined && end === 'sleep') return false
+    if (slot) keepSlot(db, session, slot)
+  }
+  await killTerminal(terminal)
+  return true
+}
+
+export async function closeSlot(db: Database, session: string): Promise<void> {
+  const slot = slotOf(db, session)
+  if (slot === undefined) return
+  dropSlot(db, session)
+  const app = herdrApp()
+  if (app !== undefined) await run([app, 'do', 'pane.close', JSON.stringify({ pane: slot.pane })]).catch((error: unknown) => console.error(`${new Date().toISOString()} anyhost could not close the pane of ${session.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`))
+}
 
 const VIEW = 'export PATH="$HOME/.local/bin:$PATH"; hc label "$HC_TERMINAL_ID" "anyhost.view=$1"; exec hc attach "$2"'
 

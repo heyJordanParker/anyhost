@@ -181,6 +181,7 @@ function makeTables(db: Database): void {
   db.run('create table if not exists borrowed_claims (session text primary key)')
   db.run("create table if not exists relay_reads (key text primary key, status integer not null, etag text not null default '', bytes blob not null default x'')")
   db.run('create table if not exists kept_answers (name text primary key, json text not null)')
+  db.run('create table if not exists slots (session text primary key, space text not null, tab text not null, pane text not null)')
   db.run('insert into holders_changed (changed) select 0 where not exists (select 1 from holders_changed)')
   db.transaction(() => {
     for (const migration of MIGRATIONS.flat()) {
@@ -653,6 +654,20 @@ export const journalOf = (db: Database, session: string): Journal | undefined =>
 }
 
 export const workingFolderOf = (db: Database, session: string): string => db.query<{ cwd: string }, [string]>('select cwd from sessions where id = ?').get(session)?.cwd ?? ''
+
+export type Slot = { readonly space: string; readonly tab: string; readonly pane: string }
+
+export const slotOf = (db: Database, session: string): Slot | undefined => db.query<Slot, [string]>('select space, tab, pane from slots where session = ?').get(session) ?? undefined
+
+export function keepSlot(db: Database, session: string, slot: Slot): void {
+  db.query('insert into slots (session, space, tab, pane) values (?, ?, ?, ?) on conflict (session) do update set space = excluded.space, tab = excluded.tab, pane = excluded.pane').run(session, slot.space, slot.tab, slot.pane)
+}
+
+export function dropSlot(db: Database, session: string): void {
+  db.query('delete from slots where session = ?').run(session)
+}
+
+export const slotsHere = (db: Database): Record<string, string> => Object.fromEntries(db.query<{ pane: string; session: string }, []>('select pane, session from slots').all().map(({ pane, session }) => [pane, session]))
 
 export async function sessionsOf(capture: Capture, path: string): Promise<{ readonly session: string; readonly tool: Tool }[]> {
   const state = codexState(capture.roots)

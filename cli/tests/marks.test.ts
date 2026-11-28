@@ -201,23 +201,24 @@ test('the shelves, the unfolded subagents and the closed sessions an older anyho
   expect(preferences).toEqual({ shelves: { working: true, settled: true }, closed: { newest: 2, older: 1 } })
 }, 60_000)
 
-test("a machine's windows live in its own object: two writers patch their own fields of one window, null deletes it, and the window layouts an older anyhost kept as preferences become windows at the next start", async () => {
+test("a machine's windows live in its own object: two writers patch their own fields of one window, null deletes it, and at the next start the window layouts an older anyhost kept as preferences become windows and the pane trees it saved leave them", async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
   const listed = async (): Promise<{ windows: Record<string, unknown>; preferences: Record<string, unknown> }> => (await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as { windows: Record<string, unknown>; preferences: Record<string, unknown> }
   const on = (changes: object[]) => anyhostOn(laptop.env, ['organize', JSON.stringify(changes)])
-  const panes = { split: 'right', children: [{ session: 'a1' }, { session: 'a3' }] }
 
   const written = await Promise.all([
-    on([{ op: 'window', id: 'a1', fields: { space: 'anyhost-w-1', index: 0, panes } }]),
-    on([{ op: 'window', id: 'a1', fields: { layout: { mode: 'master', side: 'left', ratio: 0.6, offset: 0 }, zoomed: null } }]),
-    on([{ op: 'window', id: 'gone', fields: { space: 'anyhost-w-1', index: 1 } }]),
+    on([{ op: 'window', id: 'a1', fields: { zoomed: 't2' } }]),
+    on([{ op: 'window', id: 'a1', fields: { layout: { mode: 'master', side: 'left', ratio: 0.6, offset: 0 } } }]),
+    on([{ op: 'window', id: 'gone', fields: { zoomed: null } }]),
   ])
   await on([{ op: 'window', id: 'gone', fields: null }])
   const windows = (await listed()).windows
   const keys = await relay.keys('windows/')
 
   await on([
+    { op: 'window', id: 'c1', fields: { space: 'anyhost-w-3', index: 0, panes: { session: 'c1' }, layout: { mode: 'tabs' } } },
+    { op: 'window', id: 'c2', fields: { space: 'anyhost-w-3', index: 1, panes: { session: 'c2' } } },
     { op: 'prefer', key: `tabOrder@${LAPTOP.id}`, value: { 'anyhost-w-2': ['b1', 'b2'] } },
     { op: 'prefer', key: `tabLayouts@${LAPTOP.id}`, value: { b1: { split: 'down', children: [{ session: 'b1' }, { session: 'b2' }] } } },
     { op: 'prefer', key: `windows@${LAPTOP.id}`, value: { b1: { mode: 'grid', side: 'left', ratio: 0.6, offset: 0, zoomed: 't4', order: [] } } },
@@ -239,9 +240,9 @@ test("a machine's windows live in its own object: two writers patch their own fi
   const moved = await movedOn()
 
   expect(written.map(({ code }) => code)).toEqual([0, 0, 0])
-  expect(windows).toEqual({ a1: { space: 'anyhost-w-1', index: 0, panes, layout: { mode: 'master', side: 'left', ratio: 0.6, offset: 0 }, zoomed: null } })
+  expect(windows).toEqual({ a1: { layout: { mode: 'master', side: 'left', ratio: 0.6, offset: 0 }, zoomed: 't2' } })
   expect(keys).toEqual([`windows/${LAPTOP.id}.json`])
-  expect(moved.windows['b1']).toEqual({ space: 'anyhost-w-2', index: 0, panes: { split: 'down', children: [{ session: 'b1' }, { session: 'b2' }] }, layout: { mode: 'grid', side: 'left', ratio: 0.6, offset: 0, order: [] }, zoomed: 't4' })
+  expect(moved.windows).toEqual({ a1: { layout: { mode: 'master', side: 'left', ratio: 0.6, offset: 0 }, zoomed: 't2' }, b1: { layout: { mode: 'grid', side: 'left', ratio: 0.6, offset: 0, order: [] }, zoomed: 't4' }, c1: { layout: { mode: 'tabs' } } })
   expect(Object.keys(moved.preferences).filter((key) => key.includes('@'))).toEqual([])
 }, 90_000)
 

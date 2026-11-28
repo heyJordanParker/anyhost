@@ -3,7 +3,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { AgentStatus, Delivered, DeviceRef, Message, Offline, Routed } from '../../relay/protocol.ts'
 import type { Activity, Shown } from './activity.ts'
-import { captureAgainFrom, chainOf, changedFiles, checkoutOf, checkoutOfEntry, framesOf, holdHere, isDeleted, journalOf, journalPrefix, sealJournal, startCode, stopJournal, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
+import { captureAgainFrom, chainOf, changedFiles, checkoutOf, checkoutOfEntry, dropSlot, framesOf, holdHere, slotOf, isDeleted, journalOf, journalPrefix, sealJournal, startCode, stopJournal, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim, type Placement } from './claims.ts'
 import { claudeStart, pauseCopy, pausedSessions, recordedSessions, resumeArgv, resumedOf, resumeCopy, run, statusOf, statusOfRecord, stopCopy, whenSessions, type OnRecordsChange, type RunningSession } from './claude.ts'
 import { devicesOf, otherMachine } from './device.ts'
@@ -310,7 +310,7 @@ async function drainTo(capture: Capture, session: string, target: DeviceRef, her
     const holder = error instanceof HeldElsewhere ? error.holder.name : (journalOf(capture.db, session)?.holder ?? '')
     if (holder !== '') {
       await want(relay, session, '', { if: target.id }).catch((failure: unknown) => console.error(`${stamp()} anyhost could not drop the move of ${session}: ${messageOf(failure)}`))
-      await stopCopy(roots.claudeHome, session).catch((failure: unknown) => console.error(`${stamp()} anyhost could not stop the paused copy of ${session}: ${messageOf(failure)}`))
+      await stopCopy(capture, session, 'leave').catch((failure: unknown) => console.error(`${stamp()} anyhost could not stop the paused copy of ${session}: ${messageOf(failure)}`))
       return say('failed', `${holder} took ${id} over during the move, so it continues there.`)
     }
     holdHere(capture.db, session)
@@ -333,7 +333,7 @@ export function placeSession(capture: Capture, session: string, here: MoveHere):
 }
 
 async function reconcile(capture: Capture, session: string, here: MoveHere): Promise<void> {
-  const { relay, device, roots } = capture
+  const { relay, device } = capture
   const placement = capture.holders.placementOf(session)
   const moving = here.moves.get(session)
   const isPaused = pausedSessions().includes(session)
@@ -357,7 +357,7 @@ async function reconcile(capture: Capture, session: string, here: MoveHere): Pro
   if (moving !== undefined && !isFinal(moving) && moving.step !== 'moving') return
   const to = moving?.to ?? 'The other machine'
   if (!isHere(placement.device) && placement.wanted === '') {
-    await stopCopy(roots.claudeHome, session)
+    await stopCopy(capture, session, 'leave')
     const took = moving === undefined || moving.handedAt === 0 ? '' : ` in ${((Date.now() - moving.handedAt) / 1000).toFixed(1)} s`
     here.onStatusElsewhere(placement.device, session, 'idle')
     return sayOn(moving, 'moved', `${(await devicesOf(relay)).get(placement.device)?.name ?? placement.device} restored ${id}${took} and runs it.`)
@@ -406,17 +406,17 @@ async function takeSession(capture: Capture, session: string, trusted: boolean, 
   let isOpened = false
   try {
     console.error(`${stamp()} ${device.name} takes ${session} over.`)
-    await stopCopy(roots.claudeHome, session)
+    await stopCopy(capture, session, 'leave')
     const { session: listed, cwd } = await restore(capture, session, { take: true, if: { gone: true }, checkouts: here.checkouts, isMove: true })
     if (trusted) await trustHere(capture, await trustToWrite(capture, cwd), "the machine it moved from trusts the session's folder")
     const [tail, checkout] = await Promise.all([newestTail(capture, listed.id), checkoutAt(capture, listed.id, cwd)])
-    await openTerminal(cwd, listed.id, claudeOf(capture, listed.id, tail), checkout, isSubagentOf(capture, listed.id))
+    await openInSlot(capture, listed.id, cwd, claudeOf(capture, listed.id, tail), checkout)
     isOpened = true
     const running = await whenSessions(roots.claudeHome, (sessions) => sessions.find((entry) => entry.sessionId === listed.id), RUNNING_MS, here.onRecordsChange)
     if (running === undefined) throw new Error(`Claude Code listed the session ${listed.id.slice(0, 8)} running on ${device.name} no ${RUNNING_MS / 1000} s after its start`)
     console.error(`${stamp()} ${device.name} runs ${listed.id} in a terminal of herdr-core in ${cwd}.`)
   } catch (error) {
-    if (isOpened) await stopCopy(roots.claudeHome, session).catch((failure: unknown) => console.error(`${stamp()} ${device.name} could not stop the copy it started of ${session}: ${messageOf(failure)}`))
+    if (isOpened) await stopCopy(capture, session, 'leave').catch((failure: unknown) => console.error(`${stamp()} ${device.name} could not stop the copy it started of ${session}: ${messageOf(failure)}`))
     throw error
   }
 }
@@ -484,7 +484,7 @@ async function startIn(capture: Capture, cwd: string, prompt: string, here: Move
   let isOpened = false
   try {
     const [isTrusted, checkout] = await Promise.all([trusts(capture, cwd), checkoutAt(capture, session, cwd)])
-    await openTerminal(cwd, session, claudeStart(['claude', '--session-id', session], false), checkout, parent.session !== '')
+    await openTerminal(cwd, session, claudeStart(['claude', '--session-id', session], false), checkout, parent.session !== '', undefined)
     isOpened = true
     const running = whenSessions(roots.claudeHome, (sessions) => sessions.find((entry) => entry.sessionId === session), isTrusted ? RUNNING_MS : TRUST_ANSWER_MS, here.onRecordsChange)
     if (!isTrusted) {
@@ -494,7 +494,7 @@ async function startIn(capture: Capture, cwd: string, prompt: string, here: Move
     await begin(await running)
     return session
   } catch (error) {
-    if (isOpened) await stopCopy(roots.claudeHome, session).catch((failure: unknown) => console.error(`${stamp()} ${device.name} could not stop the session ${session} it started: ${messageOf(failure)}`))
+    if (isOpened) await stopCopy(capture, session, 'close').catch((failure: unknown) => console.error(`${stamp()} ${device.name} could not stop the session ${session} it started: ${messageOf(failure)}`))
     throw error
   }
 }
@@ -616,18 +616,24 @@ async function placeInTerminal(capture: Capture, session: string, here: MoveHere
   const placed = await placeHere(capture, session, here, status, run)
   const argv = claudeOf(capture, session, placed.tail)
   const [checkout] = await Promise.all([checkoutAt(capture, session, placed.cwd), trustHere(capture, placed.trust, 'the session ran there')])
-  return await openTerminal(placed.cwd, session, argv, checkout, isSubagentOf(capture, session))
+  return await openInSlot(capture, session, placed.cwd, argv, checkout)
 }
 
 const isSubagentOf = (capture: Capture, session: string): boolean => (sharedIn(capture.relay.cached([SHARED_KEY])[0]).parents[session] ?? '') !== ''
 
+async function openInSlot(capture: Capture, session: string, cwd: string, argv: readonly string[], checkout: string): Promise<string> {
+  const address = await openTerminal(cwd, session, argv, checkout, isSubagentOf(capture, session), slotOf(capture.db, session))
+  dropSlot(capture.db, session)
+  return address
+}
+
 async function placeHere(capture: Capture, session: string, here: MoveHere, status: AgentStatus | undefined, read: LastRun): Promise<LastRun> {
-  const { db, roots } = capture
+  const { db } = capture
   const id = session.slice(0, 8)
   if ((journalOf(db, session)?.tool ?? 'claude') !== 'claude') throw new Error(`anyhost runs Claude Code sessions in herdr-core, and ${id} is a Codex session.`)
   if (status !== undefined) {
     await untilSettledIdle(capture, session, here)
-    await stopCopy(roots.claudeHome, session)
+    await stopCopy(capture, session, 'leave')
   }
   const run = status === undefined ? read : await lastRunHere(capture, session)
   const holder = capture.holders.known().get(session)
@@ -794,7 +800,7 @@ async function deleteHere(capture: Capture, asked: string, here: MoveHere): Prom
   }
   const journal = journalOf(db, session)
   if (journal === undefined) throw new Error(`${session.slice(0, 8)} has no files on ${device.name}.`)
-  await stopCopy(roots.claudeHome, session)
+  await stopCopy(capture, session, 'close')
   const owned = db.query<{ path: string }, [string]>("select path from files where session = ? and sha256 != ''").all(session).map(({ path }) => path).filter((path) => {
     const owner = ownerOf(path, roots)
     return owner !== undefined && 'session' in owner && owner.session === session
@@ -876,7 +882,7 @@ export async function receiveReleased(capture: Capture, session: string, holder:
   await whenSessions(roots.claudeHome, (sessions) => (sessions.find((entry) => entry.sessionId === session)?.status === 'busy' ? undefined : true), Infinity, here.onRecordsChange)
   const held = capture.holders.known().get(session)
   if (held === undefined || held === device.id) return
-  await stopCopy(roots.claudeHome, session).then(
+  await stopCopy(capture, session, 'leave').then(
     () => console.error(`${stamp()} ${holder} took ${session} over, so ${device.name} stopped its copy here.`),
     (error: unknown) => console.error(`${stamp()} ${holder} took ${session} over, and ${device.name} could not stop its copy: ${messageOf(error)}`),
   )

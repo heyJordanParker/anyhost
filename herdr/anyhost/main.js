@@ -1,6 +1,6 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
-import { agents, appHome, closeOverlay, exec, focused, hc, home, keys, layout, machines, nextCommand, notify, openOverlay, panes, pickFolder, props, readTextFile, run, setAgentOrder, setShared, shared, spaces, terminals, theme, updates, window, writeTextFile } from "herdr";
+import { agents, appHome, closeOverlay, exec, focused, hc, home, keys, layout, machines, nextCommand, notify, openOverlay, panes, pickFolder, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window, writeTextFile } from "herdr";
 import { createHash } from "crypto";
 
 const REFRESH_MS = 30_000;
@@ -28,6 +28,7 @@ const CHANGED = "anyhost.changed";
 const WORKSPACES = "anyhost.workspaces";
 const WANTED = "anyhost.wanted";
 const PRESENTED = "anyhost.presented";
+const STACK = "anyhost.subagents";
 const STICKY = "anyhost.sticky";
 const WINDOWS = "anyhost.windows";
 const STATUS_WORDS = "anyhost.statusWords";
@@ -43,6 +44,7 @@ const MODES = [
 const PANELS = [
   ["files", "Files", "mods/files/file"],
   ["changes", "Changes", "mods/changes/changes"],
+  ["subagents", "Subagents", `${OWN}/rows-2`],
   ["cmod", "Views", `${OWN}/blocks`],
 ];
 const TILED = new Set(["scroll", "master", "dwindle", "grid", "stack"]);
@@ -97,10 +99,13 @@ const RATIO_MOST = 0.8;
 const RATIO_LEAST = 0.2;
 const SCROLL_WIDTH = 560;
 const TILE_WIDTH = 420;
+const SUBAGENT_LEAST = 320;
+const WHEEL_STEP = 48;
 const CLOSED_MOST = 20;
 const RETIRED = ["anyhost.scope", "anyhost.projectSpace", "anyhost.moving", "anyhost.menu", "anyhost.views", "anyhost.projectMachine", "anyhost.ask", "anyhost.reveal", "anyhost.openingSpace", "anyhost.discarded", "anyhost.undo", "anyhost.undone"];
 const SESSION_LABEL = "anyhost.session";
 const VIEW_LABEL = "anyhost.view";
+const SLOT_LABEL = "anyhost.slot";
 const NONE = "none";
 const SLEEP_LABEL = "anyhost.sleep";
 const ALL = "all";
@@ -256,18 +261,6 @@ const hasWorktrees = (key) => key !== NONE && key !== TEMPORARY;
 const spaceOf = (key, checkout) => (key === TEMPORARY ? "anyhost-temporary" : key === NONE ? "anyhost-none" : `anyhost-w-${hex12(checkout)}`);
 const isWorkspace = (space) => space === "anyhost-temporary" || space === "anyhost-none" || space.startsWith("anyhost-w-");
 const placedSpace = (on, id) => (on ? `${on}/${id}` : id);
-const stripOf = (pills, discarded) => {
-  const after = new Map();
-  for (const session of discarded) after.set(session.after, [...(after.get(session.after) ?? []), session]);
-  const placed = new Set();
-  const take = (key) => (after.get(key) ?? []).map((session) => (placed.add(session.key), { discarded: session }));
-  const strip = take("");
-  pills.forEach((pill, i) => {
-    strip.push({ pill, i });
-    for (const key of pill.sessions) strip.push(...take(key));
-  });
-  return [...strip, ...discarded.filter((session) => !placed.has(session.key)).map((session) => ({ discarded: session }))];
-};
 const byKey = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 const sameWorktree = (a, b) => Boolean(a) && Boolean(b) && a.machine === b.machine && a.folder === b.folder;
 const tildeOf = (path, homeFolder) => (homeFolder && isUnder(path, homeFolder) ? `~${path.slice(homeFolder.length)}` : path);
@@ -491,7 +484,6 @@ const enqueue = ({ changes = {}, ops = [], run = [], failed = "anyhost could not
   return id;
 };
 const isHeld = (entry, now = Date.now()) => entry.hold !== undefined && entry.sent === undefined && (now - entry.at < TOAST_MS || (shared(TOASTS) ?? []).some((x) => x.hold === entry.hold));
-const heldKeys = () => new Set(queued().filter(([, entry]) => isHeld(entry)).flatMap(([, entry]) => Object.keys(entry.changes)));
 const heldArchiveOf = (key) => queued().find(([, entry]) => isHeld(entry) && entry.changes[key]?.archived === true)?.[1].hold ?? null;
 const undoHeld = (hold) => {
   const outbox = outboxOf();
@@ -590,29 +582,6 @@ const splitInto = (addresses, side, target = focused()?.pane) => {
   for (const terminal of addresses) run("terminal.park", { terminal });
   setShared(SPLIT, { terminals: addresses, side, target, stage: "parked" });
 };
-const LAYOUT_DOC = `printf '%s\\n' '{"jsonrpc":"2.0","id":1,"method":"doc.get","params":{"name":"herdr-app"}}' | PATH="$HOME/.local/bin:$PATH" hc connect`;
-const readLayoutDoc = async () => {
-  const read = await exec("sh", ["-c", LAYOUT_DOC], { timeout: 10_000 });
-  if (read.code !== 0) throw new Error(read.stderr.trim() || `hc connect exited with ${read.code}`);
-  return JSON.parse(read.stdout.split("\n").find((line) => line.trim() !== "") ?? "{}").result?.value ?? {};
-};
-const sessionTree = (node, sessionAt) => {
-  if (!node) return null;
-  if (node.type === "block") {
-    const session = sessionAt.get(node.content?.terminal);
-    return session ? { session } : null;
-  }
-  const children = (node.children ?? []).map((child) => sessionTree(child, sessionAt)).filter(Boolean);
-  if (children.length < 2) return children[0] ?? null;
-  return { split: node.type === "column" ? "down" : "right", children };
-};
-const leavesOf = (tree) => (tree.session ? [tree.session] : tree.children.flatMap(leavesOf));
-const panesOfTab = (tab, sessionAt) => {
-  const sessions = [...new Set(panes().filter((p) => p.tab === tab && p.terminal).map((p) => sessionAt.get(p.terminal)).filter(Boolean))];
-  return sessions.length === 0 ? null : sessions.length === 1 ? { session: sessions[0] } : { split: "right", children: sessions.map((session) => ({ session })) };
-};
-const placementsOf = (tree) =>
-  tree.session ? [] : tree.children.flatMap((child, i) => [...(i === 0 ? [] : [{ session: leavesOf(child)[0], anchor: leavesOf(tree.children[i - 1])[0], side: tree.split }]), ...placementsOf(child)]);
 const stepSplit = () => {
   const split = shared(SPLIT);
   if (!split) return;
@@ -780,31 +749,6 @@ const reachOf = (machine) => {
   return pulse.all.machines.find((m) => m.name === machine)?.on ?? null;
 };
 const targetOf = (r) => ({ key: r.key, title: r.title, tool: r.tool ?? r.session?.tool ?? r.harness ?? "claude", machine: r.machine, space: r.space, checkout: r.checkout ?? null, address: r.address ?? null, archived: Boolean(r.archived), deleted: Boolean(r.deleted), isRemote: Boolean(r.isRemote), isChild: Boolean(r.isChild) });
-const liveTabs = () => new Set(spaces().flatMap((sp) => sp.tabs.map((x) => x.id)));
-const awakeSessions = () => new Set(terminals().filter((x) => x.state === "live").map((x) => x.labels?.[SESSION_LABEL]).filter(Boolean));
-const sleptSessionOf = (key) => {
-  const facts = shared(PULSE)?.sessions?.[key];
-  return facts && !facts.address && sleptWindows().some((w) => w.sessions.includes(key)) ? facts : null;
-};
-const sleptLayoutOf = (key) => {
-  const live = liveTabs();
-  const found = Object.entries(windowsNow()).find(([id, w]) => !live.has(id) && w.panes && leavesOf(w.panes).includes(key));
-  return found ? { tab: found[0], tree: found[1].panes } : null;
-};
-const sleptWindows = () => {
-  const facts = shared(PULSE)?.sessions ?? {};
-  const live = liveTabs();
-  const awake = awakeSessions();
-  const records = Object.entries(windowsNow());
-  return records.flatMap(([id, w]) => {
-    if (live.has(id) || !w.panes || !w.space) return [];
-    const asleep = leavesOf(w.panes).filter((key) => facts[key] && !awake.has(key));
-    if (asleep.length === 0) return [];
-    const r = facts[asleep[0]];
-    const before = records.filter(([other, o]) => live.has(other) && o.space === w.space && o.panes && (o.index ?? 0) < (w.index ?? 0)).sort(([, a], [, b]) => b.index - a.index)[0];
-    return [{ id, key: asleep[0], sessions: asleep, title: r.title, harness: r.tool, after: before ? leavesOf(before[1].panes)[0] : "", space: w.space }];
-  });
-};
 const openStepOf = (s, on) =>
   s.tool === "claude"
     ? { args: ["open", s.key, "--json"], timeout: LONG_MS, on: on || null }
@@ -818,15 +762,10 @@ const openSession = (s, how = {}) => {
   const on = reachOf(s.machine);
   const space = on === null ? null : placedSpace(on, s.space);
   if (space !== null && workspaceOf(space).mode === "board") changeWorkspace(space, { mode: "tabs" });
-  const slept = s.address || on !== "" ? null : sleptLayoutOf(s.key);
   const now = Date.now();
   setShared(OPENED, { ...Object.fromEntries(Object.entries(shared(OPENED) ?? {}).filter(([, at]) => now - at < OPEN_QUIET_MS)), [s.key]: now });
   if (!s.address) startOpening(s, on ?? "");
-  for (const key of slept ? leavesOf(slept.tree) : []) {
-    const other = key === s.key ? null : sleptSessionOf(key);
-    if (other) startOpening(other, "");
-  }
-  want({ session: s.key, space, title: s.title, machine: s.machine, folder: s.checkout, ...(slept && how.act === undefined ? { layout: { from: slept.tab, steps: placementsOf(slept.tree) } } : {}), ...how });
+  want({ session: s.key, space, title: s.title, machine: s.machine, folder: s.checkout, ...how });
 };
 const startSession = (machine, folder, on, failed, space = null, project = null) => {
   if (on !== null) want({ starting: true, space, title: "New session", machine, folder, project });
@@ -855,6 +794,69 @@ const presentTerminal = (r, address, shape) => {
   const placed = shape === "full" ? { width: 1, height: 1, at: { x: 0, y: 0 } } : { width: POPUP_SHARE, height: POPUP_SHARE };
   setShared(PRESENTED, { ...shown, shape, overlay: openOverlay({ kind: "window", key: `anyhost-${shape}`, ...placed, layout: presentedLayout(shown, shape) }) });
 };
+const panelShown = (tree = layout()) => {
+  const panel = find(tree, "panel");
+  return panel && !panel.hidden ? (find(tree, "panel-body")?.active ?? null) : null;
+};
+const togglePanel = (id) => {
+  if (panelShown() === id) return run("layout.hide", { id: "panel" });
+  run("layout.select", { stack: "panel-body", child: id });
+  run("layout.show", { id: "panel" });
+};
+const stackOf = () => ({ height: 0, offset: 0, zoomed: null, target: null, count: 0, ...shared(STACK) });
+const changeStack = (change) => {
+  const now = stackOf();
+  if (Object.entries(change).some(([field, value]) => now[field] !== value)) setShared(STACK, { ...now, ...change });
+};
+const stackShown = (stack) => (stack.zoomed ? 1 : Math.max(1, Math.floor(stack.height / SUBAGENT_LEAST)));
+const subagentsOf = (tab) => {
+  const ps = panes();
+  const paned = new Set(ps.filter((p) => p.terminal).map((p) => p.terminal));
+  const tree = new Set(ps.filter((p) => p.tab === tab && p.terminal).map((p) => p.terminal));
+  const found = [];
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const x of terminals()) {
+      if (x.state !== "live" || tree.has(x.address) || !tree.has(x.parent) || paned.has(x.address)) continue;
+      tree.add(x.address);
+      found.push(x.address);
+      grew = true;
+    }
+  }
+  return found;
+};
+const stackIdOf = (terminal) => `subagent-${terminal.replace(/[^a-z0-9]/gi, "-")}`;
+const stackTerminals = (tree = layout()) => shownTerminalsIn(find(tree, "subagents"));
+const panelTerminals = (tree = layout()) => (panelShown(tree) === null ? [] : shownTerminalsIn(find(tree, "panel-body")));
+const paneLook = () => {
+  const frame = find(layout(), "main")?.content?.pane ?? {};
+  return { background: frame.background, radius: frame.radius, border: frame.border, ...(frame.focus ? { focus: { border: frame.focus } } : {}) };
+};
+const stackLayout = (list, stack, look, header) => {
+  const rail = { id: "subagents-rail", type: "block", content: { mod: "anyhost", props: { view: "subagents" } } };
+  if (list.length === 0) return { id: "subagents", type: "row", resizable: false, children: [rail] };
+  const shown = list.includes(stack.zoomed) ? [stack.zoomed] : list.slice(stack.offset, stack.offset + stackShown(stack));
+  const pair = (terminal) => ({
+    id: stackIdOf(terminal),
+    type: "column",
+    resizable: false,
+    ...look,
+    children: [
+      { id: `${stackIdOf(terminal)}-bar`, type: "block", size: { px: header }, content: { mod: "anyhost", props: { view: "subagent", terminal } } },
+      { id: `${stackIdOf(terminal)}-terminal`, type: "block", content: { terminal } },
+    ],
+  });
+  return {
+    id: "subagents",
+    type: "row",
+    resizable: false,
+    children: [
+      { id: "subagents-list", type: "column", gap: UI.space.sm, resizable: false, children: shown.map(pair) },
+      { ...rail, size: { px: UI.space.sm } },
+    ],
+  };
+};
+const zoomStacked = (terminal) => changeStack({ zoomed: stackOf().zoomed === terminal ? null : terminal, target: terminal });
 
 const tileIdOf = (terminal) => `tile-${terminal.replace(/[^a-z0-9]/gi, "-")}`;
 const tileOf = (terminal, look) => ({ id: tileIdOf(terminal), type: "block", content: { terminal }, ...look });
@@ -969,8 +971,9 @@ export default class Anyhost extends View {
     if (view === "tags") return this.initTags(cx);
     if (view === "new") return this.initNew(cx);
     if (view === "machines") return this.initMachines(cx);
-    if (view === "remove" || view === "confirm" || view === "present" || view === "pane") return;
+    if (view === "remove" || view === "confirm" || view === "present" || view === "pane" || view === "slot") return;
     if (view === "drop") return this.initDrop();
+    if (view === "subagent" || view === "subagents") return this.initStack(cx);
     if (view === "palette") return this.initPalette(cx);
     if (view === "tabs") return this.initTabs(cx);
     if (view === "worktree") return this.initWorktree(cx);
@@ -1009,6 +1012,9 @@ export default class Anyhost extends View {
     if (view === "present") return this.renderPresent(t);
     if (view === "drop") return this.renderDrop(t);
     if (view === "pane") return this.renderPane(t);
+    if (view === "subagent") return this.renderSubagent(t);
+    if (view === "subagents") return this.renderStack(t);
+    if (view === "slot") return this.renderSlot(t);
     if (view === "worktree") return this.renderWorktree(t);
     return this.renderInbox(t, cx)
       .on_mouse_move((e, cx) => {
@@ -1459,10 +1465,10 @@ export default class Anyhost extends View {
     this.readAt = readAt;
     this.snapshotAt = Math.max(this.snapshotAt, askedAt);
     if (isSame) return false;
-    const { here = "", machines: devices = [], agents: sessions, settleAfterDays = null, projectNames = {}, projectOrder = [], pinOrder = [], lastMachine, tags = {}, stages = [], worktreeOrder = {}, preferences = {}, windows = {}, version } = read;
+    const { here = "", machines: devices = [], agents: sessions, settleAfterDays = null, projectNames = {}, projectOrder = [], pinOrder = [], lastMachine, tags = {}, stages = [], worktreeOrder = {}, preferences = {}, windows = {}, slots = {}, version } = read;
     this.version = version;
     this.listed = listed;
-    this.snapshot = { here, devices, sessions, settleAfterDays, projectNames, projectOrder, pinOrder, lastMachine, tags, stages, worktreeOrder, preferences, windows };
+    this.snapshot = { here, devices, sessions, settleAfterDays, projectNames, projectOrder, pinOrder, lastMachine, tags, stages, worktreeOrder, preferences, windows, slots };
     this.data = this.snapshot;
     this.outboxSeen = "";
     this.devices = new Map(devices.map((d) => [d.name, d]));
@@ -1980,8 +1986,9 @@ export default class Anyhost extends View {
       return { key: p.key, name: p.name, defaultName: p.defaultName, isNamed: p.isNamed, ...this.countsOf(p.rows), worktrees: hasWorktrees(p.key) ? this.worktreesOf(p) : [], machines: onMachines, checkouts, newest: p.newest, unread };
     });
     const order = this.orderNow();
+    const slotted = new Set(Object.values(this.data.slots));
     listed.sort((a, b) => placeIn(order, a.key) - placeIn(order, b.key) || b.newest - a.newest);
-    return { here, device: this.data.here, adopted: this.adopted, projectOrder: order, pinOrder: this.pinOrderNow(), all: { ...this.countsOf(counted), machines: machinesListed }, projects: listed, workspaces: this.workspacesOf(rows), sessions: Object.fromEntries(rows.filter((r) => r.address || (!r.isChild && OPEN_SECTIONS.has(r.section))).map((r) => [r.key, this.factsOf(r)])), closed: closedKeys().map((key) => rows.find((r) => r.key === key)).filter((r) => r?.archived && !r.deleted).map((r) => this.factsOf(r)), tags: this.data.tags, stages: this.data.stages, tagUses: Object.fromEntries(Object.keys(this.data.tags).map((id) => [id, rows.filter((r) => r.tags.includes(id)).map((r) => r.key)])), targets: this.data.devices.filter((d) => d.id !== this.data.here && d.connected).map((d) => d.name), settleAfterDays: this.data.settleAfterDays, pinned: this.pinnedOf(rows.filter((r) => r.section === "pinned")).map((r) => ({ key: r.key, title: r.title, harness: r.harness, state: r.state, space: this.onOf(r.machine) === null ? null : placedSpace(this.onOf(r.machine), r.space) })), known: [...new Map(rows.filter((r) => !r.deleted && r.projectKey !== TEMPORARY).map((r) => [r.projectKey, { key: r.projectKey, name: r.projectName }])).values()] };
+    return { here, device: this.data.here, adopted: this.adopted, projectOrder: order, pinOrder: this.pinOrderNow(), all: { ...this.countsOf(counted), machines: machinesListed }, projects: listed, workspaces: this.workspacesOf(rows), slots: this.data.slots, sessions: Object.fromEntries(rows.filter((r) => r.address || slotted.has(r.key) || (!r.isChild && OPEN_SECTIONS.has(r.section))).map((r) => [r.key, this.factsOf(r)])), closed: closedKeys().map((key) => rows.find((r) => r.key === key)).filter((r) => r?.archived && !r.deleted).map((r) => this.factsOf(r)), tags: this.data.tags, stages: this.data.stages, tagUses: Object.fromEntries(Object.keys(this.data.tags).map((id) => [id, rows.filter((r) => r.tags.includes(id)).map((r) => r.key)])), targets: this.data.devices.filter((d) => d.id !== this.data.here && d.connected).map((d) => d.name), settleAfterDays: this.data.settleAfterDays, pinned: this.pinnedOf(rows.filter((r) => r.section === "pinned")).map((r) => ({ key: r.key, title: r.title, harness: r.harness, state: r.state, space: this.onOf(r.machine) === null ? null : placedSpace(this.onOf(r.machine), r.space) })), known: [...new Map(rows.filter((r) => !r.deleted && r.projectKey !== TEMPORARY).map((r) => [r.projectKey, { key: r.projectKey, name: r.projectName }])).values()] };
   }
 
 
@@ -2316,7 +2323,6 @@ export default class Anyhost extends View {
     this.reported = null;
     this.reportedAt = 0;
     this.moves = new Map(saved("moves", []));
-    this.wasOpen = null;
     this.pulsed = "";
     this.reconciledKey = "";
     this.arrived = 0;
@@ -2364,7 +2370,6 @@ export default class Anyhost extends View {
       this.pulsed = written;
       setShared(PULSE, model.pulse);
     }
-    this.recordTabs(cx, model);
     this.sendOutbox(cx);
     const changed = shared(CHANGED) ?? 0;
     if (changed > this.changedAt) {
@@ -2376,7 +2381,6 @@ export default class Anyhost extends View {
     if (shared(STICKY) && shownRow?.key !== shared(STICKY)) setShared(STICKY, null);
     this.reportShown(live);
     this.readBranches(cx, model);
-    this.parkLeaving(model, live);
     this.moveIntoWorkspaces(model, live);
     this.fillShownWorkspace(live);
     this.nameTabs(model);
@@ -2577,15 +2581,6 @@ export default class Anyhost extends View {
     }
   }
 
-  parkLeaving(model, live) {
-    const held = heldKeys();
-    const isOpen = new Map(model.rows.filter((r) => r.address).map((r) => [r.key, r.isChild || OPEN_SECTIONS.has(r.section) || held.has(r.key)]));
-    const before = this.wasOpen;
-    this.wasOpen = isOpen;
-    if (before === null) return;
-    for (const r of model.rows) if (r.address && before.get(r.key) === true && isOpen.get(r.key) === false && live.paned.has(r.address)) run("terminal.park", { terminal: r.address });
-  }
-
   machineAt(address) {
     if (!address.includes("/")) return this.hereName();
     const herdr = address.split("/")[0];
@@ -2609,49 +2604,6 @@ export default class Anyhost extends View {
     }
     const shown = shownFrom.find((moved) => moved.terminal === live.focusedTerminal) ?? shownFrom[0];
     if (shown) want(shown);
-  }
-
-  recordTabs(cx, model) {
-    const shape = panes().map((p) => `${p.tab}:${p.terminal}`).join(",");
-    const order = spaces().map((sp) => `${sp.id}:${sp.tabs.map((x) => x.id).join("/")}`).join(",");
-    const key = `${shape}|${order}|${model.rows.map((r) => `${r.key}:${r.address}:${r.section}`).join(",")}`;
-    if (key === this.tabsRecorded || this.isRecordingTabs) return;
-    this.isRecordingTabs = true;
-    cx.spawn(async () => {
-      try {
-        const doc = await readLayoutDoc();
-        const roots = new Map((doc.spaces ?? []).flatMap((space) => space.tabs ?? []).map((tab) => [tab.id, tab.root]));
-        const sessionAt = new Map(terminals().map((x) => [x.address, x.labels?.[SESSION_LABEL]]));
-        const isOpen = (session) => OPEN_SECTIONS.has(this.model?.byKey.get(session)?.section);
-        const inPane = new Set(panes().map((p) => sessionAt.get(p.terminal)).filter(Boolean));
-        const isAway = (session) => isOpen(session) && !inPane.has(session);
-        const before = windowsNow();
-        const held = new Set();
-        for (const space of spaces()) {
-          space.tabs.forEach((tab, index) => {
-            const tree = roots.has(tab.id) ? sessionTree(roots.get(tab.id), sessionAt) : panesOfTab(tab.id, sessionAt);
-            const now = tree ? leavesOf(tree) : [];
-            const old = before[tab.id]?.panes;
-            const left = old ? leavesOf(old).filter((session) => !now.includes(session)) : [];
-            const panes = old && now.every((session) => leavesOf(old).includes(session)) && left.length > 0 && left.every(isAway) ? old : tree;
-            for (const session of panes ? leavesOf(panes) : []) held.add(session);
-            const snapshot = { space: space.id, index, ...(panes ? { panes } : {}) };
-            if (Object.entries(snapshot).some(([field, value]) => JSON.stringify(before[tab.id]?.[field]) !== JSON.stringify(value))) changeWindow(tab.id, snapshot);
-          });
-        }
-        const live = liveTabs();
-        for (const [id, w] of Object.entries(before)) {
-          if (live.has(id)) continue;
-          const sessions = w.panes ? leavesOf(w.panes) : [];
-          if (!sessions.some(isAway) || sessions.some((session) => held.has(session))) changeWindow(id, null);
-        }
-        this.tabsRecorded = key;
-      } catch (error) {
-        console.error(`anyhost could not read the tab layouts: ${messageOf(error)}`);
-      } finally {
-        this.isRecordingTabs = false;
-      }
-    });
   }
 
   fillShownWorkspace(live) {
@@ -5768,12 +5720,13 @@ export default class Anyhost extends View {
     this.wantedId = null;
     this.wantedLive = false;
     this.adoptedFor = null;
-    this.layoutPlaced = new Set();
+    this.filled = new Set();
     this.tabsKey = "";
     this.tabsInputs = "";
     this.placing = new Map();
     this.panelShown = null;
     this.focusTarget = null;
+    this.lastPane = null;
     this.shownIndex = -1;
     this.tabsView = null;
     this.tabsSignature = "";
@@ -5797,6 +5750,8 @@ export default class Anyhost extends View {
     const [, verb, direction] = /^(go|move)-(left|right|up|down)$/.exec(command) ?? [];
     const [, mode] = /^view-(\w+)$/.exec(command) ?? [];
     const [, held] = /^undo-(.+)$/.exec(command) ?? [];
+    const [, panel] = /^panel-(\w+)$/.exec(command) ?? [];
+    if (panel && PANELS.some(([each]) => each === panel)) return togglePanel(panel);
     if (verb === "go" || command === "next" || command === "prev") cancelWant();
     if (verb === "go") return this.go(work, direction);
     if (verb === "move") return this.move(work, direction);
@@ -5833,9 +5788,46 @@ export default class Anyhost extends View {
   }
 
   tilesFor(work) {
-    const frame = find(layout(), "main")?.content?.pane ?? {};
-    const look = { background: frame.background, radius: frame.radius, border: frame.border, ...(frame.focus ? { focus: { border: frame.focus } } : {}) };
-    return tilesOf(work.mode, work.terminals, work.settings, this.tilesWidth(), this.focusTarget ?? work.focused, look);
+    return tilesOf(work.mode, work.terminals, work.settings, this.tilesWidth(), this.focusTarget ?? work.focused, paneLook());
+  }
+
+  placeStack(cx, work) {
+    const tree = layout();
+    const stack = stackOf();
+    const isShown = panelShown(tree) === "subagents";
+    const list = isShown && work.tab ? subagentsOf(work.tab) : [];
+    if (isShown) {
+      const zoomed = list.includes(stack.zoomed) ? stack.zoomed : null;
+      const shown = stackShown({ ...stack, zoomed });
+      const at = list.indexOf(stack.target);
+      const offset = at < 0 ? stack.offset : at < stack.offset ? at : at >= stack.offset + shown ? at - shown + 1 : stack.offset;
+      changeStack({ count: list.length, zoomed, target: at < 0 ? null : stack.target, offset: offsetIn(offset, list.length, shown) });
+    } else changeStack({ target: null });
+    const header = find(tree, "main")?.content?.pane?.header?.height ?? UI.height.row;
+    this.placeNode(cx, "subagents", stackLayout(list, stackOf(), paneLook(), header), "panel-body", () => this.focusStackTarget());
+    this.focusStackTarget();
+  }
+
+  focusStackTarget() {
+    const { target } = stackOf();
+    if (target === null || !stackTerminals().includes(target)) return;
+    run("pane.focus", { terminal: target });
+    changeStack({ target: null });
+  }
+
+  goFromPanel(work, from, direction) {
+    if (direction === "left") return this.focusTile(work, work.terminals.includes(this.lastPane) ? this.lastPane : work.terminals[0]);
+    const list = subagentsOf(work.tab);
+    const at = list.indexOf(from);
+    const next = direction === "up" || direction === "down" ? list[at + (direction === "up" ? -1 : 1)] : undefined;
+    if (at < 0 || next === undefined) return;
+    changeStack(stackOf().zoomed ? { zoomed: next, target: next } : { target: next });
+  }
+
+  focusPanel() {
+    const target = panelTerminals()[0];
+    if (target) run("pane.focus", { terminal: target });
+    return Boolean(target);
   }
 
   tilesWidth() {
@@ -5849,12 +5841,12 @@ export default class Anyhost extends View {
     return JSON.stringify([
       spaces(),
       panes().map((p) => [p.pane, p.tab, p.terminal, p.mod, p.focused, p.zoomed, p.program?.icon, p.program?.tint, p.program?.agent]),
-      terminals().map((x) => [x.address, x.state, x.labels?.[SESSION_LABEL]]),
+      terminals().map((x) => [x.address, x.state, x.labels?.[SESSION_LABEL], x.labels?.[SLOT_LABEL]]),
       layout(),
       machines(),
       [w?.platform, w?.titlebar, w?.fullscreen, w?.buttons, at?.space, at?.tab, at?.pane, at?.terminal],
       [shared(PULSE), filterOf(), preference("workspaces", {}), windowsNow(), outboxOf(), shared(DRAG_TAB), wantedOf(), shared(SPLIT), openingOf(), shared("layout"), presentedOf(), w?.active],
-      [this.width, this.focusTarget, [...this.closing], this.pressed?.isMoving === true, this.picked],
+      [this.width, this.focusTarget, stackOf(), [...this.closing], this.pressed?.isMoving === true, this.picked],
     ]);
   }
 
@@ -5863,7 +5855,9 @@ export default class Anyhost extends View {
     if (inputs === this.tabsInputs) return;
     this.tabsInputs = inputs;
     const work = this.workNow();
+    if (work.focused !== null) this.lastPane = work.focused;
     stepSplit();
+    this.stepSlots();
     this.noteShown(cx);
     this.stepWanted(cx);
     const drag = shared(DRAG_TAB);
@@ -5877,7 +5871,7 @@ export default class Anyhost extends View {
     if (drag && (drag.tab ? spaceOfTab(drag.tab) === null : drag.terminals.every((address) => !live.has(address)))) endTabDrag(false);
     const tree = layout();
     const width = this.tilesWidth();
-    const key = `${work.mode}|${work.id}|${work.terminals.join(",")}|${JSON.stringify(work.settings)}|${scrollShown(width)}:${Math.floor(width / TILE_WIDTH)}|${find(tree, "views")?.active}|${tileTerminals(tree).join(",")}|${this.focusTarget ?? ""}|${work.tab ?? ""}|${spaces().reduce((sum, sp) => sum + sp.tabs.length, 0)}|${panes().length}|${isLayoutLoaded()}|${(shared(PULSE)?.pinned ?? []).map((p) => `${p.key}:${p.state}`).join(",")}|${pinsInOrder().join(",")}|${(work.space?.tabs ?? []).map((tab) => tab.id).join(",")}|${JSON.stringify(presentedOf())}|${find(tree, "present-terminal")?.content?.terminal ?? ""}`;
+    const key = `${work.mode}|${work.id}|${work.terminals.join(",")}|${JSON.stringify(work.settings)}|${scrollShown(width)}:${Math.floor(width / TILE_WIDTH)}|${find(tree, "views")?.active}|${tileTerminals(tree).join(",")}|${panelShown(tree)}|${work.tab === null ? "" : subagentsOf(work.tab).join(",")}|${JSON.stringify(stackOf())}|${stackTerminals(tree).join(",")}|${this.focusTarget ?? ""}|${work.tab ?? ""}|${spaces().reduce((sum, sp) => sum + sp.tabs.length, 0)}|${panes().length}|${isLayoutLoaded()}|${(shared(PULSE)?.pinned ?? []).map((p) => `${p.key}:${p.state}`).join(",")}|${pinsInOrder().join(",")}|${(work.space?.tabs ?? []).map((tab) => tab.id).join(",")}|${JSON.stringify(presentedOf())}|${find(tree, "present-terminal")?.content?.terminal ?? ""}`;
     if (key !== this.tabsKey) {
       this.tabsKey = key;
       this.tabsReconcile(cx);
@@ -5893,12 +5887,13 @@ export default class Anyhost extends View {
     const ps = panes();
     const sessionAt = new Map(terminals().map((x) => [x.address, x.labels?.[SESSION_LABEL]]));
     const known = shared(PULSE)?.sessions ?? {};
+    const kept = shared(PULSE)?.slots ?? {};
     const isAll = filterOf().project === null;
     const groups = isAll ? this.spacesInOrder() : [work.space].filter(Boolean);
     const pills = groups.flatMap((space) =>
       space.tabs.map((tab) => {
         const inTab = ps.filter((p) => p.tab === tab.id);
-        const sessions = [...new Set(inTab.map((p) => sessionAt.get(p.terminal)).filter(Boolean))];
+        const sessions = [...new Set(inTab.map((p) => (p.terminal ? sessionAt.get(p.terminal) : kept[p.pane])).filter(Boolean))];
         const states = sessions.map((key) => known[key]?.state);
         const ofSessions = Object.keys(STATE).find((state) => states.includes(state));
         return {
@@ -5914,10 +5909,7 @@ export default class Anyhost extends View {
     );
     const tabbed = new Set(pills.flatMap((pill) => pill.sessions));
     if (this.picked !== null && this.walk === null && (!isOpening(this.picked) || tabbed.has(this.picked))) this.picked = null;
-    const pinnedAway = (shared(PULSE)?.pinned ?? []).filter((p) => !tabbed.has(p.key) && (isAll || p.space === work.id)).map((p) => ({ ...p, after: "", isPinned: true }));
-    const away = new Set(pinnedAway.map((p) => p.key));
-    const asleep = sleptWindows().filter((w) => groups.some((space) => space.id === w.space));
-    const discarded = [...pinnedAway, ...asleep.filter((session) => !away.has(session.key) && !tabbed.has(session.key))].map((session) => ({ ...session, isLoading: isOpening(session.key), isPicked: session.key === this.picked }));
+    const discarded = (shared(PULSE)?.pinned ?? []).filter((p) => !tabbed.has(p.key) && (isAll || p.space === work.id)).map((p) => ({ ...p, isPinned: true, isLoading: isOpening(p.key), isPicked: p.key === this.picked }));
     for (const pill of pills) if (pill.sessions.some((key) => archiving.has(key))) this.closing.delete(pill.tab.id);
     for (const id of this.closing) if (!tabIds.has(id)) this.closing.delete(id);
     const isLeaving = (pill) => this.closing.has(pill.tab.id) || (pill.sessions.length > 0 && pill.sessions.every((key) => archiving.has(key)));
@@ -5929,7 +5921,6 @@ export default class Anyhost extends View {
     this.shownIndex = active;
     const w = window();
     const sidebar = find(root, "sidebar");
-    const panel = find(root, "panel");
     const isLoaded = isLayoutLoaded();
     this.tabsView = {
       isLoaded,
@@ -5944,7 +5935,7 @@ export default class Anyhost extends View {
       project: isAll ? null : (work.workspace?.name ?? (work.workspace?.key ? (shared(PULSE)?.known.find((p) => p.key === work.workspace.key)?.name ?? projectNameOf(work.workspace.key)) : null)),
       isAll,
       labels: isAll ? Object.fromEntries(groups.map((space) => [space.id, this.groupName(space)])) : {},
-      openPanel: panel && !panel.hidden ? (find(root, "panel-body")?.active ?? null) : null,
+      openPanel: panelShown(root),
     };
     const signature = JSON.stringify([this.tabsView.isLoaded, [...this.leaving], pills.map((pill) => [pill.tab.id, pill.space, pill.tab.name, pill.tab.index, pill.program?.icon ?? null, pill.program?.tint ?? null, pill.sessions, pill.state, pill.isPinned, pill.isShown]), discarded, work.mode, work.id, work.settings, work.focused, work.terminals, this.tabsView.lights, this.tabsView.hasViews, this.tabsView.hasButtons, this.tabsView.project, this.tabsView.labels, this.tabsView.openPanel, pinsInOrder()]);
     if (signature === this.tabsSignature) return false;
@@ -5985,11 +5976,8 @@ export default class Anyhost extends View {
     };
     if (TILED.has(work.mode)) this.placeNode(cx, "tiles", this.tilesFor(work), null, shown);
     else shown();
-    for (const tab of spaces().flatMap((sp) => sp.tabs)) {
-      const inTab = panes().filter((p) => p.tab === tab.id);
-      if (inTab.length > 0 && inTab.every((p) => p.mod === "anyhost")) run("tab.close", { id: tab.id, confirmed: true });
-    }
     this.placePresented(cx);
+    this.placeStack(cx, work);
     this.pinTabsFirst(work);
     cx.notify();
   }
@@ -6070,12 +6058,15 @@ export default class Anyhost extends View {
   }
 
   go(work, direction) {
+    const at = focused();
+    if (at?.pane === null && at.terminal && panelTerminals().includes(at.terminal)) return this.goFromPanel(work, at.terminal, direction);
     if (!TILED.has(work.mode)) return run("pane.go", { direction });
     if (work.focused === null) return this.focusTile(work, work.terminals[0]);
     const isBack = direction === "left" || direction === "up";
     if (work.mode === "stack" || work.settings.zoomed) return this.stepTile(work, isBack ? -1 : 1);
     const next = neighbourOf(rectsOf(find(layout(), "tiles")), work.focused, direction);
     if (next) return this.focusTile(work, next);
+    if (direction === "right" && this.focusPanel()) return;
     if (work.mode === "scroll" && (direction === "left" || direction === "right")) this.stepTile(work, isBack ? -1 : 1);
   }
 
@@ -6107,6 +6098,8 @@ export default class Anyhost extends View {
   }
 
   zoom(work) {
+    const at = focused();
+    if (at?.pane === null && at.terminal && stackTerminals().includes(at.terminal)) return zoomStacked(at.terminal);
     if (!TILED.has(work.mode)) return run("pane.zoom");
     if (work.focused === null && !work.settings.zoomed) return;
     changeWindowLayout(work.tab, { zoomed: work.settings.zoomed ? null : work.focused });
@@ -6160,10 +6153,6 @@ export default class Anyhost extends View {
       const tab = live.filter((x) => x.labels?.[SESSION_LABEL] === key).map((x) => tabOfTerminal(x.address)).find(Boolean);
       if (tab) return { tab, space: spaceOfTab(tab) };
     }
-    for (const key of e.sessions) {
-      const slept = sleptSessionOf(key);
-      if (slept) return { slept };
-    }
     return null;
   }
 
@@ -6171,7 +6160,7 @@ export default class Anyhost extends View {
     const seen = new Set();
     const list = [];
     const add = (w) => {
-      const id = w?.tab ?? w?.slept?.key;
+      const id = w?.tab;
       if (!id || seen.has(id)) return;
       seen.add(id);
       list.push(w);
@@ -6210,14 +6199,11 @@ export default class Anyhost extends View {
     }
     walk.at = (walk.at + step + walk.list.length) % walk.list.length;
     walk.until = now + RECENT_MS;
-    const target = walk.list[walk.at];
-    this.picked = target.slept ? target.slept.key : null;
-    if (target.tab) this.showWindow(target);
+    this.picked = null;
+    this.showWindow(walk.list[walk.at]);
     cx.timer.after(RECENT_MS, (cx) => {
       if (this.walk !== walk || Date.now() < walk.until) return;
       this.walk = null;
-      if (target.slept && this.picked === target.slept.key) this.open(shared(PULSE)?.sessions?.[target.slept.key] ?? target.slept, cx);
-      else this.picked = null;
       cx.notify();
     });
   }
@@ -6233,7 +6219,6 @@ export default class Anyhost extends View {
     if (w.id !== this.wantedId) {
       this.wantedId = w.id;
       this.wantedLive = false;
-      this.layoutPlaced = new Set();
     }
     const done = () => {
       if (wantedOf()?.id === w.id) setShared(WANTED, null);
@@ -6275,8 +6260,6 @@ export default class Anyhost extends View {
       }
       return;
     }
-    if ((w.layout?.steps.length ?? 0) > 0) return this.stepLayout(cx, w);
-    if (w.layout?.from && w.layout.from !== pane.tab) this.renameWindow(w.layout.from, pane.tab);
     this.focusTerminal(x.address, pane);
     done();
   }
@@ -6286,31 +6269,19 @@ export default class Anyhost extends View {
     this.syncSoon(cx);
   }
 
-  stepLayout(cx, w) {
-    if (shared(SPLIT)) return;
+  stepSlots() {
     const ps = panes();
-    const addressOf = (session) => terminals().find((x) => x.labels?.[SESSION_LABEL] === session && x.state === "live" && !String(x.address).includes("/"))?.address;
-    const paneOf = (address) => (address ? ps.find((p) => p.terminal === address) : undefined);
-    const isPlaced = (s) => Boolean(paneOf(addressOf(s.anchor)) && paneOf(addressOf(s.session)));
-    const isLost = (s) => [s.anchor, s.session].some((key) => !addressOf(key) && !isOpening(key));
-    const steps = w.layout.steps.filter((s) => !isLost(s));
-    const ready = steps.find((s) => isPlaced(s) && this.layoutPlaced.has(JSON.stringify(s)));
-    this.layoutPlaced = new Set(steps.filter(isPlaced).map((s) => JSON.stringify(s)));
-    const rest = ready ? steps.filter((s) => s !== ready) : steps;
-    if (rest.length !== w.layout.steps.length) setShared(WANTED, { ...w, layout: { ...w.layout, steps: rest } });
-    if (ready) {
-      const anchor = paneOf(addressOf(ready.anchor));
-      const placed = paneOf(addressOf(ready.session));
-      if (anchor.tab !== placed.tab) splitInto([placed.terminal], ready.side, anchor.pane);
+    for (const x of terminals()) {
+      const slot = x.labels?.[SLOT_LABEL];
+      const pane = slot && x.state === "live" && !String(x.address).includes("/") ? ps.find((p) => p.terminal === x.address) : undefined;
+      if (!pane || this.filled.has(`${x.address}:${slot}`)) continue;
+      this.filled.add(`${x.address}:${slot}`);
+      if (ps.some((p) => p.pane === slot && p.tab === pane.tab)) {
+        run("pane.swap", { pane: pane.pane, target: slot });
+        run("pane.close", { pane: slot });
+      }
+      void hc(["label", x.address, `${SLOT_LABEL}=`]);
     }
-    cx.timer.after(RECENT_MS, (cx) => this.resync(cx));
-  }
-
-  renameWindow(from, to) {
-    const { layout, zoomed } = windowsNow()[from] ?? {};
-    if (layout === undefined) return;
-    changeWindow(to, { layout, zoomed: zoomed ?? null });
-    changeWindow(from, null);
   }
 
   focusTerminal(address, pane) {
@@ -6381,17 +6352,11 @@ export default class Anyhost extends View {
     const rankOf = (keys) => Math.min(...keys.map((key) => order.indexOf(key)).filter((at) => at >= 0));
     const pinned = [
       ...pills.filter((pill) => pill.isPinned).map((pill) => ({ id: pill.tab.id, pill, isPinned: true, lane: "pinned", rank: rankOf(pill.sessions) })),
-      ...discarded.filter((session) => session.isPinned).map((session) => ({ id: session.key, discarded: session, isPinned: true, lane: "pinned", rank: rankOf([session.key]) })),
+      ...discarded.map((session) => ({ id: session.key, discarded: session, isPinned: true, lane: "pinned", rank: rankOf([session.key]) })),
     ].sort((a, b) => a.rank - b.rank);
     const rest = pills.filter((pill) => !pill.isPinned);
-    const asleep = discarded.filter((session) => !session.isPinned);
-    const lanes = [...new Set([...rest.map((pill) => pill.space), ...asleep.map((session) => session.space)])];
-    const grouped = lanes.flatMap((lane) =>
-      stripOf(
-        rest.filter((pill) => pill.space === lane),
-        asleep.filter((session) => session.space === lane),
-      ).map((slot) => ({ ...slot, id: slot.pill ? slot.pill.tab.id : slot.discarded.key, isPinned: false, lane })),
-    );
+    const lanes = [...new Set(rest.map((pill) => pill.space))];
+    const grouped = lanes.flatMap((lane) => rest.filter((pill) => pill.space === lane).map((pill) => ({ id: pill.tab.id, pill, isPinned: false, lane })));
     return [...pinned, ...grouped];
   }
 
@@ -6510,8 +6475,8 @@ export default class Anyhost extends View {
     this.archiveAll(cx, [r], { isClosed: true });
   }
 
-  openSlept(cx, session) {
-    const r = shared(PULSE)?.sessions?.[session.key] ?? sleptSessionOf(session.key);
+  openDiscarded(cx, session) {
+    const r = shared(PULSE)?.sessions?.[session.key];
     if (!r || isOpening(session.key)) return;
     this.picked = session.key;
     this.open(r, cx);
@@ -6523,8 +6488,8 @@ export default class Anyhost extends View {
     }
   }
 
-  archiveSlept(cx, session) {
-    const r = shared(PULSE)?.sessions?.[session.key] ?? sleptSessionOf(session.key);
+  archiveDiscarded(cx, session) {
+    const r = shared(PULSE)?.sessions?.[session.key];
     if (r) this.archiveAll(cx, [{ ...r, pinned: session.isPinned, state: session.state ?? r.state ?? "idle" }]);
   }
 
@@ -6542,11 +6507,7 @@ export default class Anyhost extends View {
       .when(isOpen, (el) => el.bg(t.selected).text_color(t.foreground))
       .when(!isOpen, (el) => el.text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click(() => {
-        if (isOpen) return run("layout.hide", { id: "panel" });
-        run("layout.select", { stack: "panel-body", child: id });
-        run("layout.show", { id: "panel" });
-      })
+      .on_click(() => togglePanel(id))
       .child(svg(iconPath(icon)).size(UI.icon.body));
   }
 
@@ -6597,9 +6558,9 @@ export default class Anyhost extends View {
       .items_center()
       .rounded(UI.radius.control)
       .text_size(UI.text.body)
-      .text_color(isDragged || isPicked ? t.foreground : session.isPinned ? t.muted : t.dim)
+      .text_color(isDragged || isPicked ? t.foreground : t.muted)
       .cursor_pointer()
-      .when(!this.pressed?.isMoving, (el) => el.tooltip(session.isPinned ? `${session.title} · pinned` : `${session.title} · asleep, click to continue`))
+      .when(!this.pressed?.isMoving, (el) => el.tooltip(`${session.title} · pinned`))
       .map((el) => this.surface(el, t, { isSelected: isPicked, isDragged, hover: (s) => s.text_color(t.foreground) }))
       .when(isDragged && !isGhost, (el) => el.opacity(0))
       .on_hover((on, cx) => {
@@ -6610,16 +6571,16 @@ export default class Anyhost extends View {
       .on_mouse_down("left", (e, cx) => {
         cx.stop_propagation();
         this.dropped = null;
-        if (slot.isPinned) this.pressed = new Drag(slot.id, e.position, { bounds: e.bounds ?? null });
+        this.pressed = new Drag(slot.id, e.position, { bounds: e.bounds ?? null });
       })
       .on_mouse_up("left", (_e, cx) => {
         if (this.wasDragged(slot.id)) return;
         this.pressed = null;
-        this.openSlept(cx, session);
+        this.openDiscarded(cx, session);
       })
       .on_mouse_down("middle", (_e, cx) => {
         cx.stop_propagation();
-        this.archiveSlept(cx, session);
+        this.archiveDiscarded(cx, session);
       })
       .on_mouse_down("right", (_e, cx) => {
         cx.stop_propagation();
@@ -6628,7 +6589,7 @@ export default class Anyhost extends View {
       })
       .child(isLoading ? this.loadingLead() : (this.stateLead(session.state) ?? this.harnessIcon(t, session)))
       .child(div().min_w(0).truncate().child(session.title))
-      .child(this.tabEnd(t, id, session.isPinned, isHovered && !isDragged, "Archive", (cx) => this.archiveSlept(cx, session)));
+      .child(this.tabEnd(t, id, true, isHovered && !isDragged, "Archive", (cx) => this.archiveDiscarded(cx, session)));
   }
 
   tabEnd(t, id, isPinned, isShown, label, onClose) {
@@ -6717,7 +6678,7 @@ export default class Anyhost extends View {
     const { pane } = props();
     const p = panes().find((x) => x.pane === pane);
     if (!p) return div();
-    const session = terminals().find((x) => x.address === p.terminal)?.labels?.[SESSION_LABEL];
+    const session = p.terminal ? terminals().find((x) => x.address === p.terminal)?.labels?.[SESSION_LABEL] : shared(PULSE)?.slots?.[pane];
     const name = shared(PULSE)?.sessions?.[session]?.title ?? (((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell");
     const icon = this.programIcon(p.program, t.dim);
     const button = (id, glyph, label, command, args) => this.iconButton(t, `ah-pane-${id}-${pane}`, `mods/pane/${glyph}`, label, () => run(command, args), UI.height.inline);
@@ -6745,6 +6706,103 @@ export default class Anyhost extends View {
           .child(button("down", "split-down", "Split down", "pane.split", { direction: "down", pane }))
           .child(button("zoom", p.zoomed ? "unzoom" : "zoom", p.zoomed ? "Show every pane" : "Zoom this pane", "pane.zoom", { pane })),
       );
+  }
+
+  initStack(cx) {
+    this.isPaneHovered = false;
+    this.wheel = 0;
+    cx.spawn(async () => {
+      for (;;) {
+        const command = await nextCommand();
+        const terminal = props().terminal ?? stackTerminals()[0];
+        if (command === "focus" && terminal) run("pane.focus", { terminal });
+      }
+    });
+  }
+
+  wheelStack(e) {
+    this.wheel += e.delta.y;
+    if (Math.abs(this.wheel) < WHEEL_STEP) return;
+    const step = this.wheel < 0 ? 1 : -1;
+    this.wheel = 0;
+    const stack = stackOf();
+    if (!stack.zoomed) changeStack({ offset: offsetIn(stack.offset + step, stack.count, stackShown(stack)) });
+  }
+
+  renderSubagent(t) {
+    const { terminal } = props();
+    const x = terminals().find((each) => each.address === terminal);
+    if (!x) return div();
+    const name = shared(PULSE)?.sessions?.[x.labels?.[SESSION_LABEL]]?.title ?? (x.name || x.template || x.program?.name || terminal);
+    const icon = this.programIcon(x.program, t.dim);
+    const isZoomed = stackOf().zoomed === terminal;
+    return h_flex()
+      .id(`ah-subagent-${terminal}`)
+      .size_full()
+      .px(UI.space.sm)
+      .gap(UI.space.sm)
+      .items_center()
+      .bg(t.background)
+      .border_b(1)
+      .border_color(t.border)
+      .text_size(UI.text.caption)
+      .on_hover((on, cx) => {
+        this.isPaneHovered = on;
+        cx.notify();
+      })
+      .on_click(() => run("pane.focus", { terminal }))
+      .on_scroll_wheel((e) => this.wheelStack(e))
+      .when(icon !== null, (el) => el.child(icon))
+      .child(div().flex_none().truncate().font_medium().text_color(t.foreground).child(name))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(tildeOf(x.cwd ?? "", home())))
+      .when(this.isPaneHovered === true, (el) =>
+        el.child(this.iconButton(t, `ah-subagent-zoom-${terminal}`, `mods/pane/${isZoomed ? "unzoom" : "zoom"}`, isZoomed ? "Show every subagent" : "Zoom this subagent", () => zoomStacked(terminal), UI.height.inline)),
+      );
+  }
+
+  renderStack(t) {
+    const stack = stackOf();
+    const shown = stackShown(stack);
+    const isScrolled = stack.count > shown;
+    return v_flex()
+      .id("ah-subagents")
+      .size_full()
+      .on_size_change((size) => changeStack({ height: Math.round(size.height / (settings().zoom ?? 1)) }))
+      .on_scroll_wheel((e) => this.wheelStack(e))
+      .when(stack.count === 0, (el) => el.items_center().justify_center().text_size(UI.text.body).text_color(t.dim).child("No subagents running"))
+      .when(isScrolled, (el) =>
+        el
+          .child(div().flex_none().h((stack.height * stack.offset) / stack.count))
+          .child(div().flex_none().w_full().h((stack.height * shown) / stack.count).rounded(UI.radius.pill).bg(t.border)),
+      );
+  }
+
+  renderSlot(t) {
+    const { session } = props();
+    const r = shared(PULSE)?.sessions?.[session];
+    const where = r?.archived ? "Archived · Click to restore it" : r?.isRemote ? `Running on ${r.machine} · Click to show it` : r?.address ? "Open in another tab · Click to show it" : "Asleep · Click to continue it";
+    return v_flex()
+      .id("ah-slot")
+      .size_full()
+      .items_center()
+      .justify_center()
+      .gap(UI.space.xs)
+      .px(UI.space.lg)
+      .bg(t.background)
+      .text_color(t.foreground)
+      .cursor_pointer()
+      .on_click(() => {
+        if (r && !isOpening(session)) openSession(targetOf(r));
+      })
+      .child(
+        h_flex()
+          .max_w_full()
+          .gap(UI.space.sm)
+          .items_center()
+          .when(Boolean(r), (el) => el.child(this.harnessIcon(t, { key: session, harness: r.tool })))
+          .child(div().min_w(0).truncate().text_size(UI.text.body).font_medium().child(r?.title ?? "A session")),
+      )
+      .child(isOpening(session) ? this.spinnerLabel(t, "Opening") : div().text_size(UI.text.caption).text_color(t.dim).child(where));
   }
 
   initDrop() {

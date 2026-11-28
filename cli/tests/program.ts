@@ -143,7 +143,9 @@ case "$1" in
     read -r owner pid < "$F/terminals/$2"
     state=finished
     if kill -0 "$pid" 2>/dev/null; then state=live; fi
-    printf '{"state":"%s","cwd":"/","labels":{"anyhost.session":"%s"}}' "$state" "$owner"
+    space=''
+    if [ -e "$F/placed/$2" ]; then space=",\\"herdr.space\\":\\"$(cat "$F/placed/$2")\\""; fi
+    printf '{"state":"%s","cwd":"/","labels":{"anyhost.session":"%s"%s}}' "$state" "$owner" "$space"
     exit 0 ;;
   machine) printf '{"machines":[]}'; exit 0 ;;
   label) shift; echo "$*" >> "$F/labels.log"; exit 0 ;;

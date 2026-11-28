@@ -24,8 +24,7 @@ export type Shared = {
 }
 
 export type Worktree = { readonly machine: string; readonly folder: string }
-export type Pane = { readonly session: string } | { readonly split: string; readonly children: readonly Pane[] }
-export type Window = { readonly space?: string; readonly index?: number; readonly panes?: Pane; readonly layout?: Readonly<Record<string, unknown>>; readonly zoomed?: string | null }
+export type Window = { readonly layout?: Readonly<Record<string, unknown>>; readonly zoomed?: string | null }
 export type Windows = Readonly<Record<string, Window>>
 
 export type Tag = { readonly name: string; readonly color: string }
@@ -192,23 +191,17 @@ export async function organize(relay: Relay, device: string, changes: readonly O
   if (windowChanges.length > 0) await updateObject(relay, windowsKeyOf(device), windowsIn, (windows) => windowChanges.reduce(windowed, windows))
 }
 
-const leavesOf = (pane: Pane): string[] => ('session' in pane ? [pane.session] : pane.children.flatMap(leavesOf))
+const windowOf = ({ layout, zoomed }: Window): Window => ({ ...(layout === undefined ? {} : { layout }), ...(zoomed === undefined ? {} : { zoomed }) })
 
-export async function moveWindowPreferences(relay: Relay, device: string): Promise<void> {
+export async function tidyWindows(relay: Relay, device: string): Promise<void> {
   const keys = [`tabOrder@${device}`, `tabLayouts@${device}`, `windows@${device}`]
-  const { preferences } = await sharedOf(relay)
-  if (!keys.some((key) => key in preferences)) return
-  const [orders, trees, layouts] = keys.map((key) => (preferences[key] ?? {}) as Record<string, unknown>) as [Record<string, string[]>, Record<string, Pane>, Record<string, Record<string, unknown>>]
-  const moved: Record<string, Window> = {}
-  for (const id of new Set([...Object.keys(trees), ...Object.keys(layouts)])) {
-    const panes = trees[id]
-    const first = panes === undefined ? undefined : leavesOf(panes)[0]
-    const [space, order] = Object.entries(orders).find(([, sessions]) => first !== undefined && sessions.includes(first)) ?? []
-    const { zoomed = null, ...layout } = layouts[id] ?? {}
-    moved[id] = { ...(space === undefined || order === undefined || first === undefined ? {} : { space, index: order.indexOf(first) }), ...(panes === undefined ? {} : { panes }), ...(layouts[id] === undefined ? {} : { layout, zoomed: zoomed as string | null }) }
-  }
-  await updateObject(relay, windowsKeyOf(device), windowsIn, (windows) => ({ ...moved, ...windows }))
-  await updateShared(relay, (shared) => ({ ...shared, preferences: Object.fromEntries(Object.entries(shared.preferences).filter(([key]) => !keys.includes(key))) }))
+  const [{ preferences }, [answer]] = await Promise.all([sharedOf(relay), relay.read([windowsKeyOf(device)])])
+  const isMoved = !keys.some((key) => key in preferences)
+  if (isMoved && Object.values(windowsIn(answer)).every((window) => Object.keys(window).length === Object.keys(windowOf(window)).length)) return
+  const layouts = (preferences[`windows@${device}`] ?? {}) as Record<string, Record<string, unknown>>
+  const moved = Object.fromEntries(Object.entries(layouts).map(([id, { zoomed = null, ...layout }]): [string, Window] => [id, { layout, zoomed: zoomed as string | null }]))
+  await updateObject(relay, windowsKeyOf(device), windowsIn, (windows) => Object.fromEntries(Object.entries({ ...moved, ...windows }).map(([id, window]): [string, Window] => [id, windowOf(window)]).filter(([, window]) => Object.keys(window).length > 0)))
+  if (!isMoved) await updateShared(relay, (shared) => ({ ...shared, preferences: Object.fromEntries(Object.entries(shared.preferences).filter(([key]) => !keys.includes(key))) }))
 }
 
 export const pin = (relay: Relay, session: string, pinned: boolean): Promise<Shared> =>

@@ -12,15 +12,15 @@ import { changedFiles, countedRelay, forgetUnstarted, indexForkStarts, recordNam
 import { loginEnvironment, markersIn, pausedSessions, recordedSessions, saveLoginEnvironment, stopCopy, type OnRecordsChange } from './claude.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
 import { cmod, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, removeMachine, rootsHere, stateFolder, type DataFolder, type Device } from './device.ts'
-import { coreEnvironment, followTerminals, hcPath, isKeptShell, isShown, killTerminal, shownAt, label, machinesReached, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SLEEP_LABEL, type Terminal, type TerminalChange } from './hc.ts'
-import { PLACES, type Place } from './herdr.ts'
+import { coreEnvironment, followTerminals, hcPath, isKeptShell, isShown, shownAt, label, machinesReached, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SLEEP_LABEL, type Terminal, type TerminalChange } from './hc.ts'
+import { endTerminal, PLACES, type Place } from './herdr.ts'
 import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machines.ts'
 import { activityOf, deleteAgent, deleteOrphans, forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiveDelete, receiveFork, receiveList, receiveReleased, receiveTell, openHere, resumeInPlace, showAgent, startNew, statusesElsewhere, statusesHere, tell, type MoveHere, type Moving } from './move.ts'
 import { connectRelay, isRowsLimit, ROWS_LIMIT, waitAfter, type Login, type Relay, type RelayState, type Written } from './relay.ts'
 import { readSession } from './resume.ts'
 import { HOOK_EVENTS, type AgentStatus, type DeviceRef, type HookEvent, type Routed } from '../../relay/protocol.ts'
 import { agentsOf, indexesIn, indexKeyOf, type Agent, type ListRead } from './sessions.ts'
-import { archive, isArchived, moveWindowPreferences, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, updateShared, visit, windowsIn, windowsKeyOf, type Attention, type Organize } from './shared.ts'
+import { archive, isArchived, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type Attention, type Organize } from './shared.ts'
 import { copyT3Marks } from './t3.ts'
 import { codexSessionOf, codexState, familyOf, filesUnder, isCodexRun, transcriptOf, watchedFolders, type Tool } from './transcript.ts'
 
@@ -593,7 +593,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       const status = await activityOf(capture, mover.activity, session)
       if (status === 'working' || status === 'waiting') continue
       archivedBusy.delete(session)
-      await stopCopy(capture.roots.claudeHome, session)
+      await stopCopy(capture, session, 'close')
     }
   }
   const recordsChanged = (): void => {
@@ -610,7 +610,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     const isBusy = status === 'working' || status === 'waiting'
     if (archived && isBusy) archivedBusy.add(id)
     else archivedBusy.delete(id)
-    if (archived && !isBusy) await stopCopy(capture.roots.claudeHome, id)
+    if (archived && !isBusy) await stopCopy(capture, id, 'close')
     await archive(relay, id, archived)
   }
   const attentionHere = (session: string): Attention | undefined => {
@@ -662,12 +662,12 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     if (Date.now() - (resumedIn.get(address) ?? 0) < RESUME_IN_PLACE_MS) return
     const attention = attentionHere(session)
     const isHeldHere = (journalOf(capture.db, session)?.holder ?? '') === ''
-    const isGone = !isHeldHere || (attention !== undefined && isArchived(await sharedOf(relay), attention))
-    if (isGone) return void (await killTerminal(address))
+    if (attention !== undefined && isArchived(await sharedOf(relay), attention)) return void (await endTerminal(capture.db, session, address, 'close'))
+    if (!isHeldHere) return void (await endTerminal(capture.db, session, address, 'leave'))
     resumedIn.set(address, Date.now())
     await resumeInPlace(capture, session, address).catch(async (error: unknown) => {
       console.error(`${new Date().toISOString()} anyhost closes ${address}, as ${session.slice(0, 8)} could not resume in it: ${error instanceof Error ? error.message : String(error)}`)
-      await killTerminal(address)
+      await endTerminal(capture.db, session, address, 'leave')
     })
   }
   const discardIdle = async (): Promise<void> => {
@@ -682,7 +682,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         continue
       }
       if (isAsleepRunner(terminal, record)) {
-        await killTerminal(address)
+        await endTerminal(capture.db, session, address, 'leave')
         continue
       }
       if (record === undefined || mover.activity.of(record) !== 'idle') continue
@@ -699,7 +699,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     const record = (await recordedSessions(roots.claudeHome)).find((entry) => entry.sessionId === session)
     if (record === undefined || record.statusSince !== since || mover.activity.of(record) !== 'idle' || isTouched()) return
     if (!isAsked && (await sharedOf(relay).catch(() => sharedIn(relay.cached([SHARED_KEY])[0]))).pinned[session] !== undefined) return
-    await stopCopy(roots.claudeHome, session)
+    await stopCopy(capture, session, 'sleep')
   }
   let isDiscarding = false
   const discardNow = (): void => {
@@ -1039,7 +1039,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     }
     if (settled.length === 0) return
     const archived = new Set((await listedAgents()).filter((agent) => agent.archived).map(({ id }) => id))
-    for (const session of settled) if (archived.has(session)) await stopCopy(capture.roots.claudeHome, session)
+    for (const session of settled) if (archived.has(session)) await stopCopy(capture, session, 'close')
   }
   const listedAgents = async (): Promise<readonly Agent[]> => {
     const { devices } = await machinesForList()
@@ -1182,11 +1182,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     const [shared, windows, ...indexes] = relay.cached(keys)
     return { devices, indexes: indexesIn(others, indexes), shared: sharedIn(shared), windows: windowsIn(windows), holders: capture.holders.known() }
   }
-  let isWindowsMoved = false
+  let isWindowsTidied = false
   relay.on('welcome', () => {
-    if (isWindowsMoved) return
-    isWindowsMoved = true
-    void moveWindowPreferences(relay, device.id).catch(readFailed('the window layouts kept as preferences'))
+    if (isWindowsTidied) return
+    isWindowsTidied = true
+    void tidyWindows(relay, device.id).catch(readFailed('the saved tab layouts'))
   })
   const heardFrom = new Set<string>()
   const tellOthers = (message: (to: string) => Routed): void =>

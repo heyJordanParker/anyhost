@@ -1,14 +1,16 @@
 import { expect, spyOn } from 'bun:test'
 import { test, whenTestEnds } from './test.ts'
 import type { Subprocess } from 'bun'
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { createReadStream, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { createInterface } from 'node:readline'
 import { claudeStart, commandOf, currentFolderOf, openFilesOf, processes, resumeArgv, resumedOf, startOf } from '../src/claude.ts'
+import { keepSlot, openDatabase } from '../src/capture.ts'
 import type { Status } from '../src/serve.ts'
 import { shellsOf } from '../src/hc.ts'
 import { familyOf, lastFolderOf, transcriptTailOf } from '../src/transcript.ts'
 import { memoryRelay, until } from './memory.ts'
-import { anyhostOn, cmodServeOf, coreEvent, coreSays, decoder, hookOn, LAPTOP, logOf, machineFor, OTHER_SESSION, postTo, runningOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, temporaryFolder, terminalIn, withCmod, workerOn } from './program.ts'
+import { anyhostOn, cmodServeOf, coreEvent, coreSays, decoder, hookOn, LAPTOP, logOf, machineFor, OTHER_SESSION, postTo, runningOn, script, sentOn, serveOn, SESSION, sharedIn, spawnForTest, temporaryFolder, terminalIn, withCmod, workerOn } from './program.ts'
 
 const SHELL = ['/bin/zsh', '-l']
 const CLAUDE = ['claude']
@@ -145,6 +147,104 @@ test('Sleep asked while a session works, which a screen shows, puts it to sleep 
   await working.exited
 
   expect(hasEnded(working)).toBe(true)
+}, 60_000)
+
+const paneIn = (machine: Machine, isRunning: boolean): void => {
+  mkdirSync(join(machine.folder, 'placed'), { recursive: true })
+  writeFileSync(join(machine.folder, 'placed', 't0'), 'sp1')
+  script(
+    join(machine.folder, 'bin', 'herdr-app'),
+    `#!/bin/sh
+F='${machine.folder}'
+read -r owner pid < "$F/terminals/t0"
+if kill -0 "$pid" 2>/dev/null; then echo "live $*" >> "$F/app.log"; else echo "ended $*" >> "$F/app.log"; fi
+if [ -p "$F/app.fifo" ]; then echo "$*" > "$F/app.fifo"; fi
+${isRunning ? '' : 'echo "herdr-app: no Herdr window" >&2; exit 2'}
+case "$1 $2" in
+  "ls ") printf '{"spaces":[{"id":"sp1","tabs":[{"id":"tb1","terminals":[{"terminal":"t0","pane":"p0"}]}]}]}' ;;
+  "do pane.split") printf '{"pane":"pslot"}' ;;
+  *) printf '{"ok":true}' ;;
+esac
+`,
+  )
+  coreSays(machine.folder, { seq: 1, terminals: [terminalIn('t0', CLAUDE, { 'anyhost.session': SESSION, 'herdr.space': 'sp1', 'herdr.tab': 'tb1' })] })
+}
+
+const appCallsOn = (machine: Machine): AsyncIterator<string> => {
+  const fifo = join(machine.folder, 'app.fifo')
+  Bun.spawnSync(['mkfifo', fifo])
+  const lines = createInterface({ input: createReadStream(fifo, { flags: 'r+' }) })
+  whenTestEnds(() => lines.close())
+  return lines[Symbol.asyncIterator]()
+}
+
+const slotsOn = async (machine: Machine): Promise<Record<string, string>> => ((await (await fetch('http://localhost/agents', { unix: machine.socket })).json()) as { slots: Record<string, string> }).slots
+
+const SLOT_CALLS = ['live ls', `live do pane.split {"pane":"p0","direction":"right","mod":"anyhost","props":{"view":"slot","session":"${SESSION}"}}`, 'live do pane.swap {"pane":"pslot","target":"p0"}']
+
+test('a session in a pane that sleeps keeps its place: anyhost puts a slot pane where its terminal is before it ends the terminal', async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const idle = claudeIn(laptop, 't0', SESSION, 'idle')
+  paneIn(laptop, true)
+
+  await serveOn({ ...laptop.env, ANYHOST_STOP_MS: '2000' })
+  await idle.exited
+
+  expect(logOf(laptop.folder, 'app.log')).toEqual(SLOT_CALLS)
+  expect(logOf(laptop.folder, 'labels.log')).toEqual(['t0 anyhost.session='])
+  expect(await slotsOn(laptop)).toEqual({ pslot: SESSION })
+}, 60_000)
+
+test("an open of a session that sleeps in a slot starts it in that slot's tab, names the slot on its terminal, and forgets the slot", async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const cwd = join(laptop.env['HOME'] ?? '', 'work')
+  const transcript = join(laptop.env['CLAUDE_CONFIG_DIR'] ?? '', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${SESSION}.jsonl`)
+  mkdirSync(dirname(transcript), { recursive: true })
+  mkdirSync(cwd, { recursive: true })
+  writeFileSync(transcript, `{"type":"user","cwd":"${cwd}","sessionId":"${SESSION}","message":{"role":"user","content":"Plan the trip"}}\n`)
+  const db = openDatabase(join(laptop.env['XDG_STATE_HOME'] ?? '', 'anyhost'))
+  keepSlot(db, SESSION, { space: 'sp1', tab: 'tb1', pane: 'pslot' })
+  db.close()
+  await serveOn(laptop.env)
+
+  const opened = await postTo(laptop.socket, '/agents/open', { session: SESSION })
+
+  expect(opened.status).toBe(200)
+  expect(logOf(laptop.folder, 'calls.log').find((call) => call.startsWith('run '))).toContain(`--label herdr.space=sp1 --label herdr.tab=tb1 --label anyhost.slot=pslot --label anyhost.session=${SESSION} --`)
+  expect(await slotsOn(laptop)).toEqual({})
+}, 60_000)
+
+test('archiving a session that sleeps in a pane closes its slot pane', async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const idle = claudeIn(laptop, 't0', SESSION, 'idle')
+  paneIn(laptop, true)
+  await serveOn({ ...laptop.env, ANYHOST_STOP_MS: '2000' })
+  await idle.exited
+
+  const archived = await anyhostOn(laptop.env, ['archive', SESSION])
+
+  expect(archived.code).toBe(0)
+  expect(logOf(laptop.folder, 'app.log')).toEqual([...SLOT_CALLS, 'ended do pane.close {"pane":"pslot"}'])
+  expect(await slotsOn(laptop)).toEqual({})
+}, 60_000)
+
+test('a session in a pane sleeps only while the Herdr app runs here, so with its window closed the session stays awake and its pane stays', async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const idle = claudeIn(laptop, 't0', SESSION, 'idle')
+  paneIn(laptop, false)
+  const calls = appCallsOn(laptop)
+
+  await serveOn({ ...laptop.env, ANYHOST_STOP_MS: '2000', ANYHOST_DISCARD_EVERY_MS: '1000' })
+  const tries = [(await calls.next()).value, (await calls.next()).value]
+
+  expect(tries).toEqual(['ls', 'ls'])
+  expect(hasEnded(idle)).toBe(false)
+  expect(logOf(laptop.folder, 'labels.log')).toEqual([])
+  expect(await slotsOn(laptop)).toEqual({})
 }, 60_000)
 
 test('an idle session counts its stop time from the later of going idle and the last time a screen showed it, so one a screen showed 100 s ago and one that went idle 100 s ago stay', async () => {
