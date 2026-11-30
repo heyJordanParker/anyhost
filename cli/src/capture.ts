@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite'
-import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, type Stats } from 'node:fs'
-import { lstat, open, stat, type FileHandle } from 'node:fs/promises'
+import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, type Stats } from 'node:fs'
+import { open, stat, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { promisify } from 'node:util'
@@ -12,7 +12,7 @@ import { devicesOf, stateFolder, type DataFolder, type Device, type MachineRoots
 import type { Call, RanOf, Read, ReadsKept, Relay } from './relay.ts'
 import { relocate } from './relocate.ts'
 import { Replay } from './sessions.ts'
-import { codexNameOf, codexState, cutsOf, filesOf, filesUnder, firstUuidIn, forkedTranscript, forkIn, forkStartsIn, historyOf, linesFiles, NAMED_RANK, namedIn, namesFork, oneLine, ownerOf, parentOf, piecesFrom, RENAMED_RANK, summarize, TITLE_RULES, transcriptOf, transcriptsOn, uuidsIn, type Fork, type Summary, type Tool } from './transcript.ts'
+import { codexNameOf, codexState, cutsOf, filesOf, filesUnder, firstUuidIn, forkedTranscript, forkIn, forkStartsIn, historyOf, isInClaudeTmp, linesFiles, NAMED_RANK, namedIn, namesFork, oneLine, ownerOf, parentOf, piecesFrom, RENAMED_RANK, summarize, TITLE_RULES, transcriptOf, transcriptsOn, uuidsIn, type Fork, type Summary, type Tool } from './transcript.ts'
 
 export const FRAME_BYTES = 64 * 2 ** 20
 const SCAN_READ_BYTES = 2 ** 20
@@ -47,7 +47,10 @@ const MIGRATIONS: readonly (readonly Migration[])[] = [
     ['holders', 'spec', "text not null default ''"],
     ['holders', 'error', "text not null default ''"],
   ],
-  [['journals', 'sealed_at', 'integer not null default 0']],
+  [
+    ['journals', 'sealed_at', 'integer not null default 0'],
+    ['rewrites', 'rules', 'integer not null default 1'],
+  ],
 ]
 const SCHEMA = OLDEST_SCHEMA + MIGRATIONS.length
 
@@ -301,7 +304,9 @@ export const hotKey = (session: string, start: number): string => `${journalPref
 const sealedKey = (session: string, start: number, end: number): string => `${journalPrefix(session)}sealed/${position(start)}-${position(end)}.zst`
 const rewrittenName = (start: number, end: number, written: number): string => `${position(start)}-${position(end)}-${position(written)}.zst`
 const isCompacted = (frame: Frame): boolean => frame.key.includes('/compacted/')
-const rewrittenKey = (session: string): string => `${journalPrefix(session)}rewritten`
+const REWRITE_RULES = 2
+const rewrittenKey = (session: string): string => `${journalPrefix(session)}rewritten-${REWRITE_RULES}`
+const isOldMarker = (session: string, key: string): boolean => key !== rewrittenKey(session) && (key === `${journalPrefix(session)}rewritten` || key.startsWith(`${journalPrefix(session)}rewritten-`))
 
 const C = zlib.constants
 const zstdCompress = promisify(zlib.zstdCompress)
@@ -593,7 +598,7 @@ export async function isHeavyUpload(capture: Capture, { session, tool, paths }: 
   let gained = 0
   for (const path of isFirst ? new Set([...paths, ...(await filesOf(session, tool, capture.roots))]) : paths) {
     if (path.endsWith('/')) continue
-    const size = lstatSync(path, { throwIfNoEntry: false })?.size ?? 0
+    const size = statSync(path, { throwIfNoEntry: false })?.size ?? 0
     gained += Math.max(0, size - (fileRow(capture.db, session, path)?.local_size ?? 0))
     if (gained > HEAVY_UPLOAD_BYTES) return true
   }
@@ -735,7 +740,7 @@ async function codexRow(path: string, session: string, codexHome: string): Promi
 }
 
 async function sourceOf(capture: Capture, session: string, path: string): Promise<Source | undefined> {
-  const found = await lstat(path).catch(() => undefined)
+  const found = await stat(path).catch(() => undefined)
   if (found === undefined || !found.isFile()) return undefined
   const lines = linesFiles(capture.roots).get(path)
   const view =
@@ -751,7 +756,7 @@ async function sourceOf(capture: Capture, session: string, path: string): Promis
   return { size: found.size, mtime: found.mtimeMs, read: async (from, to) => new Uint8Array(await Bun.file(path).slice(from, to).arrayBuffer()) }
 }
 
-const isLog = (path: string, roots: MachineRoots): boolean => path.endsWith('.jsonl') || path.endsWith('.output') || linesFiles(roots).has(path)
+const isLog = (path: string, roots: MachineRoots): boolean => path.endsWith('.jsonl') || linesFiles(roots).has(path)
 const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => Buffer.from(a).equals(Buffer.from(b))
 export const tailOf = (bytes: Uint8Array): Uint8Array => bytes.slice(Math.max(0, bytes.length - TAIL_BYTES))
 export const sha256 = (bytes: Uint8Array): string => new Bun.CryptoHasher('sha256').update(bytes).digest('hex')
@@ -1300,7 +1305,7 @@ function codeRecord(capture: Capture, session: string, path: string, bytes: Uint
 
 export function startCode(capture: Capture, session: string, tool: Tool, problems: Problems, isNow = false): void {
   const folder = workingFolderOf(capture.db, session)
-  if (folder === '') return
+  if (folder === '' || isInClaudeTmp(folder, capture.roots)) return
   if (capture.codeRuns.has(session) || capture.codeWaiting.has(session)) {
     capture.codeStale.add(session)
     return
@@ -1354,7 +1359,7 @@ export function startCode(capture: Capture, session: string, tool: Tool, problem
 
 function statOf(path: string): Stats | undefined {
   try {
-    return lstatSync(path, { throwIfNoEntry: false })
+    return statSync(path, { throwIfNoEntry: false })
   } catch {
     return undefined
   }
@@ -1415,11 +1420,9 @@ async function deleteFrames(relay: Relay, session: string, keys: readonly string
   await Promise.all(relay.run(deletes))
 }
 
-async function deleteReplacedWhileBorrowed(capture: Capture, session: string): Promise<void> {
-  const { relay, db } = capture
+async function deleteReplaced(relay: Relay, session: string): Promise<void> {
   const listed = await relay.list(journalPrefix(session))
   const leftover = listed.flatMap(({ key }) => (key.startsWith(nextPrefix(session)) ? [key] : []))
-  if (db.query('select 1 from borrowed_claims where session = ?').get(session) === null) return
   await deleteFrames(relay, session, [...framesOf(session, listed).stale, ...leftover])
 }
 
@@ -1445,7 +1448,7 @@ export function captureAgainFrom(capture: Capture, session: string, tool: Tool, 
     .query<{ path: string }, [string]>('select path from files where session = ?')
     .all(session)
     .map(({ path }) => path)
-    .filter((path) => !isCodePart(path) && !path.endsWith('/'))
+    .filter((path) => !isCodePart(path) && !path.endsWith('/') && ownerOf(path, roots, capture.dataFolders) !== undefined)
   restartJournal(db, { session, tool, end: at, sealed: at }, paths.map((path) => ({ session, path, journalSize: 0, localSize: 0, tail: new Uint8Array(), sha256: '', mtime: 0 })))
   rmSync(join(dirname(db.filename), 'code', session), { recursive: true, force: true })
   capture.codeWaiting.delete(session)
@@ -1575,8 +1578,8 @@ async function stagedBytes(handle: FileHandle, records: readonly Staged[]): Prom
   return Buffer.concat(parts)
 }
 
-async function droppedOf(handle: FileHandle, records: readonly Staged[]): Promise<Set<number>> {
-  const dropped = new Set<number>()
+async function droppedOf(handle: FileHandle, records: readonly Staged[], writers: Writers): Promise<Set<number>> {
+  const dropped = new Set(records.flatMap(({ header }, index) => (isInClaudeTmp(fileKeyOf(writers, header), EVERY_WRITER) ? [index] : [])))
   const laterCode = new Set<string>()
   const laterWhole = new Map<string, Set<string>>()
   for (let index = records.length - 1; index >= 0; index -= 1) {
@@ -1703,9 +1706,10 @@ async function fileStatesOf(capture: Capture, writers: Writers, folder: string, 
     for await (const piece of Bun.file(staged).stream()) hasher.update(piece)
     return `${Bun.file(staged).size} ${hasher.digest('hex')}`
   }
-  for (const [path, { staged, last }] of replay.files) if (!isCodePart(last.path)) states.set(path, await stateOf(staged))
-  for (const [path, { staged }] of replay.removed) states.set(`removed ${path}`, await stateOf(staged))
-  for (const path of replay.deleted) states.set(`deleted ${path}`, '')
+  const isKept = (path: string): boolean => !isInClaudeTmp(path, EVERY_WRITER)
+  for (const [path, { staged, last }] of replay.files) if (!isCodePart(last.path) && isKept(path)) states.set(path, await stateOf(staged))
+  for (const [path, { staged }] of replay.removed) if (isKept(path)) states.set(`removed ${path}`, await stateOf(staged))
+  for (const path of replay.deleted) if (isKept(path)) states.set(`deleted ${path}`, '')
   return states
 }
 
@@ -1723,7 +1727,7 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
   if (capture.codeRuns.has(session) || capture.codeWaiting.has(session)) return undefined
   const listed = await relay.list(journalPrefix(session))
   if (isForced && listed.some(({ key }) => key === rewrittenKey(session))) return { isCurrent: true, ops: 1 }
-  const leftover = listed.flatMap(({ key }) => (key.startsWith(nextPrefix(session)) ? [key] : []))
+  const leftover = listed.flatMap(({ key }) => (key.startsWith(nextPrefix(session)) || isOldMarker(session, key) ? [key] : []))
   if (leftover.length > 0) await Promise.all(relay.run([{ op: 'delete', keys: leftover, holder: session }]))
   const { frames, stale } = framesOf(session, listed)
   const chain = frames.filter((frame) => frame.end !== undefined)
@@ -1749,7 +1753,8 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
       spans.push({ start: frame.start, end, from, to: from + bytes.length, written: frame.written ?? 0 })
     }
     const records = await stagedRecordsOf(handle, spans.at(-1)?.to ?? 0, session)
-    const dropped = await droppedOf(handle, records)
+    const writers = await devicesOf(relay)
+    const dropped = await droppedOf(handle, records, writers)
     const ends = new Set([0, ...records.map(({ to }) => to)])
     const oldSpans = spans.slice(0, old.length)
     let reach = oldSpans.length
@@ -1790,7 +1795,6 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
         written.push({ name: rewrittenName(first.start, last.end, 1 + Math.max(...group.spans.map(({ written: was }) => was))), body: await compressSealed(body), changed: group.records.flatMap((index) => replaced.get(index) ?? []) })
       }
     }
-    const writers = await devicesOf(relay)
     const before = await fileStatesOf(capture, writers, join(checking, 'before'), stagedRange(handle, 0, prefixEnd))
     const after = await fileStatesOf(capture, writers, join(checking, 'after'), newPrefix())
     for (const path of new Set([...before.keys(), ...after.keys()])) {
@@ -1827,7 +1831,7 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
     if (written.length > 0) await Promise.all(relay.run([{ op: 'delete', keys: written.map(({ name }) => `${nextPrefix(session)}${name}`), holder: session }]))
     const isWhole = published.length === written.length
     const left = new Set(records.flatMap(({ header }, index) => (gone.has(index) ? [] : [header.path])))
-    const goneParts = new Set([...gone].flatMap((index) => records[index]?.header.path ?? []).filter((path) => isCodePart(path) && !left.has(path)))
+    const goneParts = new Set([...gone].flatMap((index) => records[index]?.header.path ?? []).filter((path) => (isCodePart(path) || isInClaudeTmp(path, capture.roots)) && !left.has(path)))
     if (isWhole && goneParts.size > 0) rmSync(join(dirname(db.filename), 'code', session), { recursive: true, force: true })
     db.transaction(() => {
       if (isWhole) for (const path of goneParts) db.query('delete from files where session = ? and path = ?').run(session, path)
@@ -1876,7 +1880,7 @@ async function markRewritten(capture: Capture, session: string): Promise<void> {
 async function readJournalsInR2(capture: Capture, now: number): Promise<void> {
   if (now - capture.journalsInR2.readAt < JOURNALS_EVERY_MS) return
   capture.journalsInR2 = { readAt: now, isRewritten: await journalsIn(capture.relay) }
-  for (const { session } of capture.db.query<{ session: string }, []>('select session from rewrites where done = 1').all()) {
+  for (const { session } of capture.db.query<{ session: string }, [number]>('select session from rewrites where done = 1 and rules = ?').all(REWRITE_RULES)) {
     if (capture.journalsInR2.isRewritten.get(session) === false) await markRewritten(capture, session)
   }
 }
@@ -1895,7 +1899,7 @@ type NextRewrite = { readonly session: string; readonly tool: Tool | undefined; 
 async function unheldNext(capture: Capture, now: number): Promise<NextRewrite | undefined> {
   const { db, device, fleet } = capture
   const captured = new Set(db.query<{ session: string }, []>("select session from journals where stopped = ''").all().map(({ session }) => session))
-  const tried = new Set(db.query<{ session: string }, [number]>('select session from rewrites where done = 1 or at > ?').all(now - DAY_MS).map(({ session }) => session))
+  const tried = new Set(db.query<{ session: string }, [number, number]>('select session from rewrites where (done = 1 and rules = ?1) or at > ?2').all(REWRITE_RULES, now - DAY_MS).map(({ session }) => session))
   const holders = await capture.holders.current()
   for (const [session, isRewritten] of capture.journalsInR2.isRewritten) {
     if (isRewritten || captured.has(session) || tried.has(session)) continue
@@ -1929,13 +1933,13 @@ export async function rewriteNext(capture: Capture, problems: Problems, now = Da
   )
   if (!isGivenBack) return undefined
   const held = db
-    .query<{ session: string; tool: Tool }, [number]>(`select session, tool from journals where ${HELD} and end = sealed and session not in (select session from rewrites where done = 1 or at > ?) order by written_at limit 1`)
-    .get(now - DAY_MS)
+    .query<{ session: string; tool: Tool }, [number, number]>(`select session, tool from journals where ${HELD} and end = sealed and session not in (select session from rewrites where (done = 1 and rules = ?1) or at > ?2) order by written_at limit 1`)
+    .get(REWRITE_RULES, now - DAY_MS)
   const next: NextRewrite | undefined = held ?? (await unheldNext(capture, now))
   if (next === undefined) return undefined
   const { session, tool, claim } = next
   const record = (done: boolean, ops: number, failure: string): void =>
-    void db.query('insert or replace into rewrites (session, done, at, ops, failure) values (?, ?, ?, ?, ?)').run(session, Number(done), now, ops, failure)
+    void db.query('insert or replace into rewrites (session, done, at, ops, failure, rules) values (?, ?, ?, ?, ?, ?)').run(session, Number(done), now, ops, failure, REWRITE_RULES)
   record(false, 1, `The rewrite of ${session}'s journal that started at ${new Date(now).toISOString()} never finished, as the program stopped during it.`)
   try {
     if (claim !== undefined) {
@@ -1953,7 +1957,7 @@ export async function rewriteNext(capture: Capture, problems: Problems, now = Da
       db.query('delete from rewrites where session = ?').run(session)
       return undefined
     }
-    if (claim !== undefined) await deleteReplacedWhileBorrowed(capture, session)
+    await deleteReplaced(relay, session)
     if (rewritten.isCurrent) await markRewritten(capture, session)
     const failure = rewritten.isCurrent ? '' : `A record of ${session}'s journal still names a base whose file does not replay to its record's sha256, so anyhost keeps it as it is.`
     record(rewritten.isCurrent, rewritten.ops + 1 + (claim === undefined ? 0 : 4), failure)

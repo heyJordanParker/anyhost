@@ -64,10 +64,12 @@ export const linesFiles = (roots: MachineRoots): Map<string, { readonly lines: s
 export const watchedFolders = (roots: MachineRoots): { readonly folder: string; readonly depth: number }[] => [
   { folder: claudeFolder(roots), depth: 1 },
   ...['projects', 'file-history', 'tasks', 'session-env', 'plans', 'paste-cache'].map((name) => ({ folder: claudeFolder(roots, name), depth: Infinity })),
-  { folder: roots.claudeTmp, depth: 4 },
   { folder: roots.codexHome, depth: 1 },
   { folder: join(roots.codexHome, 'sessions'), depth: Infinity },
 ]
+
+export const isInClaudeTmp = (path: string, roots: Pick<MachineRoots, 'claudeTmp'>): boolean =>
+  [roots.claudeTmp, roots.claudeTmp.replace(/^\/private\//, '/')].some((folder) => path === folder || path.startsWith(folder + sep))
 
 const isTransient = (path: string): boolean => basename(path).startsWith('.') || /\.tmp\.[0-9a-f]+$/.test(path)
 
@@ -94,8 +96,6 @@ export function ownerOf(path: string, roots: MachineRoots, folders: readonly Dat
     if (name === 'tasks' && prefix !== undefined) return { prefix }
   }
   if (under(claudeFolder(roots, 'plans')).length > 0 || under(claudeFolder(roots, 'paste-cache')).length === 1) return { named: true }
-  const output = under(roots.claudeTmp)
-  if (output.length === 4 && ID.test(output[1] ?? '') && output[2] === 'tasks' && output[3]?.endsWith('.output') === true) return { session: output[1] ?? '', tool: 'claude', isTranscript: false }
   const rollout = under(join(roots.codexHome, 'sessions')).length > 0 ? ROLLOUT.exec(basename(path))?.[1] : undefined
   if (rollout !== undefined) return { session: rollout, tool: 'codex', isTranscript: true }
   return undefined
@@ -167,11 +167,9 @@ export async function filesOf(session: string, tool: Tool, roots: MachineRoots):
   }
   const short = session.slice(0, 8)
   const projects = await foldersIn(claudeFolder(roots, 'projects'))
-  const temporary = await foldersIn(roots.claudeTmp)
   const found = await Promise.all([
     ...projects.map(async (project) => [...((await Bun.file(join(project, `${session}.jsonl`)).exists()) ? [join(project, `${session}.jsonl`)] : []), ...(await sessionFilesUnder(join(project, session)))]),
     ...[claudeFolder(roots, 'file-history', session), claudeFolder(roots, 'tasks', session), claudeFolder(roots, 'tasks', `session-${short}`), claudeFolder(roots, 'session-env', session)].map(sessionFilesUnder),
-    ...temporary.map(async (folder) => (await sessionFilesUnder(join(folder, session, 'tasks'))).filter((path) => path.endsWith('.output'))),
   ])
   return [...found.flat(), ...lines]
 }

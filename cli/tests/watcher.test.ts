@@ -1,6 +1,6 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
-import { appendFileSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { commandOf, isAlive } from '../src/claude.ts'
 import { filesUnder } from '../src/transcript.ts'
@@ -87,8 +87,8 @@ test('a watcher that exits is a problem in /status until the one started after i
 test('a watched folder removed and made again while the program runs is watched again: a file written in the new one uploads within one backup pass, and /status names no watcher problem', async () => {
   const relay = await memoryRelay()
   const host = await machineFor(relay, HOST)
-  const tempRoot = join(realpathSync(host.env['CLAUDE_CODE_TMPDIR'] ?? ''), `claude-${process.getuid?.() ?? 0}`)
-  mkdirSync(tempRoot, { recursive: true })
+  const history = join(host.env['HOME'] ?? '', '.claude', 'file-history')
+  mkdirSync(history, { recursive: true })
   await serveOn({ ...host.env, ANYHOST_BACKUP_MS: PASS_MS })
   const transcript = join(host.env['HOME'] ?? '', '.claude', 'projects', '-work', `${OTHER_SESSION}.jsonl`)
   mkdirSync(dirname(transcript), { recursive: true })
@@ -97,9 +97,9 @@ test('a watched folder removed and made again while the program runs is watched 
 
   writeFileSync(join(dirname(transcript), `${SESSION}.jsonl`), `{"type":"user","message":{"role":"user","content":"Book the train"},"sessionId":"${SESSION}"}\n`)
   await until(() => isUploaded(relay, SESSION, 'Book the train'), 'the session that runs the command uploaded', 30_000)
-  rmSync(tempRoot, { recursive: true })
+  rmSync(history, { recursive: true })
   await Bun.sleep(1000)
-  const output = join(tempRoot, '-work', SESSION, 'tasks', 'trip.output')
+  const output = join(history, SESSION, 'trip@v1')
   mkdirSync(dirname(output), { recursive: true })
   writeFileSync(output, 'Booked the train\n')
   const watcherProblems = new Set<string>()
@@ -108,7 +108,7 @@ test('a watched folder removed and made again while the program runs is watched 
       for (const problem of (await problemsOn(host.socket)).filter(isWatcherProblem)) watcherProblems.add(problem)
       return isUploaded(relay, SESSION, 'Booked the train')
     },
-    'the output in the new folder uploaded',
+    'the backup in the new folder uploaded',
     75_000,
   )
   expect([...watcherProblems]).toEqual([])

@@ -503,7 +503,36 @@ test('the transition rewrites a journal of plain records, a base record and a co
   expect([readFileSync(transcript, 'utf8'), readFileSync(output, 'utf8')]).toEqual(placed)
 }, 60_000)
 
-const rewrittenIn = async (relay: MemoryRelay): Promise<string[]> => (await relay.keys('journals/')).filter((key) => key.endsWith('/rewritten')).map((key) => key.split('/')[1] ?? '').sort()
+test("a journal rewritten under older rules is rewritten once more, and the scratch folder's code and the background output it held in Claude Code's temp folder leave R2", async () => {
+  const relay = await memoryRelay()
+  const writer = captureOn(mac, relay, join(temporaryFolder(), 'home'))
+  await writer.capture.relay.runOne({ op: 'devices' })
+  const fork = 'f0f0f0f0-0000-4000-8000-000000000003'
+  const transcript = join(writer.roots.claudeHome, 'projects', '-work', `${fork}.jsonl`)
+  const scratch = join(writer.roots.claudeTmp, '-work', fork, 'scratchpad')
+  const part = Buffer.from('a large file of the scratch folder\n')
+  const record = (path: string, body: string | Uint8Array): Uint8Array[] => {
+    const bytes = Buffer.from(body)
+    return encodeRecord({ device: mac.id, path, at: 0, size: bytes.length, after: { size: bytes.length, sha256: sha256(bytes) } }, bytes)
+  }
+  const turn = turnOf(fork, 'Book the train')
+  const sealed = Buffer.concat([
+    ...record(transcript, turn),
+    ...record(join(writer.roots.claudeTmp, '-work', fork, 'tasks', 'b1.output'), 'Booked the train\n'),
+    ...record(`anyhost:code/${fork}/parts/${sha256(part)}`, part),
+    ...record(`${scratch}/`, `${JSON.stringify({ parts: [[sha256(part), part.length, 'record']] })}\n`),
+  ])
+  await relay.objects.put(`journals/${fork}/sealed/${position(0)}-${position(sealed.length)}.zst`, await compressHot(sealed))
+  await relay.objects.put(`journals/${fork}/rewritten`, '')
+  const b = captureOn(server, relay)
+
+  expect(await rewriteNext(b.capture, failTest)).toBe(fork)
+
+  expect(await relay.keys(`journals/${fork}/`)).toEqual([expect.stringMatching(/\/compacted\/\d{16}-\d{16}-0000000000000001\.zst$/), `journals/${fork}/rewritten-2`])
+  expect(await replayedOf(relay, fork)).toEqual(new Map([[transcript, turn]]))
+}, 60_000)
+
+const rewrittenIn = async (relay: MemoryRelay): Promise<string[]> => (await relay.keys('journals/')).filter((key) => key.endsWith('/rewritten-2')).map((key) => key.split('/')[1] ?? '').sort()
 
 test('the transition takes one sealed journal it holds each pass, marks it rewritten in R2, never takes it again, and stops for the day at its budget', async () => {
   const relay = await memoryRelay()
@@ -582,7 +611,7 @@ test("a live machine rewrites the old-form journal a removed machine holds, ever
   expect(await replayedOf(relay, fork)).toEqual(written)
   expect(await isChunkForm(relay, fork)).toBe(true)
   expect((await relay.claims()).has(fork)).toBe(false)
-  expect(await relay.keys(`journals/${fork}/`)).toEqual([expect.stringMatching(new RegExp(`^journals/${fork}/compacted/\\d{16}-\\d{16}-0000000000000001\\.zst$`)), `journals/${fork}/rewritten`])
+  expect(await relay.keys(`journals/${fork}/`)).toEqual([expect.stringMatching(new RegExp(`^journals/${fork}/compacted/\\d{16}-\\d{16}-0000000000000001\\.zst$`)), `journals/${fork}/rewritten-2`])
   expect(b.capture.db.query('select * from borrowed_claims').all()).toEqual([])
   const c = captureOn(third, relay, home)
   await restore(c.capture, fork, { take: true })
@@ -600,7 +629,7 @@ test('two machines race for one journal nobody holds, and exactly one of them re
   expect(passes).toContain(fork)
   expect(relay.puts.filter(({ key }) => key.startsWith(`journals/${fork}/next/`))).toHaveLength(1)
   expect(relay.puts.filter(({ key }) => key.startsWith(`journals/${fork}/compacted/`))).toHaveLength(1)
-  expect(await relay.keys(`journals/${fork}/`)).toEqual([expect.stringMatching(/\/compacted\/\d{16}-\d{16}-0000000000000001\.zst$/), `journals/${fork}/rewritten`])
+  expect(await relay.keys(`journals/${fork}/`)).toEqual([expect.stringMatching(/\/compacted\/\d{16}-\d{16}-0000000000000001\.zst$/), `journals/${fork}/rewritten-2`])
   expect((await relay.claims()).has(fork)).toBe(false)
   expect(await replayedOf(relay, fork)).toEqual(written)
   expect(await Promise.all([rewriteNext(b.capture, failTest), rewriteNext(c.capture, failTest)])).toEqual([undefined, undefined])
@@ -642,7 +671,7 @@ test('an open on the same machine during a rewrite of a journal it borrowed keep
   expect((await relay.claims()).get(fork)).toBe(server.id)
   expect(b.capture.db.query('select * from borrowed_claims').all()).toEqual([])
   expect(new Map([transcript, output].map((path) => [path, readFileSync(path, 'utf8')]))).toEqual(written)
-  expect(await relay.keys(`journals/${fork}/rewritten`)).toEqual([`journals/${fork}/rewritten`])
+  expect(await relay.keys(`journals/${fork}/rewritten-2`)).toEqual([`journals/${fork}/rewritten-2`])
   expect(await replayedOf(relay, fork)).toEqual(written)
 }, 60_000)
 
@@ -665,7 +694,7 @@ test('a rewrite of a journal nobody holds that the program stopped in the middle
   expect([first, given, finished]).toEqual([undefined, false, fork])
   expect((await relay.claims()).has(fork)).toBe(false)
   expect(await isChunkForm(relay, fork)).toBe(true)
-  expect(await relay.keys(`journals/${fork}/`)).toEqual([expect.stringMatching(/\/compacted\/\d{16}-\d{16}-0000000000000001\.zst$/), `journals/${fork}/rewritten`])
+  expect(await relay.keys(`journals/${fork}/`)).toEqual([expect.stringMatching(/\/compacted\/\d{16}-\d{16}-0000000000000001\.zst$/), `journals/${fork}/rewritten-2`])
   expect(await replayedOf(relay, fork)).toEqual(written)
 }, 60_000)
 

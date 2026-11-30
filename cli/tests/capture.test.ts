@@ -2,7 +2,7 @@ import { Database } from 'bun:sqlite'
 import { expect, spyOn } from 'bun:test'
 import { test } from './test.ts'
 import * as fs from 'node:fs'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { MAX_MESSAGE_BYTES } from '../../relay/protocol.ts'
 import {
@@ -100,35 +100,26 @@ test('offset capture never re-uploads a byte', async () => {
   expect(await hotFrames(relay)).toHaveLength(3)
 })
 
-test("a background command's output uploads whole lines, as a transcript does", async () => {
+test("Claude Code's temp folder stays out of R2: no background output in it belongs to a session, and a session working in a scratch folder there keeps no code", async () => {
   const relay = await memoryRelay()
-  const { roots, transcript, upload } = machine(deviceA, relay)
+  let reads = 0
+  const { roots, transcript, capture, upload } = machine(deviceA, relay, temporaryFolder(), {
+    captureCode: async () => ((reads += 1), { header: new TextEncoder().encode('{"head":"1"}'), parts: [] }),
+    restoreCode: async (_header, _readPart, at) => at,
+  })
+  const scratch = join(roots.claudeTmp, '-work-trip', SESSION, 'scratchpad')
   const output = join(roots.claudeTmp, '-work-trip', SESSION, 'tasks', 'b1.output')
+  mkdirSync(scratch, { recursive: true })
   mkdirSync(dirname(output), { recursive: true })
-  writeFileSync(transcript, lines[0] ?? '')
-  writeFileSync(output, 'building /home/ada/work/trip\nlinking /home/ada/wo')
-  await upload(transcript, output)
-  appendFileSync(output, 'rk/trip\n')
-  await upload(output)
+  writeFileSync(output, 'Booked the train\n')
+  writeFileSync(transcript, `{"type":"user","message":{"role":"user","content":"Plan the trip"},"cwd":${JSON.stringify(scratch)},"sessionId":"${SESSION}"}\n`)
+  await upload(transcript)
+  await capture.codeRuns.get(SESSION)
+  await upload(`${scratch}/`)
 
-  expect(recordsOf(await journalBytes(relay)).filter(({ header }) => header.path === output).map(({ text }) => text)).toEqual(['building /home/ada/work/trip\n', 'linking /home/ada/work/trip\n'])
-})
-
-test("a background agent's output, which Claude Code links to the agent's transcript, stays out of the journal, so the transcript goes up once", async () => {
-  const relay = await memoryRelay()
-  const { roots, transcript, upload } = machine(deviceA, relay)
-  const agent = join(dirname(transcript), SESSION, 'subagents', 'agent-a1.jsonl')
-  const output = join(roots.claudeTmp, '-work-trip', SESSION, 'tasks', 'a1.output')
-  mkdirSync(dirname(agent), { recursive: true })
-  mkdirSync(dirname(output), { recursive: true })
-  writeFileSync(transcript, lines[0] ?? '')
-  writeFileSync(agent, lines[1] ?? '')
-  symlinkSync(agent, output)
-  await upload(transcript, agent, output)
-  appendFileSync(agent, lines[2] ?? '')
-  await upload(agent, output)
-
-  expect(recordsOf(await journalBytes(relay)).map(({ header }) => header.path)).toEqual([transcript, agent, agent])
+  expect(await sessionsOf(capture, output)).toEqual([])
+  expect(reads).toBe(0)
+  expect(recordsOf(await journalBytes(relay)).map(({ header }) => header.path)).toEqual([transcript])
 })
 
 test('a code part of 1 MiB or more goes up once as chunks that every session holding it shares, and each session restores it byte for byte', async () => {
@@ -185,7 +176,7 @@ test('a line still being written waits for its end', async () => {
   expect([relay.puts, relay.requests]).toEqual([[], []])
 })
 
-test("a session's subagents, tool results, plan, pasted text, history lines and background output enter its journal", async () => {
+test("a session's subagents, tool results, plan, pasted text and history lines enter its journal", async () => {
   const relay = await memoryRelay()
   const { roots, transcript, upload } = machine(deviceA, relay)
   const claude = join(roots.home, '.claude')
@@ -197,7 +188,6 @@ test("a session's subagents, tool results, plan, pasted text, history lines and 
     checkpoint: join(claude, 'file-history', SESSION, 'abc@v1'),
     task: join(claude, 'tasks', SESSION, '1.json'),
     environment: join(claude, 'session-env', SESSION, 'sessionstart-hook-1.sh'),
-    output: join(roots.claudeTmp, '-work-trip', SESSION, 'tasks', 'b2.output'),
     paste: join(claude, 'paste-cache', '2d31b27c874ade1a.txt'),
     plan,
   }
@@ -851,7 +841,7 @@ test('the minute sweep stats no file of a session quiet for QUIET_MS, and the fu
   appendFileSync(transcript, lines[1] ?? '')
   const writtenAt = journalOf(capture.db, SESSION)?.writtenAt ?? 0
   const minuteSweep = (now: number): Promise<Map<string, Set<string>>> => changedFiles(capture, now - QUIET_MS)
-  const statted = spyOn(fs, 'lstatSync')
+  const statted = spyOn(fs, 'statSync')
 
   expect(await minuteSweep(writtenAt + 60_000)).toEqual(new Map([[SESSION, new Set([transcript])]]))
   expect(statted).toHaveBeenCalled()

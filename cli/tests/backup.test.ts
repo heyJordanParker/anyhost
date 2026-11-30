@@ -1,6 +1,6 @@
 import { expect, setSystemTime } from 'bun:test'
 import { test, whenTestEnds } from './test.ts'
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { decompress, hotKey, journalOf, openCapture, openDatabase, uploadSessions } from '../src/capture.ts'
 import { commandOf } from '../src/claude.ts'
@@ -146,10 +146,9 @@ test('a listing of the watched folders and of a session\'s files follows no syml
   const relay = await memoryRelay()
   const host = await machineFor(relay, HOST)
   const home = host.env['HOME'] ?? ''
-  const sessionFolder = join(realpathSync(host.env['CLAUDE_CODE_TMPDIR'] ?? ''), `claude-${process.getuid?.() ?? 0}`, '-work', SESSION)
-  mkdirSync(join(sessionFolder, 'tasks'), { recursive: true })
-  mkdirSync(join(sessionFolder, 'scratchpad'), { recursive: true })
-  symlinkSync('loop', join(sessionFolder, 'scratchpad', 'loop'))
+  const sessionFolder = join(home, '.claude', 'file-history', SESSION)
+  mkdirSync(join(sessionFolder, 'nested'), { recursive: true })
+  symlinkSync('loop', join(sessionFolder, 'nested', 'loop'))
   const locked = join(sessionFolder, 'locked')
   mkdirSync(locked)
   chmodSync(locked, 0)
@@ -166,9 +165,9 @@ test('a listing of the watched folders and of a session\'s files follows no syml
   utimesSync(transcript, twoHoursAgo, twoHoursAgo)
   mkdirSync(join(home, '.codex'), { recursive: true })
   ranAnHourAgo(host)
-  writeFileSync(join(sessionFolder, 'tasks', 'trip.output'), 'Booked the train\n')
+  writeFileSync(join(sessionFolder, 'trip@v1'), 'Booked the train\n')
   const served = await serveOn(host.env)
-  await until(() => isUploaded(relay, SESSION, 'Booked the train'), 'the output the start listed uploaded', 30_000)
+  await until(() => isUploaded(relay, SESSION, 'Booked the train'), 'the backup the start listed uploaded', 30_000)
   await until(() => isUploaded(relay, SESSION, 'Find the trains'), "the subagent's transcript the session's first capture found uploaded", 30_000)
   const rollout = join(home, '.codex', 'sessions', '2026', '11', '07', `rollout-2026-11-07T09-00-00-${OTHER_SESSION}.jsonl`)
   mkdirSync(dirname(rollout), { recursive: true })
