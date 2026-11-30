@@ -2,6 +2,14 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.15] - 2026-11-30
+
+### Fixed
+- anyhost keeps no code of a session working in the system's temp folders, `/tmp`, `/var/tmp` and macOS's `/var/folders`, as it already kept none from Claude Code's own temp folder. Each journal already in R2 is rewritten once more without that code.
+- A folder outside git no longer has its rebuilt folders kept, such as `node_modules`, `.venv`, `__pycache__`, `target`, `build` and `dist`, so an install or a build in a scratch project no longer goes to R2. Such files it kept before leave with its next record.
+- The copy anyhost keeps of a folder outside git is cleaned as git cleans a repository: once it holds over 6,700 loose objects, versions of its files older than an hour leave, and so do the half-written packs a failed `git add` left behind. One such copy on a Mac had grown to 12 GB, 11.5 GB of it in packs left from failed adds.
+- A journal keeps no spooled frame below the part of it R2 holds sealed. One session's spool had kept 2 GB of frames another seal had already covered.
+
 ## [0.11.14] - 2026-11-30
 
 ### Fixed
