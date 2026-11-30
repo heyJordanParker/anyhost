@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn } from 'bun:test'
 import { test } from './test.ts'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
@@ -294,6 +294,24 @@ test('a folder outside git restores the files .gitignore allows', async () => {
   const restored = await journal.restore(await journal.capture(work), join(base, 'restored'))
 
   expect(filesOf(restored)).toEqual(filesOf(work).filter((line) => !line.startsWith('secret.txt ')))
+})
+
+test('a folder outside git keeps no folder a build or an install makes again, and drops one it kept before', async () => {
+  const base = temporaryFolder()
+  const work = join(base, 'app')
+  write(join(work, 'index.ts'), 'export const app = 1\n')
+  write(join(work, 'node_modules/left-pad/index.js'), 'module.exports = 1\n')
+  write(join(work, '.venv/bin/python'), 'python\n')
+  write(join(work, 'dist/app.js'), 'var app = 1\n')
+  const journal = journalOf()
+  await journal.capture(work)
+  const shadow = join(process.env['XDG_STATE_HOME'] ?? '', 'anyhost', 'folders', `${createHash('sha256').update(realpathSync(work)).digest('hex').slice(0, 16)}.git`)
+  Bun.spawnSync(['git', `--git-dir=${shadow}`, `--work-tree=${work}`, 'add', '-f', 'node_modules'], { env: process.env })
+  write(join(work, 'index.ts'), 'export const app = 2\n')
+
+  const restored = await journal.restore(await journal.capture(work), join(base, 'restored'))
+
+  expect(filesOf(restored)).toEqual(['index.ts file - ' + createHash('sha256').update('export const app = 2\n').digest('hex')])
 })
 
 test('a conflicted rebase restores its conflict stages and continues with git rebase --continue', async () => {

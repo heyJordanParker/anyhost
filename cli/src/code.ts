@@ -15,6 +15,11 @@ const EMPTY_TREE: Readonly<Record<string, string>> = {
 const OPERATION_FILES = ['MERGE_HEAD', 'MERGE_MSG', 'MERGE_MODE', 'SQUASH_MSG', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer']
 const ANYHOST = { GIT_AUTHOR_NAME: 'anyhost', GIT_AUTHOR_EMAIL: 'anyhost@anyhost.invalid', GIT_COMMITTER_NAME: 'anyhost', GIT_COMMITTER_EMAIL: 'anyhost@anyhost.invalid' }
 const GIT_ENV = { GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }
+const REBUILT = [
+  'node_modules/', 'bower_components/', '.pnpm-store/', '.yarn/cache/', '.npm/', '.next/', '.nuxt/', '.svelte-kit/', '.turbo/', '.parcel-cache/', '.vite/', '.cache/',
+  '.venv/', 'venv/', '__pycache__/', '*.py[cod]', '.pytest_cache/', '.mypy_cache/', '.ruff_cache/', '.tox/',
+  'target/', '.gradle/', 'build/', 'dist/', 'out/', 'coverage/', '.terraform/', 'Pods/', 'DerivedData/', '.DS_Store',
+].join('\n')
 
 type Stage = { readonly path: string; readonly mode: string; readonly stage: string; readonly id: string }
 type LeftOut = { readonly path: string; readonly size: number }
@@ -110,6 +115,11 @@ async function folderRepository(folder: string): Promise<Repository> {
     creating.set(gitDir, created)
     await created
   }
+  const excludes = join(gitDir, 'info', 'exclude')
+  if ((await readFile(excludes, 'utf8').catch(() => '')) !== `${REBUILT}\n`) {
+    await mkdir(dirname(excludes), { recursive: true })
+    await writeFile(excludes, `${REBUILT}\n`)
+  }
   const repo = await openRepository(folder, 'folder', { GIT_DIR: gitDir, GIT_WORK_TREE: folder })
   if (repo === undefined) throw new Error(`git refused ${gitDir} as the git folder of ${folder}.`)
   return repo
@@ -177,6 +187,8 @@ async function treesOf(repo: Repository, head: string | null): Promise<Trees> {
     const index = join(temp, 'index')
     if (await exists(repo.index)) await copyIndex(repo.index, index)
     const env = { GIT_INDEX_FILE: index }
+    const rebuilt = repo.kind === 'folder' ? await git(repo, ['ls-files', '-z', '-c', '-i', '--exclude-standard'], { env }) : new Uint8Array()
+    if (rebuilt.length > 0) await git(repo, ['update-index', '-z', '--force-remove', '--stdin'], { env, input: rebuilt })
     const { conflicts, staged: stagedFiles, changed } = await changesOf(repo, env)
     if (conflicts.length > 0) await resetToHead(repo, head, [...new Set(conflicts.map(({ path }) => path))], env)
     const sizeOnDisk = async (path: string): Promise<number> => (await lstat(join(repo.cwd, path)).catch(() => undefined))?.size ?? 0
@@ -193,7 +205,10 @@ async function treesOf(repo: Repository, head: string | null): Promise<Trees> {
     const nestedRepositories = changed.filter((path) => path.endsWith('/'))
     await git(repo, ['add', '-A', '--', ':/', ...[...largeChanges.map(({ path }) => path), ...nestedRepositories].map((path) => `:(exclude,literal)${path}`)], { env })
     const worktree = await valueOf(repo, ['write-tree'], { env })
-    if (repo.kind === 'folder') await copyIndex(index, repo.index)
+    if (repo.kind === 'folder') {
+      await copyIndex(index, repo.index)
+      await git(repo, ['-c', 'gc.autoDetach=false', 'gc', '--auto', '--quiet', '--prune=1.hour.ago'])
+    }
     return { index: staged, worktree, conflicts, leftOut: [...new Map([...largeStaged, ...largeChanges].map((file) => [file.path, file])).values()] }
   } finally {
     await rm(temp, { recursive: true, force: true })

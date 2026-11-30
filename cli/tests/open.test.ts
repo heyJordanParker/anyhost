@@ -108,7 +108,7 @@ test('each worktree of a repository opens its sessions in a Herdr space of its o
     { id: '22222222-2222-4222-8222-222222222222', cwd: main },
     { id: '33333333-3333-4333-8333-333333333333', cwd: fix },
     { id: '44444444-4444-4444-8444-444444444444', cwd: join(home, 'notes') },
-    { id: '55555555-5555-4555-8555-555555555555', cwd: join(worker.folder, 'tmp', 'scratch') },
+    { id: '55555555-5555-4555-8555-555555555555', cwd: join(worker.folder, 'tmp', `claude-${process.getuid?.() ?? 0}`, 'scratch') },
   ]
   for (const { id, cwd } of sessions) {
     mkdirSync(cwd, { recursive: true })

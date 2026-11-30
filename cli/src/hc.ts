@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { Slot } from './capture.ts'
 import { run } from './claude.ts'
 import { rootsHere } from './device.ts'
+import { isTemporary } from './transcript.ts'
 
 export const SESSION_LABEL = 'anyhost.session'
 export const SLEEP_LABEL = 'anyhost.sleep'
@@ -22,11 +23,6 @@ const inScope = (command: readonly string[]): string[] =>
   Bun.which('systemd-run') === null || !process.env['XDG_RUNTIME_DIR'] ? [...command] :['systemd-run', '--user', '--scope', '--quiet', '--collect', '--slice', SESSIONS_SLICE, '--unit', `anyhost-hc-${crypto.randomUUID().slice(0, 8)}.scope`, ...command]
 
 const hex12 = (text: string): string => new Bun.CryptoHasher('sha256').update(text).digest('hex').slice(0, 12)
-
-const TEMP_ROOTS = ['/tmp', '/private/tmp', '/var/folders', '/private/var/folders']
-const isUnder = (path: string, root: string): boolean => root !== '' && (path === root || path.startsWith(`${root}/`))
-
-const isTemporary = (cwd: string, roots: { readonly home: string; readonly claudeTmp: string }): boolean => !isUnder(cwd, roots.home) && [...TEMP_ROOTS, roots.claudeTmp].some((root) => isUnder(cwd, root))
 
 export const spaceOf = (cwd: string, checkout: string): string => (isTemporary(cwd, rootsHere()) ? 'anyhost-temporary' : checkout === '' ? 'anyhost-none' : `anyhost-w-${hex12(checkout)}`)
 

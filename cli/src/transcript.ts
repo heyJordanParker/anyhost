@@ -68,8 +68,11 @@ export const watchedFolders = (roots: MachineRoots): { readonly folder: string; 
   { folder: join(roots.codexHome, 'sessions'), depth: Infinity },
 ]
 
-export const isInClaudeTmp = (path: string, roots: Pick<MachineRoots, 'claudeTmp'>): boolean =>
-  [roots.claudeTmp, roots.claudeTmp.replace(/^\/private\//, '/')].some((folder) => path === folder || path.startsWith(folder + sep))
+const TEMP_FOLDERS = ['/tmp', '/private/tmp', '/var/tmp', '/private/var/tmp', '/var/folders', '/private/var/folders']
+const isUnder = (path: string, folder: string): boolean => folder !== '' && (path === folder || path.startsWith(folder + sep))
+
+export const isTemporary = (path: string, roots: Pick<MachineRoots, 'home' | 'claudeTmp'>): boolean =>
+  [roots.claudeTmp, roots.claudeTmp.replace(/^\/private\//, '/')].some((folder) => isUnder(path, folder)) || TEMP_FOLDERS.some((folder) => isUnder(path, folder) && !isUnder(roots.home, folder))
 
 const isTransient = (path: string): boolean => basename(path).startsWith('.') || /\.tmp\.[0-9a-f]+$/.test(path)
 

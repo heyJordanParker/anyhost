@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite'
-import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, type Stats } from 'node:fs'
+import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, type Stats } from 'node:fs'
 import { open, stat, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -12,7 +12,7 @@ import { devicesOf, stateFolder, type DataFolder, type Device, type MachineRoots
 import type { Call, RanOf, Read, ReadsKept, Relay } from './relay.ts'
 import { relocate } from './relocate.ts'
 import { Replay } from './sessions.ts'
-import { codexNameOf, codexState, cutsOf, filesOf, filesUnder, firstUuidIn, forkedTranscript, forkIn, forkStartsIn, historyOf, isInClaudeTmp, linesFiles, NAMED_RANK, namedIn, namesFork, oneLine, ownerOf, parentOf, piecesFrom, RENAMED_RANK, summarize, TITLE_RULES, transcriptOf, transcriptsOn, uuidsIn, type Fork, type Summary, type Tool } from './transcript.ts'
+import { codexNameOf, codexState, cutsOf, filesOf, filesUnder, firstUuidIn, forkedTranscript, forkIn, forkStartsIn, historyOf, isTemporary, linesFiles, NAMED_RANK, namedIn, namesFork, oneLine, ownerOf, parentOf, piecesFrom, RENAMED_RANK, summarize, TITLE_RULES, transcriptOf, transcriptsOn, uuidsIn, type Fork, type Summary, type Tool } from './transcript.ts'
 
 export const FRAME_BYTES = 64 * 2 ** 20
 const SCAN_READ_BYTES = 2 ** 20
@@ -304,7 +304,7 @@ export const hotKey = (session: string, start: number): string => `${journalPref
 const sealedKey = (session: string, start: number, end: number): string => `${journalPrefix(session)}sealed/${position(start)}-${position(end)}.zst`
 const rewrittenName = (start: number, end: number, written: number): string => `${position(start)}-${position(end)}-${position(written)}.zst`
 const isCompacted = (frame: Frame): boolean => frame.key.includes('/compacted/')
-const REWRITE_RULES = 2
+const REWRITE_RULES = 3
 const rewrittenKey = (session: string): string => `${journalPrefix(session)}rewritten-${REWRITE_RULES}`
 const isOldMarker = (session: string, key: string): boolean => key !== rewrittenKey(session) && (key === `${journalPrefix(session)}rewritten` || key.startsWith(`${journalPrefix(session)}rewritten-`))
 
@@ -535,6 +535,11 @@ export function framesOf(session: string, listed: readonly Listed[]): { readonly
 }
 
 export const spoolOf = (db: Database, session: string): string => join(dirname(db.filename), 'spool', session)
+
+function dropSealedSpool(db: Database, session: string, sealedEnd: number): void {
+  const spool = spoolOf(db, session)
+  for (const name of existsSync(spool) ? readdirSync(spool) : []) if (Number(name) < sealedEnd) rmSync(join(spool, name), { force: true })
+}
 
 export async function* chainOf(relay: Relay, frames: readonly Frame[], from: number, spool?: string): AsyncGenerator<{ readonly frame: Frame; readonly bytes: Uint8Array; readonly end: number }> {
   const spooled = new Map(spool === undefined ? [] : frames.flatMap((frame) => (frame.end === undefined && existsSync(join(spool, String(frame.start))) ? [[frame.key, join(spool, String(frame.start))] as const] : [])))
@@ -1305,7 +1310,7 @@ function codeRecord(capture: Capture, session: string, path: string, bytes: Uint
 
 export function startCode(capture: Capture, session: string, tool: Tool, problems: Problems, isNow = false): void {
   const folder = workingFolderOf(capture.db, session)
-  if (folder === '' || isInClaudeTmp(folder, capture.roots)) return
+  if (folder === '' || isTemporary(folder, capture.roots)) return
   if (capture.codeRuns.has(session) || capture.codeWaiting.has(session)) {
     capture.codeStale.add(session)
     return
@@ -1410,7 +1415,7 @@ export async function seal(capture: Capture, session: string): Promise<number> {
   }
   await flush()
   await deleteFrames(relay, session, [...stale, ...hot.map(({ key }) => key), ...leftover])
-  for (const frame of hot) rmSync(join(spool, String(frame.start)), { force: true })
+  dropSealedSpool(db, session, at)
   return at
 }
 
@@ -1579,7 +1584,7 @@ async function stagedBytes(handle: FileHandle, records: readonly Staged[]): Prom
 }
 
 async function droppedOf(handle: FileHandle, records: readonly Staged[], writers: Writers): Promise<Set<number>> {
-  const dropped = new Set(records.flatMap(({ header }, index) => (isInClaudeTmp(fileKeyOf(writers, header), EVERY_WRITER) ? [index] : [])))
+  const dropped = new Set(records.flatMap(({ header }, index) => (isTemporary(fileKeyOf(writers, header), EVERY_WRITER) ? [index] : [])))
   const laterCode = new Set<string>()
   const laterWhole = new Map<string, Set<string>>()
   for (let index = records.length - 1; index >= 0; index -= 1) {
@@ -1706,7 +1711,7 @@ async function fileStatesOf(capture: Capture, writers: Writers, folder: string, 
     for await (const piece of Bun.file(staged).stream()) hasher.update(piece)
     return `${Bun.file(staged).size} ${hasher.digest('hex')}`
   }
-  const isKept = (path: string): boolean => !isInClaudeTmp(path, EVERY_WRITER)
+  const isKept = (path: string): boolean => !isTemporary(path, EVERY_WRITER)
   for (const [path, { staged, last }] of replay.files) if (!isCodePart(last.path) && isKept(path)) states.set(path, await stateOf(staged))
   for (const [path, { staged }] of replay.removed) if (isKept(path)) states.set(`removed ${path}`, await stateOf(staged))
   for (const path of replay.deleted) if (isKept(path)) states.set(`deleted ${path}`, '')
@@ -1724,6 +1729,7 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
     .get(session)
   if (!isForced && (row === null || row.compact_after > now || row.sealed - row.compacted_end <= row.compacted_kept)) return undefined
   const journal = row ?? { sealed: 0, compacted_end: 0, compacted_kept: 0, compact_after: 0 }
+  dropSealedSpool(db, session, journal.sealed)
   if (capture.codeRuns.has(session) || capture.codeWaiting.has(session)) return undefined
   const listed = await relay.list(journalPrefix(session))
   if (isForced && listed.some(({ key }) => key === rewrittenKey(session))) return { isCurrent: true, ops: 1 }
@@ -1831,7 +1837,7 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
     if (written.length > 0) await Promise.all(relay.run([{ op: 'delete', keys: written.map(({ name }) => `${nextPrefix(session)}${name}`), holder: session }]))
     const isWhole = published.length === written.length
     const left = new Set(records.flatMap(({ header }, index) => (gone.has(index) ? [] : [header.path])))
-    const goneParts = new Set([...gone].flatMap((index) => records[index]?.header.path ?? []).filter((path) => (isCodePart(path) || isInClaudeTmp(path, capture.roots)) && !left.has(path)))
+    const goneParts = new Set([...gone].flatMap((index) => records[index]?.header.path ?? []).filter((path) => (isCodePart(path) || isTemporary(path, capture.roots)) && !left.has(path)))
     if (isWhole && goneParts.size > 0) rmSync(join(dirname(db.filename), 'code', session), { recursive: true, force: true })
     db.transaction(() => {
       if (isWhole) for (const path of goneParts) db.query('delete from files where session = ? and path = ?').run(session, path)

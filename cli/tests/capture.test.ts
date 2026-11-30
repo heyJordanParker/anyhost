@@ -2,12 +2,12 @@ import { Database } from 'bun:sqlite'
 import { expect, spyOn } from 'bun:test'
 import { test } from './test.ts'
 import * as fs from 'node:fs'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { MAX_MESSAGE_BYTES } from '../../relay/protocol.ts'
 import {
   chainOf, changedFiles, CHUNKED_FROM, CODE_PIECE_BYTES, CODE_PIECES, compressHot, continueJournal, decompress, encodeRecord, framesOf, hotKey, isCodePart, isDeleted, journalOf, markUntold, openCapture, openDatabase, QUIET_MS, seal,
-  sealJournal, sealQuiet, sessionsOf, startLineOffsets, untoldOf, uploadSessions, type Problems, type RecordHeader,
+  sealJournal, sealQuiet, sessionsOf, spoolOf, startLineOffsets, untoldOf, uploadSessions, type Problems, type RecordHeader,
 } from '../src/capture.ts'
 import type { Device, MachineRoots } from '../src/device.ts'
 import { UploadQueue, uploadEveryOf } from '../src/serve.ts'
@@ -581,7 +581,7 @@ test('a session whose working folder this machine lacks uploads its lines, keeps
   expect(recordsOf(await journalBytes(relay)).map(({ text }) => text)).toEqual([line('one'), line('two')])
 })
 
-test('a quiet session seals its hot frames into one sealed frame, and the journal reads the same', async () => {
+test('a quiet session seals its hot frames into one sealed frame, keeps no spooled frame below it, and the journal reads the same', async () => {
   const relay = await memoryRelay()
   const { transcript, upload, capture } = machine(deviceA, relay)
   for (const line of lines) {
@@ -589,9 +589,12 @@ test('a quiet session seals its hot frames into one sealed frame, and the journa
     await upload(transcript)
   }
   const before = await journalBytes(relay)
+  const stray = join(spoolOf(capture.db, SESSION), '1')
+  writeFileSync(stray, 'a frame another machine sealed')
 
   expect(await seal(capture, SESSION)).toBe(before.length)
   expect(await relay.keys(`journals/${SESSION}/`)).toEqual([`journals/${SESSION}/sealed/${'0'.padStart(16, '0')}-${String(before.length).padStart(16, '0')}.zst`])
+  expect(readdirSync(spoolOf(capture.db, SESSION))).toEqual([])
   appendFileSync(transcript, lines[0] ?? '')
   await upload(transcript)
   const replayed = await downloadJournal(capture.relay, SESSION, temporaryFolder(), ({ path }) => path)
