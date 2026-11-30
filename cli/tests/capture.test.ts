@@ -122,7 +122,7 @@ test("Claude Code's temp folder stays out of R2: no background output in it belo
   expect(recordsOf(await journalBytes(relay)).map(({ header }) => header.path)).toEqual([transcript])
 })
 
-test('a code part of 1 MiB or more goes up once as chunks that every session holding it shares, and each session restores it byte for byte', async () => {
+test('a code part of 1 MiB or more goes up as chunks under each session that holds it, once each, and each session restores it byte for byte', async () => {
   const relay = await memoryRelay()
   const bytes = new TextEncoder().encode('+a line of a large file\n'.repeat(Math.ceil(CHUNKED_FROM / 20)))
   const partOf = (session: string): string => `anyhost:code/${session}/parts/ff66`
@@ -140,7 +140,7 @@ test('a code part of 1 MiB or more goes up once as chunks that every session hol
     await upload(session, `${TRIP}/`)
   }
 
-  expect(relay.puts.filter(({ key }) => key.startsWith('chunks/'))).toHaveLength(1)
+  expect(relay.puts.filter(({ key }) => key.startsWith('chunks/')).map(({ key }) => key.split('/')[1])).toEqual([SESSION, OTHER])
   for (const session of [SESSION, OTHER]) {
     const records = (await Promise.all((await hotFrames(relay, session)).map(async (key) => recordsOf(await frameOf(relay, key))))).flat()
     expect(records.filter(({ header }) => header.path === partOf(session)).map(({ header }) => [header.size, header.chunks?.length])).toEqual([[0, 1]])
@@ -1251,7 +1251,7 @@ test('a database of a newer anyhost is refused whole, so an older anyhost drops 
   capture.db.run('pragma user_version = 99')
   capture.db.close()
 
-  expect(() => openDatabase(join(folder, 'state'))).toThrow(`${join(folder, 'state', 'anyhost.db')} is a database of a newer anyhost, at version 99, and this anyhost reads version 12, so it changes nothing there. Update anyhost on this machine.`)
+  expect(() => openDatabase(join(folder, 'state'))).toThrow(`${join(folder, 'state', 'anyhost.db')} is a database of a newer anyhost, at version 99, and this anyhost reads version 13, so it changes nothing there. Update anyhost on this machine.`)
   const kept = new Database(join(folder, 'state', 'anyhost.db'))
   expect(kept.query<{ count: number }, []>('select count(*) as count from sessions').get()?.count).toBe(1)
 })
@@ -1267,7 +1267,7 @@ test('a command opens the database while another process writes to it, waiting f
   await writer.exited
 })
 
-test('a database of version 4 to 11 opens at version 12 with every row it held, its holders gaining what each session wants and its journals sealing at the next pass, one stamped 12 without its columns gains them, one with the hook_states of a 0.9.0 working tree loses that table alone, and one older than version 4 starts over', () => {
+test('a database of version 4 to 12 opens at version 13 with every row it held, its holders gaining what each session wants and its journals sealing at the next pass, one stamped 12 without its columns gains them, one with the hook_states of a 0.9.0 working tree loses that table alone, and one older than version 4 starts over', () => {
   const databaseAt = (version: number): string => {
     const folder = join(temporaryFolder(), 'state')
     mkdirSync(folder)
@@ -1300,7 +1300,7 @@ test('a database of version 4 to 11 opens at version 12 with every row it held, 
   ]
 
   expect(rowsOf(openDatabase(databaseAt(4)))).toEqual([
-    { user_version: 12 },
+    { user_version: 13 },
     [{ session: SESSION, end: 900, sealed: 600, written_at: 1700000000000, compacted_end: 0, compacted_kept: 0, compact_after: 0, replaced: 0, sealed_at: 0 }],
     [{ session: SESSION, path: '/home/ada/.claude/projects/-work-trip/s.jsonl', journal_size: 900 }],
     [{ id: SESSION, title: 'trip', last_said: '', titled: 0, last_prompt_at: '', source: '' }],
@@ -1315,5 +1315,6 @@ test('a database of version 4 to 11 opens at version 12 with every row it held, 
   expect(rowsOf(openDatabase(databaseAt(10)))).toEqual(rowsOf(openDatabase(databaseAt(4))))
   expect(rowsOf(openDatabase(databaseAt(11)))).toEqual(rowsOf(openDatabase(databaseAt(4))))
   expect(rowsOf(openDatabase(databaseAt(12)))).toEqual(rowsOf(openDatabase(databaseAt(4))))
-  expect(rowsOf(openDatabase(databaseAt(3)))).toEqual([{ user_version: 12 }, [], [], [], [], []])
+  expect(rowsOf(openDatabase(databaseAt(13)))).toEqual(rowsOf(openDatabase(databaseAt(4))))
+  expect(rowsOf(openDatabase(databaseAt(3)))).toEqual([{ user_version: 13 }, [], [], [], [], []])
 })

@@ -305,7 +305,7 @@ export async function downloadJournal(relay: Relay, session: string, into: strin
   const { frames, sealedEnd } = framesOf(session, await relay.list(journalPrefix(session)))
   if (frames[0]?.start !== 0) throw new Error(`The bucket holds no journal of ${session} from byte 0.`)
   mkdirSync(into, { recursive: true })
-  const replay = new Replay(into, identify, (base) => downloadBase(relay, bases, base), chunkReader(relay))
+  const replay = new Replay(into, identify, (base) => downloadBase(relay, bases, base), chunkReader(relay, session))
   let end = 0
   for await (const { bytes, end: reached } of chainOf(relay, frames, 0)) {
     await replay.push(bytes)

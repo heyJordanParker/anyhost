@@ -51,6 +51,7 @@ const MIGRATIONS: readonly (readonly Migration[])[] = [
     ['journals', 'sealed_at', 'integer not null default 0'],
     ['rewrites', 'rules', 'integer not null default 1'],
   ],
+  [{ droppedTable: 'chunks' }],
 ]
 const SCHEMA = OLDEST_SCHEMA + MIGRATIONS.length
 
@@ -181,7 +182,8 @@ function makeTables(db: Database): void {
   db.run('create table if not exists holders (session text primary key, device text not null)')
   db.run('create table if not exists holders_changed (changed integer not null)')
   db.run('create table if not exists fork_starts (uuid text not null, path text not null, primary key (uuid, path))')
-  db.run('create table if not exists chunks (name text primary key)')
+  db.run('create table if not exists stored_chunks (session text not null, name text not null, primary key (session, name))')
+  db.run('create table if not exists doomed_chunks (session text not null, name text not null, at integer not null, primary key (session, name))')
   db.run("create table if not exists rewrites (session text primary key, done integer not null default 0, at integer not null default 0, ops integer not null default 0, failure text not null default '')")
   db.run('create table if not exists borrowed_claims (session text primary key)')
   db.run("create table if not exists relay_reads (key text primary key, status integer not null, etag text not null default '', bytes blob not null default x'')")
@@ -304,7 +306,7 @@ export const hotKey = (session: string, start: number): string => `${journalPref
 const sealedKey = (session: string, start: number, end: number): string => `${journalPrefix(session)}sealed/${position(start)}-${position(end)}.zst`
 const rewrittenName = (start: number, end: number, written: number): string => `${position(start)}-${position(end)}-${position(written)}.zst`
 const isCompacted = (frame: Frame): boolean => frame.key.includes('/compacted/')
-const REWRITE_RULES = 3
+const REWRITE_RULES = 4
 const rewrittenKey = (session: string): string => `${journalPrefix(session)}rewritten-${REWRITE_RULES}`
 const isOldMarker = (session: string, key: string): boolean => key !== rewrittenKey(session) && (key === `${journalPrefix(session)}rewritten` || key.startsWith(`${journalPrefix(session)}rewritten-`))
 
@@ -351,30 +353,36 @@ export async function downloadBase(relay: Relay, folder: string, name: string): 
 }
 
 const CHUNKS_AHEAD = 4
-export const chunkKey = (name: string): string => `chunks/${name}`
+export const chunksPrefix = (session: string): string => `chunks/${session}/`
+export const chunkKey = (session: string, name: string): string => `${chunksPrefix(session)}${name}`
+const sharedChunkKey = (name: string): string => `chunks/${name}`
+const DOOM_MS = 24 * 60 * 60_000
 type ChunkHead = { readonly base?: string }
 export type ChunkReader = (name: string) => Promise<Uint8Array>
+type ChunksRead = Map<string, boolean>
 
-export function chunkReader(relay: Relay): ChunkReader {
+export function chunkReader(relay: Relay, session: string, read?: ChunksRead): ChunkReader {
   const bases = new Map<string, Promise<Uint8Array>>()
   const asBase = (name: string): Promise<Uint8Array> => {
-    const known = bases.get(name) ?? read(name)
+    const known = bases.get(name) ?? fetched(name)
     bases.set(name, known)
     return known
   }
-  const read = async (name: string): Promise<Uint8Array> => {
-    const got = await relay.runOne({ op: 'get', key: chunkKey(name) })
-    if (got.status !== 200) throw new Error(`A record names the chunk ${name}, and the bucket holds no ${chunkKey(name)}.`)
+  const fetched = async (name: string): Promise<Uint8Array> => {
+    const own = await relay.runOne({ op: 'get', key: chunkKey(session, name) })
+    const got = own.status === 200 ? own : await relay.runOne({ op: 'get', key: sharedChunkKey(name) })
+    if (got.status !== 200) throw new Error(`A record names the chunk ${name}, and the bucket holds no ${chunkKey(session, name)}.`)
+    read?.set(name, own.status === 200)
     const newline = got.bytes.indexOf(10)
-    if (newline < 0) throw new Error(`${chunkKey(name)} has no header line.`)
+    if (newline < 0) throw new Error(`${chunkKey(session, name)} has no header line.`)
     const { base } = JSON.parse(new TextDecoder().decode(got.bytes.subarray(0, newline))) as ChunkHead
     const body = got.bytes.subarray(newline + 1)
     const bytes = base === undefined ? await decompress(body) : await zstdDecompress(body, { params: { [C.ZSTD_d_windowLogMax]: DELTA_WINDOW_LOG }, dictionary: await asBase(base) })
     const found = sha256(bytes)
-    if (found !== name) throw new Error(`${chunkKey(name)} decompresses to bytes of sha256 ${found}, not the ${name} its name says.`)
+    if (found !== name) throw new Error(`${chunkKey(session, name)} decompresses to bytes of sha256 ${found}, not the ${name} its name says.`)
     return bytes
   }
-  return read
+  return fetched
 }
 
 export async function* chunksIn(read: ChunkReader, chunks: ChunkList): AsyncGenerator<Uint8Array> {
@@ -422,7 +430,16 @@ export function piecesOf(bytes: Uint8Array): Uint8Array[] {
   })
 }
 
-const knowsChunk = (db: Database, name: string): boolean => db.query('select 1 from chunks where name = ?').get(name) !== null
+const knowsChunk = (db: Database, session: string, name: string): boolean => db.query('select 1 from stored_chunks where session = ? and name = ?').get(session, name) !== null
+const chunkWork = new Map<string, Promise<unknown>>()
+
+async function underChunkLock<T>(session: string, work: () => Promise<T>): Promise<T> {
+  const done = (chunkWork.get(session) ?? Promise.resolve()).then(work)
+  const settled = done.catch(() => undefined)
+  chunkWork.set(session, settled)
+  void settled.then(() => chunkWork.get(session) === settled && chunkWork.delete(session))
+  return await done
+}
 
 async function storedChunk(piece: Piece, name: string): Promise<Uint8Array> {
   const whole = async (): Promise<Uint8Array> => Buffer.concat([WHOLE_CHUNK, await compressChunk(piece.bytes)])
@@ -444,46 +461,51 @@ async function storedChunk(piece: Piece, name: string): Promise<Uint8Array> {
   return await whole()
 }
 
-async function keepChunk(relay: Relay, name: string, etag: string | undefined, body: Uint8Array): Promise<void> {
-  const found = await chunkReader(relay)(name).then(
+async function keepChunk(relay: Relay, session: string, name: string, etag: string | undefined, body: Uint8Array): Promise<void> {
+  const found = await chunkReader(relay, session)(name).then(
     () => undefined,
     (error: unknown) => (error instanceof Error ? error.message : String(error)),
   )
   if (found === undefined) return
-  if (etag === undefined) throw new Error(`${chunkKey(name)} holds other bytes (${found}), and the relay named no etag to write over it with.`)
-  console.error(`${new Date().toISOString()} ${chunkKey(name)} holds other bytes (${found}), so anyhost writes the chunk over it.`)
-  const put = await relay.runOne({ op: 'put', key: chunkKey(name), bytes: body, if: { match: etag } })
-  if (put.status !== 200) throw new Error(`The relay answered ${put.status} to the put over ${chunkKey(name)}, so anyhost uploads no record that names it.`)
+  if (etag === undefined) throw new Error(`${chunkKey(session, name)} holds other bytes (${found}), and the relay named no etag to write over it with.`)
+  console.error(`${new Date().toISOString()} ${chunkKey(session, name)} holds other bytes (${found}), so anyhost writes the chunk over it.`)
+  const put = await relay.runOne({ op: 'put', key: chunkKey(session, name), bytes: body, if: { match: etag } })
+  if (put.status !== 200) throw new Error(`The relay answered ${put.status} to the put over ${chunkKey(session, name)}, so anyhost uploads no record that names it.`)
 }
 
-async function putChunk(capture: Pick<Capture, 'relay' | 'db'>, name: string, body: Uint8Array): Promise<void> {
-  const answer = await capture.relay.runOne({ op: 'put', key: chunkKey(name), bytes: body, if: { none: '*' } })
-  if (answer.status !== 200 && answer.status !== 412) throw new Error(`The relay answered ${answer.status} to the put of ${chunkKey(name)}, so anyhost uploads no record that names it.`)
-  if (answer.status === 412) await keepChunk(capture.relay, name, answer.etag, body)
-  capture.db.query('insert or ignore into chunks (name) values (?)').run(name)
+async function putChunk(capture: Pick<Capture, 'relay' | 'db'>, session: string, name: string, body: Uint8Array): Promise<void> {
+  const answer = await capture.relay.runOne({ op: 'put', key: chunkKey(session, name), bytes: body, if: { none: '*' } })
+  if (answer.status !== 200 && answer.status !== 412) throw new Error(`The relay answered ${answer.status} to the put of ${chunkKey(session, name)}, so anyhost uploads no record that names it.`)
+  if (answer.status === 412) await keepChunk(capture.relay, session, name, answer.etag, body)
+  capture.db.transaction(() => {
+    capture.db.query('insert or ignore into stored_chunks (session, name) values (?, ?)').run(session, name)
+    capture.db.query('delete from doomed_chunks where session = ? and name = ?').run(session, name)
+  })()
 }
 
-export async function storeChunks(capture: Pick<Capture, 'relay' | 'db'>, pieces: AsyncIterable<Piece> | Iterable<Piece>): Promise<ChunkList> {
-  const chunks: (readonly [string, number])[] = []
-  const sent = new Set<string>()
-  const putting: Promise<void>[] = []
-  for await (const piece of pieces) {
-    const name = sha256(piece.bytes)
-    chunks.push([name, piece.bytes.length])
-    if (sent.has(name) || knowsChunk(capture.db, name)) continue
-    sent.add(name)
-    const put = putChunk(capture, name, await storedChunk(piece, name))
-    put.catch(() => undefined)
-    putting.push(put)
-    if (putting.length >= CHUNK_PUTS_AT_ONCE) await putting.shift()
-  }
-  await Promise.all(putting)
-  return chunks
+export function storeChunks(capture: Pick<Capture, 'relay' | 'db'>, session: string, pieces: AsyncIterable<Piece> | Iterable<Piece>): Promise<ChunkList> {
+  return underChunkLock(session, async () => {
+    const chunks: (readonly [string, number])[] = []
+    const sent = new Set<string>()
+    const putting: Promise<void>[] = []
+    for await (const piece of pieces) {
+      const name = sha256(piece.bytes)
+      chunks.push([name, piece.bytes.length])
+      if (sent.has(name) || knowsChunk(capture.db, session, name)) continue
+      sent.add(name)
+      const put = putChunk(capture, session, name, await storedChunk(piece, name))
+      put.catch(() => undefined)
+      putting.push(put)
+      if (putting.length >= CHUNK_PUTS_AT_ONCE) await putting.shift()
+    }
+    await Promise.all(putting)
+    return chunks
+  })
 }
 
-export async function chunkListOf(capture: Pick<Capture, 'relay' | 'db'>, bytes: Uint8Array, parent?: Uint8Array): Promise<ChunkList> {
+export async function chunkListOf(capture: Pick<Capture, 'relay' | 'db'>, session: string, bytes: Uint8Array, parent?: Uint8Array): Promise<ChunkList> {
   const pieces = piecesOf(bytes)
-  if (parent === undefined) return await storeChunks(capture, pieces.map((piece) => ({ bytes: piece })))
+  if (parent === undefined) return await storeChunks(capture, session, pieces.map((piece) => ({ bytes: piece })))
   const parents = piecesOf(parent)
   const holders = new Map<string, number>()
   for (const [index, piece] of parents.entries()) for (const { uuid } of uuidsIn(piece)) if (!holders.has(uuid)) holders.set(uuid, index)
@@ -496,9 +518,10 @@ export async function chunkListOf(capture: Pick<Capture, 'relay' | 'db'>, bytes:
     return [...counts].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0]
   })
   const used = [...new Set(against.filter((index) => index !== undefined))]
-  await storeChunks(capture, used.map((index) => ({ bytes: parents[index] ?? new Uint8Array() })))
+  await storeChunks(capture, session, used.map((index) => ({ bytes: parents[index] ?? new Uint8Array() })))
   return await storeChunks(
     capture,
+    session,
     pieces.map((piece, at) => {
       const index = against[at]
       const base = index === undefined ? undefined : parents[index]
@@ -629,6 +652,7 @@ export function stopJournal(db: Database, session: string, tool: Tool, reason: s
 export function holdElsewhere(db: Database, session: string, holder: string, reason: string, tool: Tool = 'claude'): void {
   db.query(`insert into journals (session, tool, stopped, holder) values (?, ?, ?, ?)
     on conflict (session) do update set stopped = excluded.stopped, holder = excluded.holder`).run(session, tool, reason, holder)
+  db.query('delete from stored_chunks where session = ?').run(session)
 }
 
 export function holdHere(db: Database, session: string): void {
@@ -803,7 +827,7 @@ async function streamedChange(
       yield base === undefined ? { bytes } : { bytes, against: base }
     }
   }
-  const chunks = await storeChunks(capture, pieces())
+  const chunks = await storeChunks(capture, session, pieces())
   const sha256 = hasher.copy().digest('hex')
   return {
     header: { ...writerOf(capture, session), path, at: journalSize, size: 0, after: { size: region.to, sha256 }, chunks },
@@ -982,7 +1006,7 @@ async function forkedChange(capture: Capture, session: string, path: string, who
     covered += piece.length
   }
   if (!sameBytes((await forkedTranscript(source.subarray(0, covered), fork)).bytes, derived.bytes)) return undefined
-  const chunks = await storeChunks(capture, pieces.map((bytes) => ({ bytes })))
+  const chunks = await storeChunks(capture, session, pieces.map((bytes) => ({ bytes })))
   return chunkedChange(capture, session, path, derived.bytes, mtime, { chunks, fork }, derived.bytes.length < whole.length)
 }
 
@@ -1033,7 +1057,7 @@ async function deltaChange(capture: Capture, session: string, path: string, sour
       if (bytes !== undefined) yield { bytes }
     }
   }
-  await storeChunks(capture, used())
+  await storeChunks(capture, session, used())
   let next = 0
   return await streamedChange(capture, session, path, source, { from: 0, to: end }, 0, new Bun.CryptoHasher('sha256'), () => pieceOf(against[next++]))
 }
@@ -1267,7 +1291,7 @@ async function codeFrames(capture: Capture, session: string, waiting: { readonly
     if (sent < bytes.length && bytes.length >= CHUNKED_FROM) {
       if (room <= 0) return { frames, isDone: false }
       if (frames.length === 0) frames.push([])
-      frames.at(-1)?.push(chunkedChange(capture, session, path, bytes, 0, { chunks: await chunkListOf(capture, bytes) }, false))
+      frames.at(-1)?.push(chunkedChange(capture, session, path, bytes, 0, { chunks: await chunkListOf(capture, session, bytes) }, false))
       room -= bytes.length - sent
       continue
     }
@@ -1624,7 +1648,7 @@ async function contentOf(capture: Capture, handle: FileHandle, record: Staged, r
   return header.base === undefined ? body : await decompressDelta(body, await downloadBase(capture.relay, basesOf(capture.db), header.base))
 }
 
-async function foldOf(capture: Capture, handle: FileHandle, records: readonly Staged[], run: readonly number[], read: ChunkReader, checkout: string | undefined): Promise<Replacement | undefined> {
+async function foldOf(capture: Capture, session: string, handle: FileHandle, records: readonly Staged[], run: readonly number[], read: ChunkReader, checkout: string | undefined): Promise<Replacement | undefined> {
   const anchor = records[run[0] ?? -1]?.header
   const last = records[run.at(-1) ?? -1]?.header
   if (anchor === undefined || last === undefined || last.after === null || anchor.at !== 0 || anchor.fork !== undefined) return undefined
@@ -1653,10 +1677,10 @@ async function foldOf(capture: Capture, handle: FileHandle, records: readonly St
   const header = { device: anchor.device, ...(checkout === undefined ? {} : { checkout }), path: anchor.path, at: 0, after: last.after }
   if (bytes.length < CHUNKED_FROM) return { header: { ...header, size: bytes.length }, body: bytes }
   const base = anchor.base === undefined ? undefined : await downloadBase(capture.relay, basesOf(capture.db), anchor.base)
-  return { header: { ...header, size: 0, chunks: await chunkListOf(capture, bytes, base) }, body: new Uint8Array() }
+  return { header: { ...header, size: 0, chunks: await chunkListOf(capture, session, bytes, base) }, body: new Uint8Array() }
 }
 
-async function foldsOf(capture: Capture, handle: FileHandle, records: readonly Staged[], dropped: ReadonlySet<number>, count: number, read: ChunkReader): Promise<{ readonly replaced: Map<number, Replacement>; readonly folded: Set<number> }> {
+async function foldsOf(capture: Capture, session: string, handle: FileHandle, records: readonly Staged[], dropped: ReadonlySet<number>, count: number, read: ChunkReader): Promise<{ readonly replaced: Map<number, Replacement>; readonly folded: Set<number> }> {
   const runs = new Map<string, { readonly name: string; checkout?: string; readonly indices: number[] }>()
   const replaced = new Map<number, Replacement>()
   const folded = new Set<number>()
@@ -1665,7 +1689,7 @@ async function foldsOf(capture: Capture, handle: FileHandle, records: readonly S
     runs.delete(key)
     const last = run?.indices.at(-1)
     if (run === undefined || last === undefined) return
-    const replacement = await foldOf(capture, handle, records, run.indices, read, run.checkout)
+    const replacement = await foldOf(capture, session, handle, records, run.indices, read, run.checkout)
     if (replacement === undefined) return
     for (const index of run.indices.slice(0, -1)) folded.add(index)
     replaced.set(last, replacement)
@@ -1700,9 +1724,9 @@ const fileKeyOf = (writers: Writers, { device, path }: Pick<RecordHeader, 'devic
   return relocate(new Uint8Array(), path, { ...roots, checkout: roots.home }, EVERY_WRITER).path
 }
 
-async function fileStatesOf(capture: Capture, writers: Writers, folder: string, parts: AsyncIterable<Uint8Array>): Promise<Map<string, string>> {
+async function fileStatesOf(capture: Capture, writers: Writers, folder: string, parts: AsyncIterable<Uint8Array>, read: ChunkReader): Promise<Map<string, string>> {
   mkdirSync(folder, { recursive: true })
-  const replay = new Replay(folder, (header) => fileKeyOf(writers, header), (base) => downloadBase(capture.relay, basesOf(capture.db), base), chunkReader(capture.relay))
+  const replay = new Replay(folder, (header) => fileKeyOf(writers, header), (base) => downloadBase(capture.relay, basesOf(capture.db), base), read)
   for await (const bytes of parts) await replay.push(bytes)
   replay.close()
   const states = new Map<string, string>()
@@ -1732,7 +1756,8 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
   dropSealedSpool(db, session, journal.sealed)
   if (capture.codeRuns.has(session) || capture.codeWaiting.has(session)) return undefined
   const listed = await relay.list(journalPrefix(session))
-  if (isForced && listed.some(({ key }) => key === rewrittenKey(session))) return { isCurrent: true, ops: 1 }
+  const isSweepDue = db.query('select 1 from doomed_chunks where session = ? and at <= ?').get(session, now - DOOM_MS) !== null
+  if (isForced && !isSweepDue && listed.some(({ key }) => key === rewrittenKey(session))) return { isCurrent: true, ops: 1 }
   const leftover = listed.flatMap(({ key }) => (key.startsWith(nextPrefix(session)) || isOldMarker(session, key) ? [key] : []))
   if (leftover.length > 0) await Promise.all(relay.run([{ op: 'delete', keys: leftover, holder: session }]))
   const { frames, stale } = framesOf(session, listed)
@@ -1746,9 +1771,10 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
   const staging = join(dirname(db.filename), 'compact', session)
   mkdirSync(dirname(staging), { recursive: true })
   const handle = await open(staging, 'w+')
-  const chunksBefore = db.query<{ count: number }, []>('select count(*) as count from chunks').get()?.count ?? 0
+  const chunksBefore = db.query<{ count: number }, []>('select count(*) as count from stored_chunks').get()?.count ?? 0
   let reads = 0
-  const reader = chunkReader(relay)
+  const reader = chunkReader(relay, session)
+  const live: ChunksRead = new Map()
   const read: ChunkReader = (name) => ((reads += 1), reader(name))
   const checking = `${staging}.check`
   try {
@@ -1768,7 +1794,7 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
     const prefixEnd = oldSpans[reach - 1]?.to ?? 0
     const inPrefix = records.findIndex(({ to }) => to > prefixEnd)
     const count = inPrefix < 0 ? records.length : inPrefix
-    const { replaced, folded } = await foldsOf(capture, handle, records, dropped, count, read)
+    const { replaced, folded } = await foldsOf(capture, session, handle, records, dropped, count, read)
     const gone = new Set([...[...dropped].filter((index) => index < count), ...folded])
     const keptOf = (index: number): number => {
       const record = records[index]
@@ -1801,8 +1827,8 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
         written.push({ name: rewrittenName(first.start, last.end, 1 + Math.max(...group.spans.map(({ written: was }) => was))), body: await compressSealed(body), changed: group.records.flatMap((index) => replaced.get(index) ?? []) })
       }
     }
-    const before = await fileStatesOf(capture, writers, join(checking, 'before'), stagedRange(handle, 0, prefixEnd))
-    const after = await fileStatesOf(capture, writers, join(checking, 'after'), newPrefix())
+    const before = await fileStatesOf(capture, writers, join(checking, 'before'), stagedRange(handle, 0, prefixEnd), chunkReader(relay, session))
+    const after = await fileStatesOf(capture, writers, join(checking, 'after'), newPrefix(), chunkReader(relay, session, live))
     for (const path of new Set([...before.keys(), ...after.keys()])) {
       if (before.get(path) !== after.get(path)) throw new Error(`The rewrite of ${session}'s journal replays ${path} as ${after.get(path) ?? 'nothing'}, not the ${before.get(path) ?? 'nothing'} its frames give, so anyhost keeps every frame as it was.`)
     }
@@ -1817,7 +1843,7 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
       return there.status === 200 && sameBytes(there.bytes, bytes) ? 'written' : 'other'
     }
     for (const { name, body } of written) if ((await put(`${nextPrefix(session)}${name}`, body)) !== 'written') return undefined
-    const check = chunkReader(relay)
+    const check = chunkReader(relay, session, live)
     for (const { name, body, changed } of written) {
       const key = `${nextPrefix(session)}${name}`
       const got = await relay.runOne({ op: 'get', key })
@@ -1845,13 +1871,14 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
       db.query('update journals set replaced = max(replaced, ?) where session = ?').run(Number(published.length > 0 || stale.length > 0), session)
     })()
     const picked = new Set(framesOf(session, await relay.list(journalPrefix(session))).frames.map(({ key }) => key))
-    const stored = (db.query<{ count: number }, []>('select count(*) as count from chunks').get()?.count ?? 0) - chunksBefore
+    const stored = (db.query<{ count: number }, []>('select count(*) as count from stored_chunks').get()?.count ?? 0) - chunksBefore
     const isCurrent =
       isWhole &&
       published.every((key) => picked.has(key)) &&
       count === records.length &&
       !records.some((record, index) => record.header.base !== undefined && !gone.has(index) && !replaced.has(index))
-    return { isCurrent, ops: 2 + chain.length + reads + stored + 3 * written.length + written.reduce((total, { changed }) => total + changed.reduce((sum, { header }) => sum + (header.chunks?.length ?? 0), 0), 0) }
+    const swept = isCurrent ? await sweepChunks(capture, session, live, now) : 0
+    return { isCurrent, ops: swept + 2 + chain.length + reads + stored + 3 * written.length + written.reduce((total, { changed }) => total + changed.reduce((sum, { header }) => sum + (header.chunks?.length ?? 0), 0), 0) }
   } finally {
     await handle.close()
     rmSync(staging, { force: true })
@@ -1863,6 +1890,37 @@ export const REWRITE_OPS_PER_DAY = 20_000
 const DAY_MS = 86_400_000
 const JOURNALS_EVERY_MS = 60 * 60_000
 const HELD = "stopped = '' and holder = '' and end > 0"
+
+async function sweepChunks(capture: Capture, session: string, live: ChunksRead, now: number): Promise<number> {
+  const { db, relay } = capture
+  return await underChunkLock(session, async () => {
+    const stored = new Set((await relay.list(chunksPrefix(session))).map(({ key }) => key.slice(chunksPrefix(session).length)))
+    let ops = 1
+    for (const [name, isOwn] of live) {
+      if (isOwn || stored.has(name)) continue
+      const shared = await relay.runOne({ op: 'get', key: sharedChunkKey(name) })
+      if (shared.status !== 200) throw new Error(`The journal of ${session} names the chunk ${name}, and the bucket holds no ${sharedChunkKey(name)} to copy into ${chunkKey(session, name)}.`)
+      const put = await relay.runOne({ op: 'put', key: chunkKey(session, name), bytes: shared.bytes, if: { none: '*' } })
+      if (put.status !== 200 && put.status !== 412) throw new Error(`The relay answered ${put.status} to the put of ${chunkKey(session, name)}.`)
+      ops += 2
+    }
+    const unnamed = [...stored].filter((name) => !live.has(name))
+    const due = new Set(db.query<{ name: string }, [string, number]>('select name from doomed_chunks where session = ? and at <= ?').all(session, now - DOOM_MS).map(({ name }) => name))
+    const gone = unnamed.filter((name) => due.has(name))
+    for (let from = 0; from < gone.length; from += MAX_KEYS) {
+      await relay.runOne({ op: 'delete', keys: gone.slice(from, from + MAX_KEYS).map((name) => chunkKey(session, name)), holder: session })
+      ops += 1
+    }
+    db.transaction(() => {
+      for (const name of [...live.keys(), ...gone]) db.query('delete from doomed_chunks where session = ? and name = ?').run(session, name)
+      for (const name of unnamed.filter((name) => !due.has(name))) {
+        db.query('insert or ignore into doomed_chunks (session, name, at) values (?, ?, ?)').run(session, name, now)
+        db.query('delete from stored_chunks where session = ? and name = ?').run(session, name)
+      }
+    })()
+    return ops
+  })
+}
 
 export async function journalsIn(relay: Relay): Promise<Map<string, boolean>> {
   const isRewritten = new Map<string, boolean>()
@@ -1889,6 +1947,12 @@ async function readJournalsInR2(capture: Capture, now: number): Promise<void> {
   for (const { session } of capture.db.query<{ session: string }, [number]>('select session from rewrites where done = 1 and rules = ?').all(REWRITE_RULES)) {
     if (capture.journalsInR2.isRewritten.get(session) === false) await markRewritten(capture, session)
   }
+  if ([...capture.journalsInR2.isRewritten.values()].every((isRewritten) => isRewritten)) await deleteSharedChunks(capture.relay, now)
+}
+
+async function deleteSharedChunks(relay: Relay, now: number): Promise<void> {
+  const shared = (await relay.list('chunks/')).flatMap(({ key, uploaded }) => (!key.slice('chunks/'.length).includes('/') && (uploaded ?? now) <= now - DOOM_MS ? [key] : []))
+  for (let from = 0; from < shared.length; from += MAX_KEYS) await relay.runOne({ op: 'delete', keys: shared.slice(from, from + MAX_KEYS) })
 }
 
 async function giveBack(capture: Capture): Promise<void> {
@@ -1938,10 +2002,13 @@ export async function rewriteNext(capture: Capture, problems: Problems, now = Da
     (error: unknown) => (problems.set('borrowed claims', error), false),
   )
   if (!isGivenBack) return undefined
+  const sweep = db
+    .query<{ session: string; tool: Tool }, [number, number]>(`select session, tool from journals where ${HELD} and end = sealed and session in (select session from doomed_chunks where at <= ?1) and session not in (select session from rewrites where done = 0 and at > ?2) limit 1`)
+    .get(now - DOOM_MS, now - DAY_MS)
   const held = db
     .query<{ session: string; tool: Tool }, [number, number]>(`select session, tool from journals where ${HELD} and end = sealed and session not in (select session from rewrites where (done = 1 and rules = ?1) or at > ?2) order by written_at limit 1`)
     .get(REWRITE_RULES, now - DAY_MS)
-  const next: NextRewrite | undefined = held ?? (await unheldNext(capture, now))
+  const next: NextRewrite | undefined = sweep ?? held ?? (await unheldNext(capture, now))
   if (next === undefined) return undefined
   const { session, tool, claim } = next
   const record = (done: boolean, ops: number, failure: string): void =>

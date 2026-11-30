@@ -2,6 +2,13 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.16] - 2026-11-30
+
+### Fixed
+- A chunk of a session's transcript or code that no record names any more leaves R2. A rewrite of the journal marks it, and the first rewrite a day later deletes it if nothing names it still, so a file's old versions, a fold's old pieces and a committed change's patch no longer stay in R2 for good. A chunk stored again in that day stays.
+- Each session keeps its chunks under its own `chunks/<session>/`, so a rewrite of its journal knows every chunk the session uses. A fork now keeps its own copy of the parent's chunks it starts from, where it used to share them.
+- Each journal already in R2 is rewritten once more, which copies the chunks it names into its own folder. The shared `chunks/` objects of older versions leave R2 a day after every journal has its own copies.
+
 ## [0.11.15] - 2026-11-30
 
 ### Fixed

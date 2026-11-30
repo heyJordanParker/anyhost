@@ -1,6 +1,6 @@
 # WHY
 
-anyhost keeps every Claude Code and Codex session of every machine the Architect works on in Cloudflare R2, lists every session on every machine, and resumes a session on any machine from R2 alone, so a dead or busy machine never holds his history hostage. Its Herdr pane is his one inbox of agents across all his machines.
+anyhost keeps every Claude Code and Codex session of every machine the Architect works on in Cloudflare R2, lists every session on every machine, and resumes a session on any machine from R2 alone, so no dead or busy machine holds his history hostage. Its Herdr pane is his one inbox of agents across all his machines.
 
 # Facts
 
@@ -17,7 +17,7 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 - CI runs these on macOS and Linux:
   - `bun run --cwd cli check` type-checks the program.
   - `bun run --cwd relay check` type-checks the Worker against Cloudflare's types.
-  - `bun run --cwd cli test` runs `cli/tests/`, each file in its own worker, slowest first by `cli/tests/timings.json`. CI splits it into 3 shards per system with `--shard`, balanced by the same file.
+  - `bun run --cwd cli test` runs `cli/tests/`, each file in its own worker, slowest first per `cli/tests/timings.json`. CI splits it into 3 shards per system with `--shard`, balanced by the same file.
   - `cmod check .` type-checks, lints with oxlint and runs the mod's and the relay's tests.
 - `bun run --cwd cli check` and `bun run --cwd cli test` build `relay/dist/relay.js` first, which the program embeds as text. `bun install --cwd relay` comes before the program's tests, which load Miniflare from there.
 - `herdr-app check herdr/anyhost` loads the pane once.
@@ -35,7 +35,7 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 
 - Sessions follow T3 Code's `ProviderSessionManager.ts` and Chrome's discarded tabs. A session is live while Claude Code runs in a terminal labelled `anyhost.session=<id>`, or discarded with no process, its pane kept as an anyhost `slot` pane (`endTerminal` in `herdr.ts`) that its next terminal swaps into (`stepSlots` in `main.js`). The program discards an idle session no screen showed for 24 hours (`ANYHOST_STOP_MS`), and an open, a click or a message starts it again (`terminalOf` in `move.ts`).
 - The list and its states follow T3 Code's sidebar (`Sidebar.logic.ts`). Settled and snoozed are computed on read from shared marks, so no machine settles a session by its own judgment.
-- A session's files live in R2 as a journal of zstd frames under `journals/<session>/`, as Litestream streams a database. Large logs and code parts go up as content-addressed `chunks/<sha256>`, which no machine deletes. Journals seal and compact as Kafka compacts a log (`rewriteJournal` in `capture.ts`).
+- A session's files live in R2 as a journal of zstd frames under `journals/<session>/`, as Litestream streams a database. Large files go up as `chunks/<session>/<sha256>`, deleted a day after a rewrite finds them unnamed (`sweepChunks`). Journals seal and compact as Kafka compacts a log (`rewriteJournal` in `capture.ts`).
 - Placement is Kubernetes' desired state. The Pool's claims row holds the holder (`device`), the machine the session should run on (`wanted`), a start's `spec` and the last `error`, and each program reconciles every session against it (`placeSession` in `move.ts`). Only the holder writes a session's journal: every frame carries `holder`, and the Pool refuses another machine's with 409.
 - Marks, pins, tags, parents, project names and preferences live in `shared.json` in R2. Every change is an intent applied to the newest copy with an etag (`updateObject` in `shared.ts`), as Kubernetes' Server-Side Apply. A mark holds until the person prompts the session or it starts waiting for them.
 - A subagent is a key of `parents`, which `parentSession` sets or clears. The mod records each background task cmod reports as one, on any machine. A subagent has no tab, and whatever gives it one promotes it.

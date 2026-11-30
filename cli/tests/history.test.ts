@@ -97,28 +97,28 @@ async function parentOn(relay: MemoryRelay, turns = 900, home = join(temporaryFo
   return { a, home, cwd, folder, parent, history }
 }
 
-test('30 forks of one parent at 30 different points upload the parent once, and each adds only its own lines', async () => {
+test('30 forks of one parent at 30 different points each keep the chunks they name under their own session, and the parent keeps its own as they were', async () => {
   const relay = await memoryRelay()
   const { a, folder, history } = await parentOn(relay)
   const parentBytes = await bucketBytes(relay)
-  const chunks = await relay.keys('chunks/')
+  const chunks = await relay.keys(`chunks/${PARENT}/`)
   const messages = messagesIn(history)
   const points = Array.from({ length: 30 }, (_, index) => messages[Math.floor(((index + 1) * (messages.length - 1)) / 30)] ?? '')
 
-  let ownLines = 0
+  const forks: string[] = []
   for (const point of points) {
     const { session } = await forkAgent(a.capture, PARENT, point, moverOf(a.capture))
-    const line = turnOf(session, `Only in the fork at ${point}`, point)
-    appendFileSync(join(folder, `${session}.jsonl`), line)
-    ownLines += Buffer.byteLength(line)
+    appendFileSync(join(folder, `${session}.jsonl`), turnOf(session, `Only in the fork at ${point}`, point))
     await uploadFiles(a.capture, session, join(folder, `${session}.jsonl`))
+    forks.push(session)
   }
 
   expect(Buffer.byteLength(history)).toBeGreaterThan(2 ** 20)
   expect(chunks.length).toBeGreaterThan(0)
-  expect(await relay.keys('chunks/')).toEqual(chunks)
+  expect(await relay.keys(`chunks/${PARENT}/`)).toEqual(chunks)
+  expect((await relay.keys('chunks/')).filter((key) => !forks.some((fork) => key.startsWith(`chunks/${fork}/`)) && !key.startsWith(`chunks/${PARENT}/`))).toEqual([])
   expect(await relay.keys('bases/')).toEqual([])
-  expect(await bucketBytes(relay)).toBeLessThan(1.2 * parentBytes + ownLines)
+  expect(await bucketBytes(relay)).toBeLessThan(31 * 1.2 * parentBytes)
 }, 60_000)
 
 test('a fork, a split at an earlier message and a duplicate each restore byte-exact on another machine where the source is neither held nor present', async () => {
@@ -208,7 +208,7 @@ test('a fork moves to another machine and back, and its later turns append as or
 const rewrittenFork = (history: string, fork: string, said: string): string =>
   `{"type":"history-suppression","sessionId":"${fork}","cause":"fork_inherit"}\n${history.replaceAll(PARENT, fork).replaceAll('"version":"2.1.300"', '"version":"2.1.322"')}${turnOf(fork, said)}`
 
-test("a fork Claude Code wrote itself goes up as deltas against the parent's chunks that hold its lines, and restores byte-exact", async () => {
+test("a fork Claude Code wrote itself goes up as deltas against its own copy of the parent's chunks that hold its lines, and restores byte-exact", async () => {
   const relay = await memoryRelay()
   const { a, home, folder, history } = await parentOn(relay)
   const parentBytes = await bucketBytes(relay)
@@ -222,7 +222,7 @@ test("a fork Claude Code wrote itself goes up as deltas against the parent's chu
   const [first] = await headersOf(relay, fork)
   expect(first).toMatchObject({ at: 0, size: 0, after: { size: Buffer.byteLength(text) } })
   expect(first?.fork).toBeUndefined()
-  expect((await bucketBytes(relay)) - parentBytes).toBeLessThan(parentBytes * 0.1)
+  expect((await bucketBytes(relay)) - parentBytes).toBeLessThan(parentBytes * 1.1)
   rmSync(a.roots.claudeHome, { recursive: true })
   const b = captureOn(server, relay, home)
   await restore(b.capture, fork, { take: true })
@@ -286,7 +286,7 @@ test('a file streamed in pieces cuts at the very bytes a cut of the whole file d
   expect(await streamed(appended)).toEqual(piecesOf(bytes.subarray(appended)).map(sha256))
 })
 
-test("forks of a parent over 16 MiB, one anyhost's and one Claude Code wrote, go up as references to its several chunks and as deltas against them, and restore byte-exact", async () => {
+test("forks of a parent over 16 MiB, one anyhost's and one Claude Code wrote, go up as their own copies of its several chunks and as deltas against them, and restore byte-exact", async () => {
   const relay = await memoryRelay()
   const { a, home, folder, history } = await parentOn(relay, 2200, undefined, 6000)
   const parentBytes = await bucketBytes(relay)
@@ -302,7 +302,7 @@ test("forks of a parent over 16 MiB, one anyhost's and one Claude Code wrote, go
   expect(Buffer.byteLength(history)).toBeGreaterThan(16 * 2 ** 20)
   expect((await headersOf(relay, derived))[0]?.chunks?.length).toBeGreaterThan(1)
   expect((await headersOf(relay, fork))[0]?.chunks?.length).toBeGreaterThan(1)
-  expect((await bucketBytes(relay)) - parentBytes).toBeLessThan(parentBytes * 0.05)
+  expect((await bucketBytes(relay)) - parentBytes).toBeLessThan(parentBytes * 2.2)
   rmSync(a.roots.claudeHome, { recursive: true })
   const b = captureOn(server, relay, home)
   await restore(b.capture, derived, { take: true })
@@ -532,11 +532,11 @@ test("a journal rewritten under older rules is rewritten once more, and the code
 
   expect(await rewriteNext(b.capture, failTest)).toBe(fork)
 
-  expect(await relay.keys(`journals/${fork}/`)).toEqual([expect.stringMatching(/\/compacted\/\d{16}-\d{16}-0000000000000001\.zst$/), `journals/${fork}/rewritten-3`])
+  expect(await relay.keys(`journals/${fork}/`)).toEqual([expect.stringMatching(/\/compacted\/\d{16}-\d{16}-0000000000000001\.zst$/), `journals/${fork}/rewritten-4`])
   expect(await replayedOf(relay, fork)).toEqual(new Map([[transcript, turn]]))
 }, 60_000)
 
-const rewrittenIn = async (relay: MemoryRelay): Promise<string[]> => (await relay.keys('journals/')).filter((key) => key.endsWith('/rewritten-3')).map((key) => key.split('/')[1] ?? '').sort()
+const rewrittenIn = async (relay: MemoryRelay): Promise<string[]> => (await relay.keys('journals/')).filter((key) => key.endsWith('/rewritten-4')).map((key) => key.split('/')[1] ?? '').sort()
 
 test('the transition takes one sealed journal it holds each pass, marks it rewritten in R2, never takes it again, and stops for the day at its budget', async () => {
   const relay = await memoryRelay()
@@ -615,7 +615,7 @@ test("a live machine rewrites the old-form journal a removed machine holds, ever
   expect(await replayedOf(relay, fork)).toEqual(written)
   expect(await isChunkForm(relay, fork)).toBe(true)
   expect((await relay.claims()).has(fork)).toBe(false)
-  expect(await relay.keys(`journals/${fork}/`)).toEqual([expect.stringMatching(new RegExp(`^journals/${fork}/compacted/\\d{16}-\\d{16}-0000000000000001\\.zst$`)), `journals/${fork}/rewritten-3`])
+  expect(await relay.keys(`journals/${fork}/`)).toEqual([expect.stringMatching(new RegExp(`^journals/${fork}/compacted/\\d{16}-\\d{16}-0000000000000001\\.zst$`)), `journals/${fork}/rewritten-4`])
   expect(b.capture.db.query('select * from borrowed_claims').all()).toEqual([])
   const c = captureOn(third, relay, home)
   await restore(c.capture, fork, { take: true })
@@ -633,7 +633,7 @@ test('two machines race for one journal nobody holds, and exactly one of them re
   expect(passes).toContain(fork)
   expect(relay.puts.filter(({ key }) => key.startsWith(`journals/${fork}/next/`))).toHaveLength(1)
   expect(relay.puts.filter(({ key }) => key.startsWith(`journals/${fork}/compacted/`))).toHaveLength(1)
-  expect(await relay.keys(`journals/${fork}/`)).toEqual([expect.stringMatching(/\/compacted\/\d{16}-\d{16}-0000000000000001\.zst$/), `journals/${fork}/rewritten-3`])
+  expect(await relay.keys(`journals/${fork}/`)).toEqual([expect.stringMatching(/\/compacted\/\d{16}-\d{16}-0000000000000001\.zst$/), `journals/${fork}/rewritten-4`])
   expect((await relay.claims()).has(fork)).toBe(false)
   expect(await replayedOf(relay, fork)).toEqual(written)
   expect(await Promise.all([rewriteNext(b.capture, failTest), rewriteNext(c.capture, failTest)])).toEqual([undefined, undefined])
@@ -675,7 +675,7 @@ test('an open on the same machine during a rewrite of a journal it borrowed keep
   expect((await relay.claims()).get(fork)).toBe(server.id)
   expect(b.capture.db.query('select * from borrowed_claims').all()).toEqual([])
   expect(new Map([transcript, output].map((path) => [path, readFileSync(path, 'utf8')]))).toEqual(written)
-  expect(await relay.keys(`journals/${fork}/rewritten-3`)).toEqual([`journals/${fork}/rewritten-3`])
+  expect(await relay.keys(`journals/${fork}/rewritten-4`)).toEqual([`journals/${fork}/rewritten-4`])
   expect(await replayedOf(relay, fork)).toEqual(written)
 }, 60_000)
 
@@ -698,7 +698,7 @@ test('a rewrite of a journal nobody holds that the program stopped in the middle
   expect([first, given, finished]).toEqual([undefined, false, fork])
   expect((await relay.claims()).has(fork)).toBe(false)
   expect(await isChunkForm(relay, fork)).toBe(true)
-  expect(await relay.keys(`journals/${fork}/`)).toEqual([expect.stringMatching(/\/compacted\/\d{16}-\d{16}-0000000000000001\.zst$/), `journals/${fork}/rewritten-3`])
+  expect(await relay.keys(`journals/${fork}/`)).toEqual([expect.stringMatching(/\/compacted\/\d{16}-\d{16}-0000000000000001\.zst$/), `journals/${fork}/rewritten-4`])
   expect(await replayedOf(relay, fork)).toEqual(written)
 }, 60_000)
 
@@ -932,7 +932,7 @@ test('a chunk whose key already holds other bytes is written over once read, and
   const { a, home, parent, history } = await parentOn(relay, 4)
   const grown = `${history}${conversation(PARENT, join(home, 'work'), 900).split('\n').slice(1).join('\n')}`
   const [first] = piecesOf(new TextEncoder().encode(grown).subarray(Buffer.byteLength(history)))
-  await relay.objects.put(chunkKey(sha256(first ?? new Uint8Array())), new TextEncoder().encode('{}\nnot zstd'))
+  await relay.objects.put(chunkKey(PARENT, sha256(first ?? new Uint8Array())), new TextEncoder().encode('{}\nnot zstd'))
   const result = join(dirname(parent), PARENT, 'tool-results', 'big.txt')
   mkdirSync(dirname(result), { recursive: true })
   writeFileSync(result, 'y'.repeat(2 * 2 ** 20))
@@ -963,3 +963,44 @@ test("a seal deletes the next/ frames a rewrite left, and another machine's dele
   expect(kept).toEqual([left])
   expect(await relay.keys(`journals/${PARENT}/next/`)).toEqual([])
 })
+
+test('a chunk no record names any more leaves R2 at the first rewrite a day after another rewrite found it unnamed, and a chunk the journal names stays', async () => {
+  const relay = await memoryRelay()
+  const { a, parent, history } = await parentOn(relay)
+  const named = await relay.keys(`chunks/${PARENT}/`)
+  const orphan = chunkKey(PARENT, sha256(new TextEncoder().encode('a piece of a version no record names any more')))
+  await relay.objects.put(orphan, new TextEncoder().encode('{}\nzstd'))
+  await sealQuiet(a.capture, failTest, Date.now() + QUIET_MS + 1)
+  const now = Date.now()
+
+  expect(await rewriteNext(a.capture, failTest, now)).toBe(PARENT)
+  const found = await relay.keys(`chunks/${PARENT}/`)
+  expect(await rewriteNext(a.capture, failTest, now + 86_400_000 - 1)).toBeUndefined()
+  expect(await rewriteNext(a.capture, failTest, now + 86_400_000)).toBe(PARENT)
+
+  expect(named.length).toBeGreaterThan(0)
+  expect(found).toEqual([...named, orphan].sort())
+  expect(await relay.keys(`chunks/${PARENT}/`)).toEqual(named)
+  expect((await replayedOf(relay, PARENT)).get(parent)).toBe(history)
+}, 60_000)
+
+test("a journal whose records name chunks in the shared chunks/ folder of an older anyhost gets its own copy of them at its rewrite, the shared ones leave R2 a day after every journal has its own, and it restores without them", async () => {
+  const relay = await memoryRelay()
+  const { a, parent, history } = await parentOn(relay)
+  const own = await relay.keys(`chunks/${PARENT}/`)
+  for (const key of own) {
+    await relay.objects.put(`chunks/${key.split('/')[2]}`, (await relay.read(key)) ?? new Uint8Array())
+    await relay.objects.delete(key)
+  }
+  await sealQuiet(a.capture, failTest, Date.now() + QUIET_MS + 1)
+
+  const now = Date.now()
+  expect(await rewriteNext(a.capture, failTest, now)).toBe(PARENT)
+  const kept = await relay.keys('chunks/')
+  await rewriteNext(a.capture, failTest, now + 86_400_000)
+
+  expect(own.length).toBeGreaterThan(0)
+  expect(kept).toEqual([...own, ...own.map((key) => `chunks/${key.split('/')[2]}`)].sort())
+  expect(await relay.keys('chunks/')).toEqual(own)
+  expect((await replayedOf(relay, PARENT)).get(parent)).toBe(history)
+}, 60_000)
