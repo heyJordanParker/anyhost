@@ -2,6 +2,14 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.14] - 2026-11-30
+
+### Fixed
+- anyhost stores a session's code once, however many sessions work in the same folder. A part of 1 MiB or more, such as the files of a scratch folder outside git, goes up in content-defined chunks that every session and machine shares, as large transcripts already do. Seven sessions in one Claude Code scratch folder had stored the same 1.8 GB seven times, and a change to one small file in it uploaded all of its small files again.
+- A background agent's output file, which Claude Code makes as a link to the agent's transcript, no longer goes up as a second copy of that transcript.
+- A session or a mod's data that never stops writing seals its uploads once an hour instead of only after 10 quiet minutes. One mod's log had piled up 44,000 small uploads in R2, which made each listing of R2 read 85 pages instead of a few.
+- A mod's data folder uploads at most once a minute instead of every 5 seconds, so a mod that writes all day makes about 1,400 uploads a day instead of 17,000, against R2's 1,000,000 free writes a month. A session still uploads every 5 seconds.
+
 ## [0.11.13] - 2026-11-28
 
 ### New

@@ -116,6 +116,7 @@ export async function askProgram<T>(path: string, body?: object, waitMs = 0): Pr
 }
 
 export const uploadEveryOf = (chosen: number | undefined): number => chosen ?? 5
+const MOD_EVERY_MS = 60_000
 
 export type Status = {
   readonly device: Device
@@ -143,6 +144,7 @@ export class UploadQueue {
   private readonly failures = new Map<string, number>()
   private readonly ended = new Map<string, ((end: Uploaded) => void)[]>()
   private readonly relayWaits = new Set<() => void>()
+  private readonly drainedAt = new Map<string, number>()
   private timer: ReturnType<typeof setInterval> | undefined
   private every: number
   private readonly upload: Upload
@@ -178,9 +180,9 @@ export class UploadQueue {
     if (this.every === 0) this.drainSessions([session])
   }
 
-  drain(): void {
+  drain(now = Date.now()): void {
     for (const wake of this.relayWaits) wake()
-    this.drainSessions([...this.queued.keys()])
+    this.drainSessions([...this.queued].filter(([session, { tool }]) => tool !== 'mod' || now - (this.drainedAt.get(session) ?? -Infinity) >= MOD_EVERY_MS).map(([session]) => session), now)
   }
 
   uploadNow(session: string): void {
@@ -251,7 +253,7 @@ export class UploadQueue {
     this.timer = this.every > 0 ? setInterval(() => this.drain(), this.every * 1000) : undefined
   }
 
-  private drainSessions(sessions: readonly string[]): void {
+  private drainSessions(sessions: readonly string[], now = Date.now()): void {
     if (!this.isReady()) return
     const drained: Changed[] = []
     for (const session of sessions) {
@@ -259,6 +261,7 @@ export class UploadQueue {
       if (queued === undefined || this.uploading.has(session)) continue
       this.queued.delete(session)
       this.uploading.add(session)
+      this.drainedAt.set(session, now)
       drained.push({ session, ...queued })
     }
     if (drained.length === 0) return

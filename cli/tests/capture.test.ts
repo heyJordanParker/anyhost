@@ -2,11 +2,11 @@ import { Database } from 'bun:sqlite'
 import { expect, spyOn } from 'bun:test'
 import { test } from './test.ts'
 import * as fs from 'node:fs'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { MAX_MESSAGE_BYTES } from '../../relay/protocol.ts'
 import {
-  chainOf, changedFiles, CODE_PIECE_BYTES, CODE_PIECES, compressHot, continueJournal, decompress, encodeRecord, framesOf, hotKey, isCodePart, isDeleted, journalOf, markUntold, openCapture, openDatabase, QUIET_MS, seal,
+  chainOf, changedFiles, CHUNKED_FROM, CODE_PIECE_BYTES, CODE_PIECES, compressHot, continueJournal, decompress, encodeRecord, framesOf, hotKey, isCodePart, isDeleted, journalOf, markUntold, openCapture, openDatabase, QUIET_MS, seal,
   sealJournal, sealQuiet, sessionsOf, startLineOffsets, untoldOf, uploadSessions, type Problems, type RecordHeader,
 } from '../src/capture.ts'
 import type { Device, MachineRoots } from '../src/device.ts'
@@ -112,6 +112,69 @@ test("a background command's output uploads whole lines, as a transcript does", 
   await upload(output)
 
   expect(recordsOf(await journalBytes(relay)).filter(({ header }) => header.path === output).map(({ text }) => text)).toEqual(['building /home/ada/work/trip\n', 'linking /home/ada/work/trip\n'])
+})
+
+test("a background agent's output, which Claude Code links to the agent's transcript, stays out of the journal, so the transcript goes up once", async () => {
+  const relay = await memoryRelay()
+  const { roots, transcript, upload } = machine(deviceA, relay)
+  const agent = join(dirname(transcript), SESSION, 'subagents', 'agent-a1.jsonl')
+  const output = join(roots.claudeTmp, '-work-trip', SESSION, 'tasks', 'a1.output')
+  mkdirSync(dirname(agent), { recursive: true })
+  mkdirSync(dirname(output), { recursive: true })
+  writeFileSync(transcript, lines[0] ?? '')
+  writeFileSync(agent, lines[1] ?? '')
+  symlinkSync(agent, output)
+  await upload(transcript, agent, output)
+  appendFileSync(agent, lines[2] ?? '')
+  await upload(agent, output)
+
+  expect(recordsOf(await journalBytes(relay)).map(({ header }) => header.path)).toEqual([transcript, agent, agent])
+})
+
+test('a code part of 1 MiB or more goes up once as chunks that every session holding it shares, and each session restores it byte for byte', async () => {
+  const relay = await memoryRelay()
+  const bytes = new TextEncoder().encode('+a line of a large file\n'.repeat(Math.ceil(CHUNKED_FROM / 20)))
+  const partOf = (session: string): string => `anyhost:code/${session}/parts/ff66`
+  const { transcript, capture } = machine(deviceA, relay, temporaryFolder(), {
+    captureCode: async (_folder, session) => ({ header: new TextEncoder().encode(`{"session":"${session}"}`), parts: [{ path: partOf(session), bytes }] }),
+    restoreCode: async (_header, _readPart, at) => at,
+  })
+  const other = join(dirname(transcript), `${OTHER}.jsonl`)
+  writeFileSync(transcript, lines[1] ?? '')
+  writeFileSync(other, (lines[1] ?? '').replace(SESSION, OTHER))
+  const upload = (session: string, path: string): Promise<Set<string>[]> => Promise.all(uploadSessions(capture, [{ session, tool: 'claude', paths: new Set([path]) }], failTest).map(([, left]) => left))
+  for (const [session, path] of [[SESSION, transcript], [OTHER, other]] as const) {
+    await upload(session, path)
+    await capture.codeRuns.get(session)
+    await upload(session, `${TRIP}/`)
+  }
+
+  expect(relay.puts.filter(({ key }) => key.startsWith('chunks/'))).toHaveLength(1)
+  for (const session of [SESSION, OTHER]) {
+    const records = (await Promise.all((await hotFrames(relay, session)).map(async (key) => recordsOf(await frameOf(relay, key))))).flat()
+    expect(records.filter(({ header }) => header.path === partOf(session)).map(({ header }) => [header.size, header.chunks?.length])).toEqual([[0, 1]])
+    const replayed = await downloadJournal(capture.relay, session, temporaryFolder(), ({ path }) => path)
+    expect(Buffer.from(readFileSync(replayed.files.get(partOf(session))?.staged ?? '')).equals(Buffer.from(bytes))).toBe(true)
+  }
+})
+
+test('a journal that never goes quiet still seals once an hour, so its hot frames never pile up in R2', async () => {
+  const relay = await memoryRelay()
+  const { transcript, upload, capture } = machine(deviceA, relay)
+  writeFileSync(transcript, lines[0] ?? '')
+  await upload(transcript)
+  appendFileSync(transcript, lines[1] ?? '')
+  await upload(transcript)
+  expect(await sealQuiet(capture, failTest)).toEqual(new Map())
+  expect(await hotFrames(relay)).toHaveLength(2)
+  capture.db.query('update journals set sealed_at = ? where session = ?').run(Date.now() - 60 * 60_000 - 1, SESSION)
+
+  expect(await sealQuiet(capture, failTest)).toEqual(new Map())
+
+  expect(await hotFrames(relay)).toEqual([])
+  expect(await relay.keys(`journals/${SESSION}/sealed/`)).toHaveLength(1)
+  const replayed = await downloadJournal(capture.relay, SESSION, temporaryFolder(), ({ path }) => path)
+  expect(readFileSync(replayed.files.get(transcript)?.staged ?? '', 'utf8')).toBe(`${lines[0]}${lines[1]}`)
 })
 
 test('a line still being written waits for its end', async () => {
@@ -788,7 +851,7 @@ test('the minute sweep stats no file of a session quiet for QUIET_MS, and the fu
   appendFileSync(transcript, lines[1] ?? '')
   const writtenAt = journalOf(capture.db, SESSION)?.writtenAt ?? 0
   const minuteSweep = (now: number): Promise<Map<string, Set<string>>> => changedFiles(capture, now - QUIET_MS)
-  const statted = spyOn(fs, 'statSync')
+  const statted = spyOn(fs, 'lstatSync')
 
   expect(await minuteSweep(writtenAt + 60_000)).toEqual(new Map([[SESSION, new Set([transcript])]]))
   expect(statted).toHaveBeenCalled()
@@ -1020,6 +1083,31 @@ test('the queue at N uploads every session written meanwhile in one drain, once 
   expect(uploads.map(({ at }) => Math.round(at / 300))).toEqual([1, 2])
 })
 
+test("the queue at N uploads a mod's data at most once a minute, and a session's at every drain", async () => {
+  const data = 'inbox@device-a'
+  const uploads: string[][] = []
+  const queue = new UploadQueue(
+    3600,
+    (sessions) => {
+      uploads.push(sessions.map(({ session }) => session))
+      return sessions.map((changed) => [changed, Promise.resolve(new Set<string>())] as const)
+    },
+    (_session, error) => {
+      throw error
+    },
+  )
+  const started = Date.now()
+  for (const [at, path] of [[0, '/a'], [30_000, '/b'], [60_000, '/c']] as const) {
+    queue.add(SESSION, 'claude', path)
+    queue.add(data, 'mod', path)
+    queue.drain(started + at)
+    await Promise.resolve()
+  }
+  queue.uploadEvery = 0
+
+  expect(uploads).toEqual([[SESSION, data], [SESSION], [data, SESSION]])
+})
+
 test('the queue drains every 5 seconds until the person sets Upload every, and their 0 uploads every write', () => {
   expect([uploadEveryOf(undefined), uploadEveryOf(0), uploadEveryOf(30)]).toEqual([5, 0, 30])
 })
@@ -1170,7 +1258,7 @@ test('a database of a newer anyhost is refused whole, so an older anyhost drops 
   capture.db.run('pragma user_version = 99')
   capture.db.close()
 
-  expect(() => openDatabase(join(folder, 'state'))).toThrow(`${join(folder, 'state', 'anyhost.db')} is a database of a newer anyhost, at version 99, and this anyhost reads version 11, so it changes nothing there. Update anyhost on this machine.`)
+  expect(() => openDatabase(join(folder, 'state'))).toThrow(`${join(folder, 'state', 'anyhost.db')} is a database of a newer anyhost, at version 99, and this anyhost reads version 12, so it changes nothing there. Update anyhost on this machine.`)
   const kept = new Database(join(folder, 'state', 'anyhost.db'))
   expect(kept.query<{ count: number }, []>('select count(*) as count from sessions').get()?.count).toBe(1)
 })
@@ -1186,7 +1274,7 @@ test('a command opens the database while another process writes to it, waiting f
   await writer.exited
 })
 
-test('a database of version 4 to 10 opens at version 11 with every row it held, its holders gaining what each session wants, one stamped 11 without its columns gains them, one with the hook_states of a 0.9.0 working tree loses that table alone, and one older than version 4 starts over', () => {
+test('a database of version 4 to 11 opens at version 12 with every row it held, its holders gaining what each session wants and its journals sealing at the next pass, one stamped 12 without its columns gains them, one with the hook_states of a 0.9.0 working tree loses that table alone, and one older than version 4 starts over', () => {
   const databaseAt = (version: number): string => {
     const folder = join(temporaryFolder(), 'state')
     mkdirSync(folder)
@@ -1211,7 +1299,7 @@ test('a database of version 4 to 10 opens at version 11 with every row it held, 
   }
   const rowsOf = (db: Database): unknown[] => [
     db.query('pragma user_version').get(),
-    db.query('select session, end, sealed, written_at, compacted_end, compacted_kept, compact_after, replaced from journals').all(),
+    db.query('select session, end, sealed, written_at, compacted_end, compacted_kept, compact_after, replaced, sealed_at from journals').all(),
     db.query('select session, path, journal_size from files').all(),
     db.query('select id, title, last_said, titled, last_prompt_at, source from sessions').all(),
     db.query("select name from sqlite_master where name = 'hook_states'").all(),
@@ -1219,8 +1307,8 @@ test('a database of version 4 to 10 opens at version 11 with every row it held, 
   ]
 
   expect(rowsOf(openDatabase(databaseAt(4)))).toEqual([
-    { user_version: 11 },
-    [{ session: SESSION, end: 900, sealed: 600, written_at: 1700000000000, compacted_end: 0, compacted_kept: 0, compact_after: 0, replaced: 0 }],
+    { user_version: 12 },
+    [{ session: SESSION, end: 900, sealed: 600, written_at: 1700000000000, compacted_end: 0, compacted_kept: 0, compact_after: 0, replaced: 0, sealed_at: 0 }],
     [{ session: SESSION, path: '/home/ada/.claude/projects/-work-trip/s.jsonl', journal_size: 900 }],
     [{ id: SESSION, title: 'trip', last_said: '', titled: 0, last_prompt_at: '', source: '' }],
     [],
@@ -1233,5 +1321,6 @@ test('a database of version 4 to 10 opens at version 11 with every row it held, 
   expect(rowsOf(openDatabase(databaseAt(9)))).toEqual(rowsOf(openDatabase(databaseAt(4))))
   expect(rowsOf(openDatabase(databaseAt(10)))).toEqual(rowsOf(openDatabase(databaseAt(4))))
   expect(rowsOf(openDatabase(databaseAt(11)))).toEqual(rowsOf(openDatabase(databaseAt(4))))
-  expect(rowsOf(openDatabase(databaseAt(3)))).toEqual([{ user_version: 11 }, [], [], [], [], []])
+  expect(rowsOf(openDatabase(databaseAt(12)))).toEqual(rowsOf(openDatabase(databaseAt(4))))
+  expect(rowsOf(openDatabase(databaseAt(3)))).toEqual([{ user_version: 12 }, [], [], [], [], []])
 })
