@@ -252,6 +252,7 @@ const titleOf = (s) => s.title || s.id.slice(0, 8);
 const repoOf = (s) => (s.repo ? s.repo.replace(/\.git$/, "").split(/[/:]/).slice(-2).join("/").toLowerCase() : "");
 const repoNameOf = (s) => s.repo.replace(/\.git$/, "").split(/[/:]/).slice(-1)[0];
 const checkoutOf = (s) => (s.repoFolder ? s.cwd.slice(0, -(s.repoFolder.length + 1)) : s.cwd);
+const folderKeyOf = (checkout, home) => (!checkout || checkout === home ? NONE : isUnder(checkout, home) ? `~${checkout.slice(home.length)}` : checkout);
 const isBackground = (entrypoint) => entrypoint.startsWith("sdk") || entrypoint === "codex_exec" || entrypoint === "mcp";
 const isUnder = (path, root) => Boolean(root) && (path === root || path.startsWith(`${root}/`));
 const isTemporaryIn = (cwd, roots) => !isUnder(cwd, roots?.home ?? "") && [...TEMP_ROOTS, roots?.claudeTmp ?? ""].some((root) => isUnder(cwd, root));
@@ -1547,9 +1548,10 @@ export default class Anyhost extends View {
   cardOf(s, here, names) {
     const change = this.pending.get(s.id) ?? {};
     const machine = s.holder || s.machine;
-    const kind = isTemporaryIn(s.cwd, this.deviceOf(machine)?.roots) ? TEMPORARY : isBackground(s.entrypoint ?? "") ? "background" : "own";
-    const projectKey = kind === TEMPORARY ? TEMPORARY : s.repo ? repoOf(s) : NONE;
+    const roots = this.deviceOf(machine)?.roots;
+    const kind = isTemporaryIn(s.cwd, roots) ? TEMPORARY : isBackground(s.entrypoint ?? "") ? "background" : "own";
     const checkout = checkoutOf(s);
+    const projectKey = kind === TEMPORARY ? TEMPORARY : s.repo ? repoOf(s) : folderKeyOf(checkout, roots?.home ?? "");
     const atMs = Date.parse(s.lastActivity);
     const settledAt = change.settledAt ?? s.settledAt ?? "";
     const snoozedUntil = change.snoozedUntil ?? s.snoozedUntil ?? "";
@@ -2573,7 +2575,7 @@ export default class Anyhost extends View {
     const on = this.onOf(machine) || null;
     try {
       const [head, places] = await Promise.all([exec("git", ["-C", folder, "symbolic-ref", "--short", "-q", "HEAD"], { on }), exec("git", ["-C", folder, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], { on })]);
-      if (places.code !== 0) return { isGone: true };
+      if (places.code !== 0) return { isGone: (await exec("test", ["-d", folder], { on })).code !== 0 };
       const [top, common] = places.stdout.trim().split("\n");
       return { branch: head.code === 0 ? head.stdout.trim() : "detached", isMain: common === `${top}/.git`, isGone: false };
     } catch {

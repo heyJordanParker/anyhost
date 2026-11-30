@@ -10,7 +10,7 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 - `cli/` is the `anyhost` program, TypeScript on Bun. `anyhost serve` runs once per machine as a cmod service and is the only process that owns state: `anyhost.db` in the state folder, the uploads, the relay socket and every session terminal. The mod, the commands and the pane reach it through the unix socket `serve.sock`.
 - `relay/` is a Cloudflare Worker with one Durable Object, the Pool, which each person uploads into his own Cloudflare account (`connect.ts`). It routes messages between machines, keeps devices and claims in SQLite and fronts the R2 bucket. `relay/protocol.ts` is the wire contract, and only `cli/src/relay.ts` opens the relay's socket and object routes.
 - `herdr/anyhost/` is the Herdr app pane, gpui-kit JavaScript run in QuickJS: the inbox, projects, tab bar, Board and palette. The install step copies it into the Herdr app's `mods/anyhost/`.
-- Every session runs in a terminal of herdr-core (`hc`), with Claude Code as the terminal's own program. `CLAUDE_START` in `claude.ts` is a perl script that execs Claude Code, as Bun has no exec and leaves no process in the terminal.
+- Every session runs in a terminal of herdr-core (`hc`), with Claude Code as the terminal's own program. `CLAUDE_START` in `claude.ts` is a perl script that execs Claude Code, as Bun has no exec.
 
 ## Commands
 
@@ -33,15 +33,15 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 
 ## The models the Architecture copies
 
-- Sessions follow T3 Code's `ProviderSessionManager.ts` and Chrome's discarded tabs. A session is live while Claude Code runs in a terminal labelled `anyhost.session=<id>`, or discarded with no process, its pane kept as an anyhost `slot` pane (`endTerminal` in `herdr.ts`) that its next terminal swaps into (`stepSlots` in `main.js`). The program discards an idle session no screen showed for 24 hours (`ANYHOST_STOP_MS`), and an open, a click or a message starts it again (`terminalOf` in `move.ts`).
-- The list and its states follow T3 Code's sidebar (`Sidebar.logic.ts`). Settled and snoozed are computed on read from shared marks, so no machine settles a session by its own judgment.
+- Sessions follow T3 Code's `ProviderSessionManager.ts` and Chrome's discarded tabs. A session is live while Claude Code runs in a terminal labelled `anyhost.session=<id>`, or discarded with no process, its pane kept as an anyhost `slot` pane (`endTerminal`) that its next terminal swaps into (`stepSlots` in `main.js`). The program discards an idle session no screen showed for 24 hours (`ANYHOST_STOP_MS`), and an open, a click or a message starts it again (`terminalOf` in `move.ts`).
+- The list and its states follow T3 Code's sidebar (`Sidebar.logic.ts`). A project is a remote, else a folder (`checkoutOf`, as `RepositoryIdentityResolver.ts`). Settled and snoozed are computed on read from shared marks, so no machine settles a session by its own judgment.
 - A session's files live in R2 as a journal of zstd frames under `journals/<session>/`, as Litestream streams a database. Large files go up as `chunks/<session>/<sha256>`, deleted a day after a rewrite finds them unnamed (`sweepChunks`). Journals seal and compact as Kafka compacts a log (`rewriteJournal` in `capture.ts`).
 - Placement is Kubernetes' desired state. The Pool's claims row holds the holder (`device`), the machine the session should run on (`wanted`), a start's `spec` and the last `error`, and each program reconciles every session against it (`placeSession` in `move.ts`). Only the holder writes a session's journal: every frame carries `holder`, and the Pool refuses another machine's with 409.
 - Marks, pins, tags, parents, project names and preferences live in `shared.json` in R2. Every change is an intent applied to the newest copy with an etag (`updateObject` in `shared.ts`), as Kubernetes' Server-Side Apply. A mark holds until the person prompts the session or it starts waiting for them.
-- A subagent is a key of `parents`, which `parentSession` sets or clears. The mod records each background task cmod reports as one, on any machine. A subagent has no tab, and whatever gives it one promotes it.
+- A subagent is a key of `parents`, which `parentSession` sets or clears. The mod records each background task cmod reports as one. A subagent has no tab, and whatever gives it one promotes it.
 - The pane's changes go through one queue, `anyhost.outbox`, as Replicache's pending mutations, and it follows the list with `anyhost list --wait <version>`, as a Kubernetes watch.
-- Undo follows Gmail's Undo Send: an action with an undo toast waits in `anyhost.outbox` while the toast shows (`isHeld`), and undo drops it unsent (`undoHeld`).
-- `relocate` rewrites every path of the writer's machine into this machine's, so a moved session reads as if it ran here.
+- Undo follows Gmail's Undo Send: an action with an undo toast waits in `anyhost.outbox` while the toast shows, and undo drops it unsent (`undoHeld`).
+- `relocate` rewrites the writer's paths into this machine's, so a moved session reads as if it ran here.
 
 ## The limits the code is shaped around
 

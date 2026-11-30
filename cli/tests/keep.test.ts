@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { openDatabase } from '../src/capture.ts'
 import { followHolders } from '../src/claims.ts'
 import { memoryRelay, until, welcomed } from './memory.ts'
-import { claimOn, CLI, copiesOn, decoder, DESKTOP, isUploaded, keepsWriting, LAPTOP, postTo, roots, runningOn, runsOn, SESSION, spawnForTest, stepsOf, WORKER, workerOn } from './program.ts'
+import { claimOn, CLI, copiesOn, decoder, DESKTOP, hookOn, isUploaded, keepsWriting, LAPTOP, postTo, roots, runningOn, runsOn, SESSION, spawnForTest, stepsOf, WORKER, workerOn } from './program.ts'
 
 test('a move to a worker that took the claim and then goes offline waits, saying so in its line and in anyhost move, which Ctrl-C leaves running, and Keep it here takes the session back', async () => {
   const relay = await memoryRelay()
@@ -60,6 +60,7 @@ test("Keep it here after the worker ran the session and wrote to it, before it m
   expect(last).toEqual({ to: WORKER.name, step: 'failed', line: `Kept ${SESSION.slice(0, 8)} here, so it does not move to ${WORKER.name}.` })
   expect((await relay.claims()).get(SESSION)).toBe(LAPTOP.id)
   writeFileSync(laptop.transcript, `{"type":"user","cwd":"${laptop.cwd}","sessionId":"${SESSION}","message":{"role":"user","content":"And the hotel"}}\n`, { flag: 'a' })
+  await hookOn(laptop.socket, 'turnStart', laptop.cwd)
   await until(() => isUploaded(relay, SESSION, 'And the hotel'), 'the next prompt uploading', 15_000)
   expect((await claimOn(laptop.socket)).machine).toBeUndefined()
   expect(laptop.logged()).not.toContain('Another machine wrote byte')
@@ -85,6 +86,7 @@ test("Keep it here before the worker takes the claim keeps the session with the 
   expect(await relay.wanted()).toEqual(new Map())
   expect(runsOn(worker.folder)).toEqual([])
   writeFileSync(laptop.transcript, `{"type":"user","cwd":"${laptop.cwd}","sessionId":"${SESSION}","message":{"role":"user","content":"And the hotel"}}\n`, { flag: 'a' })
+  await hookOn(laptop.socket, 'turnStart', laptop.cwd)
   await until(() => isUploaded(relay, SESSION, 'And the hotel'), 'the next prompt uploading', 15_000)
   expect((await claimOn(laptop.socket)).machine).toBeUndefined()
   expect(laptop.claude.exitCode).toBeNull()

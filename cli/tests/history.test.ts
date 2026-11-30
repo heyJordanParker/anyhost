@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { dirname, join } from 'node:path'
 import zlib from 'node:zlib'
 import { Activity } from '../src/activity.ts'
-import { chunkKey, compressHot, decompress, encodeRecord, hotKey, indexForkStarts, journalOf, openCapture, openDatabase, piecesOf, QUIET_MS, relistSessions, REWRITE_OPS_PER_DAY, rewriteJournal, rewriteNext, rewriteProgress, seal, sealQuiet, sha256, writeIndex, type Capture, type IndexedSession, type RecordHeader } from '../src/capture.ts'
+import { chunkKey, compressHot, decompress, encodeRecord, hotKey, indexForkStarts, journalOf, openCapture, openDatabase, piecesOf, QUIET_MS, relistSessions, REWRITE_OPS_PER_DAY, rewriteJournal, rewriteNext, rewriteProgress, seal, sealJournal, sealQuiet, sha256, writeIndex, type Capture, type IndexedSession, type RecordHeader } from '../src/capture.ts'
 import type { Device, MachineRoots } from '../src/device.ts'
 import { forkAgent, type MoveHere } from '../src/move.ts'
 import { restore } from '../src/resume.ts'
@@ -982,6 +982,57 @@ test('a chunk no record names any more leaves R2 at the first rewrite a day afte
   expect(found).toEqual([...named, orphan].sort())
   expect(await relay.keys(`chunks/${PARENT}/`)).toEqual(named)
   expect((await replayedOf(relay, PARENT)).get(parent)).toBe(history)
+}, 60_000)
+
+test("a record that writes past its file's end, as a stale row of an older anyhost wrote, lets the rewrite finish and mark the journal, a restore names the file instead of restoring half of it, and the holder uploads the file whole again", async () => {
+  const relay = await memoryRelay()
+  const { a, parent, history } = await parentOn(relay, 4)
+  a.capture.db.query('update files set journal_size = journal_size + 1000 where session = ? and path = ?').run(PARENT, parent)
+  const turn = turnOf(PARENT, 'Book the train')
+  appendFileSync(parent, turn)
+  await uploadFiles(a.capture, PARENT, parent)
+  await sealQuiet(a.capture, failTest, Date.now() + QUIET_MS + 1)
+  const torn = await replayedOf(relay, PARENT).then(
+    () => 'restored',
+    (error: Error) => error.message,
+  )
+
+  expect(await rewriteNext(a.capture, failTest)).toBe(PARENT)
+  const rewritten = await rewrittenIn(relay)
+  await uploadFiles(a.capture, PARENT, parent)
+
+  expect(torn).toBe(`The journal of ${PARENT} lost the start of ${parent}, so anyhost restores none of it. The machine that wrote it uploads it again from its start once it runs anyhost 0.11.17.`)
+  expect(rewritten).toEqual([PARENT])
+  expect((await replayedOf(relay, PARENT)).get(parent)).toBe(`${history}${turn}`)
+}, 60_000)
+
+test('a compaction of the compacted frames keeps a file that a younger frame writes whole again, so its check passes and the journal replays the younger copy', async () => {
+  const relay = await memoryRelay()
+  const a = captureOn(mac, relay)
+  const transcript = join(a.roots.claudeHome, 'projects', '-work', `${PARENT}.jsonl`)
+  const hook = join(a.roots.claudeHome, 'session-env', PARENT, 'sessionstart-hook-7.sh')
+  mkdirSync(dirname(transcript), { recursive: true })
+  mkdirSync(dirname(hook), { recursive: true })
+  const first = turnOf(PARENT, 'Plan the trip')
+  const second = turnOf(PARENT, 'Book the train')
+  writeFileSync(transcript, first)
+  writeFileSync(hook, 'export TRIP=train\n')
+  await uploadFiles(a.capture, PARENT, transcript, hook)
+  appendFileSync(transcript, second)
+  await uploadFiles(a.capture, PARENT, transcript)
+  await sealJournal(a.capture, PARENT, 'claude', failTest)
+  await rewriteJournal(a.capture, PARENT, 'claude', Date.now(), { lagMs: 0, isForced: false })
+  writeFileSync(hook, 'export TRIP=plane\n')
+  await uploadFiles(a.capture, PARENT, hook)
+  await sealJournal(a.capture, PARENT, 'claude', failTest)
+  a.capture.db.query('update journals set compacted_end = 0, compacted_kept = 0, compact_after = 0 where session = ?').run(PARENT)
+  const compacted = await relay.keys(`journals/${PARENT}/compacted/`)
+
+  const again = await rewriteJournal(a.capture, PARENT, 'claude', Date.now(), { lagMs: 3_600_000, isForced: false })
+
+  expect(compacted).toHaveLength(1)
+  expect(again).toMatchObject({ isCurrent: false })
+  expect(await replayedOf(relay, PARENT)).toEqual(new Map([[transcript, `${first}${second}`], [hook, 'export TRIP=plane\n']]))
 }, 60_000)
 
 test("a journal whose records name chunks in the shared chunks/ folder of an older anyhost gets its own copy of them at its rewrite, the shared ones leave R2 a day after every journal has its own, and it restores without them", async () => {

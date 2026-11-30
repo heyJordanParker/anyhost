@@ -880,7 +880,7 @@ export async function receiveReleased(capture: Capture, session: string, holder:
   if (!isFinal(here.moves.get(session)) || pausedSessions().includes(session)) return
   const { device, roots } = capture
   await whenSessions(roots.claudeHome, (sessions) => (sessions.find((entry) => entry.sessionId === session)?.status === 'busy' ? undefined : true), Infinity, here.onRecordsChange)
-  const held = capture.holders.known().get(session)
+  const held = (await claimsOf(capture.relay, session)).get(session)?.id
   if (held === undefined || held === device.id) return
   await stopCopy(capture, session, 'leave').then(
     () => console.error(`${stamp()} ${holder} took ${session} over, so ${device.name} stopped its copy here.`),

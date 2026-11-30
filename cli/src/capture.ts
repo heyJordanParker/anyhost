@@ -1607,7 +1607,7 @@ async function stagedBytes(handle: FileHandle, records: readonly Staged[]): Prom
   return Buffer.concat(parts)
 }
 
-async function droppedOf(handle: FileHandle, records: readonly Staged[], writers: Writers): Promise<Set<number>> {
+async function droppedOf(handle: FileHandle, records: readonly Staged[], writers: Writers, count: number): Promise<Set<number>> {
   const dropped = new Set(records.flatMap(({ header }, index) => (isTemporary(fileKeyOf(writers, header), EVERY_WRITER) ? [index] : [])))
   const laterCode = new Set<string>()
   const laterWhole = new Map<string, Set<string>>()
@@ -1618,7 +1618,7 @@ async function droppedOf(handle: FileHandle, records: readonly Staged[], writers
     if (header.path.endsWith('/')) {
       if (laterCode.has(writer)) dropped.add(index)
       laterCode.add(writer)
-    } else if (header.after !== null) {
+    } else if (header.after !== null && index < count) {
       const whole = laterWhole.get(basename(header.path)) ?? new Set<string>()
       if (whole.has(writer)) dropped.add(index)
       if (header.at === 0) whole.add(writer)
@@ -1724,7 +1724,7 @@ const fileKeyOf = (writers: Writers, { device, path }: Pick<RecordHeader, 'devic
   return relocate(new Uint8Array(), path, { ...roots, checkout: roots.home }, EVERY_WRITER).path
 }
 
-async function fileStatesOf(capture: Capture, writers: Writers, folder: string, parts: AsyncIterable<Uint8Array>, read: ChunkReader): Promise<Map<string, string>> {
+async function fileStatesOf(capture: Capture, writers: Writers, folder: string, parts: AsyncIterable<Uint8Array>, read: ChunkReader): Promise<{ readonly states: Map<string, string>; readonly torn: readonly RecordHeader[] }> {
   mkdirSync(folder, { recursive: true })
   const replay = new Replay(folder, (header) => fileKeyOf(writers, header), (base) => downloadBase(capture.relay, basesOf(capture.db), base), read)
   for await (const bytes of parts) await replay.push(bytes)
@@ -1736,10 +1736,11 @@ async function fileStatesOf(capture: Capture, writers: Writers, folder: string, 
     return `${Bun.file(staged).size} ${hasher.digest('hex')}`
   }
   const isKept = (path: string): boolean => !isTemporary(path, EVERY_WRITER)
-  for (const [path, { staged, last }] of replay.files) if (!isCodePart(last.path) && isKept(path)) states.set(path, await stateOf(staged))
+  for (const [path, { staged, last }] of replay.files) if (!isCodePart(last.path) && isKept(path) && !replay.torn.has(path)) states.set(path, await stateOf(staged))
   for (const [path, { staged }] of replay.removed) if (isKept(path)) states.set(`removed ${path}`, await stateOf(staged))
   for (const path of replay.deleted) if (isKept(path)) states.set(`deleted ${path}`, '')
-  return states
+  for (const path of replay.torn.keys()) if (isKept(path)) states.set(`torn ${path}`, '')
+  return { states, torn: [...replay.torn.values()] }
 }
 
 async function* stagedRange(handle: FileHandle, from: number, to: number): AsyncGenerator<Uint8Array> {
@@ -1786,7 +1787,6 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
     }
     const records = await stagedRecordsOf(handle, spans.at(-1)?.to ?? 0, session)
     const writers = await devicesOf(relay)
-    const dropped = await droppedOf(handle, records, writers)
     const ends = new Set([0, ...records.map(({ to }) => to)])
     const oldSpans = spans.slice(0, old.length)
     let reach = oldSpans.length
@@ -1794,6 +1794,7 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
     const prefixEnd = oldSpans[reach - 1]?.to ?? 0
     const inPrefix = records.findIndex(({ to }) => to > prefixEnd)
     const count = inPrefix < 0 ? records.length : inPrefix
+    const dropped = await droppedOf(handle, records, writers, count)
     const { replaced, folded } = await foldsOf(capture, session, handle, records, dropped, count, read)
     const gone = new Set([...[...dropped].filter((index) => index < count), ...folded])
     const keptOf = (index: number): number => {
@@ -1828,10 +1829,11 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
       }
     }
     const before = await fileStatesOf(capture, writers, join(checking, 'before'), stagedRange(handle, 0, prefixEnd), chunkReader(relay, session))
-    const after = await fileStatesOf(capture, writers, join(checking, 'after'), newPrefix(), chunkReader(relay, session, live))
-    for (const path of new Set([...before.keys(), ...after.keys()])) {
-      if (before.get(path) !== after.get(path)) throw new Error(`The rewrite of ${session}'s journal replays ${path} as ${after.get(path) ?? 'nothing'}, not the ${before.get(path) ?? 'nothing'} its frames give, so anyhost keeps every frame as it was.`)
+    const { states: after } = await fileStatesOf(capture, writers, join(checking, 'after'), newPrefix(), chunkReader(relay, session, live))
+    for (const path of new Set([...before.states.keys(), ...after.keys()])) {
+      if (before.states.get(path) !== after.get(path)) throw new Error(`The rewrite of ${session}'s journal replays ${path} as ${after.get(path) ?? 'nothing'}, not the ${before.states.get(path) ?? 'nothing'} its frames give, so anyhost keeps every frame as it was.`)
     }
+    for (const { device: writer, path } of before.torn) if (writer === device.id) db.query("update files set journal_size = 0, local_size = 0, tail = x'', sha256 = '', mtime = 0 where session = ? and path = ?").run(session, path)
     const put = async (key: string, bytes: Uint8Array): Promise<'written' | 'held' | 'other'> => {
       const answer = await relay.runOne({ op: 'put', key, bytes, if: { none: '*' }, holder: session })
       if (answer.status === 200) return 'written'
@@ -2053,15 +2055,37 @@ export function rewriteProgress(capture: Capture): { readonly done: number; read
   return { done, journals: isRewritten.size }
 }
 
-export async function checkoutOf(cwd: string): Promise<{ repo: string; folder: string }> {
+type Checkout = { readonly repo: string; readonly folder: string }
+const REPO_KEPT_MS = 15 * 60_000
+const NO_REPO_KEPT_MS = Number(process.env['ANYHOST_NO_REPO_MS'] ?? 60_000)
+const checkouts = new Map<string, { until: number; readonly checkout: Promise<Checkout> }>()
+
+async function readCheckout(cwd: string): Promise<Checkout> {
   const git = async (...args: string[]): Promise<string> => {
     const child = Bun.spawn(['git', '-C', cwd, ...args], { env: process.env, stdout: 'pipe', stderr: 'ignore' })
     const output = await new Response(child.stdout).text()
     return (await child.exited) === 0 ? output.trim() : ''
   }
   if (cwd === '' || !(await stat(cwd).then((found) => found.isDirectory(), () => false))) return { repo: '', folder: '' }
-  const repo = await git('remote', 'get-url', 'origin')
-  return { repo, folder: repo === '' ? '' : (await git('rev-parse', '--show-prefix')).replace(/\/$/, '') }
+  const [inside, prefix = ''] = (await git('rev-parse', '--is-inside-work-tree', '--show-prefix')).split('\n')
+  if (inside !== 'true') return { repo: '', folder: '' }
+  const remotes = new Map(
+    (await git('config', '--get-regexp', '^remote\\..+\\.url$')).split('\n').flatMap((line) => {
+      const [key = '', url = ''] = line.split(' ')
+      return key.startsWith('remote.') && key.endsWith('.url') && url !== '' ? [[key.slice('remote.'.length, -'.url'.length), url] as const] : []
+    }),
+  )
+  const repo = remotes.get('origin') ?? [...remotes].sort(([a], [b]) => a.localeCompare(b))[0]?.[1] ?? ''
+  return { repo, folder: prefix.replace(/\/$/, '') }
+}
+
+export function checkoutOf(cwd: string): Promise<Checkout> {
+  const kept = checkouts.get(cwd)
+  if (kept !== undefined && Date.now() < kept.until) return kept.checkout
+  const entry = { until: Infinity, checkout: readCheckout(cwd) }
+  checkouts.set(cwd, entry)
+  void entry.checkout.then(({ repo }) => (entry.until = Date.now() + (repo === '' ? NO_REPO_KEPT_MS : REPO_KEPT_MS)))
+  return entry.checkout
 }
 
 function sessionRow(db: Database, id: string, tool: Tool): SessionRow {
@@ -2078,7 +2102,7 @@ export async function recordSummary(capture: Pick<Capture, 'db' | 'roots'>, id: 
   let after: Summary = { title: row.title, titleRank: row.title_rank, firstPrompt: row.first_prompt, cwd: row.cwd, repo: tool === 'codex' ? row.repo : '', entrypoint: row.entrypoint, lastSaid: row.last_said, lastActivity: row.last_activity, lastPromptAt: row.last_prompt_at, source: row.source }
   for await (const text of texts) after = summarize(after, text, tool)
   const lastActivity = after.lastActivity || writtenAt
-  const checkout = after.cwd === row.cwd && row.last_activity !== '' ? { repo: row.repo, folder: row.repo_folder } : await checkoutOf(after.cwd)
+  const checkout = await checkoutOf(after.cwd)
   const title = (tool === 'codex' ? await codexNameOf(id, capture.roots.codexHome) : undefined) ?? after.title
   const repo = checkout.repo || after.repo
   db.query(
@@ -2103,9 +2127,10 @@ export function recordSource(db: Database, id: string, source: string): boolean 
 }
 
 export async function recordFolder(db: Database, id: string, cwd: string, at: string): Promise<boolean> {
-  const row = db.query<Pick<SessionRow, 'cwd'>, [string]>('select cwd from sessions where id = ?').get(id)
-  if (cwd === '' || row?.cwd === cwd) return false
+  if (cwd === '') return false
   const checkout = await checkoutOf(cwd)
+  const row = db.query<Pick<SessionRow, 'cwd' | 'repo' | 'repo_folder'>, [string]>('select cwd, repo, repo_folder from sessions where id = ?').get(id)
+  if (row !== null && row.cwd === cwd && row.repo === checkout.repo && row.repo_folder === checkout.folder) return false
   if (row === null) db.query("insert into sessions (id, tool, cwd, repo, repo_folder, last_activity) values (?, 'claude', ?, ?, ?, ?)").run(id, cwd, checkout.repo, checkout.folder, at)
   else db.query('update sessions set cwd = ?, repo = ?, repo_folder = ? where id = ?').run(cwd, checkout.repo, checkout.folder, id)
   return true

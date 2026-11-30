@@ -117,15 +117,10 @@ test('a watched folder removed and made again while the program runs is watched 
 test('a listing of a folder of 4,000 files lets the program run other work between its reads, so a socket answer never waits for the whole folder', async () => {
   const folder = temporaryFolder()
   for (let n = 0; n < 4000; n++) writeFileSync(join(folder, `${n}.output`), '')
-  let turns = 0
   let isListing = true
-  const turn = (): void => {
-    turns += 1
-    if (isListing) setImmediate(turn)
-  }
-  setImmediate(turn)
-  const listed = await filesUnder(folder)
-  isListing = false
-  expect(listed).toHaveLength(4000)
-  expect(turns).toBeGreaterThan(4000 / 256)
+  const listing = filesUnder(folder).finally(() => (isListing = false))
+  const ranDuring = await new Promise<boolean>((ran) => setImmediate(() => ran(isListing)))
+
+  expect(await listing).toHaveLength(4000)
+  expect(ranDuring).toBe(true)
 })

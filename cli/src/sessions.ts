@@ -177,9 +177,10 @@ export class Replay {
   readonly deleted = new Set<string>()
   readonly removed = new Map<string, { staged: string; size: number; segments: Segment[]; last: Written }>()
   readonly code = new Map<string, { header: RecordHeader; bytes: Uint8Array }>()
+  readonly torn = new Map<string, RecordHeader>()
   private stagedCount = 0
   private pending = new Uint8Array()
-  private current: { readonly header: RecordHeader; readonly file: string; left: number; position: number; readonly parts: Uint8Array[] } | undefined
+  private current: { readonly header: RecordHeader; readonly file: string; left: number; position: number; readonly parts: Uint8Array[]; isTorn: boolean } | undefined
   private readonly bases = new Map<string, Promise<Uint8Array>>()
   private readonly into: string
   private readonly identify: (header: RecordHeader) => string
@@ -217,7 +218,7 @@ export class Replay {
 
   private async start(header: RecordHeader): Promise<void> {
     const file = this.identify(header)
-    this.current = { header, file, left: header.size, position: header.at, parts: [] }
+    this.current = { header, file, left: header.size, position: header.at, parts: [], isTorn: false }
     if (this.isCollected(header)) {
       if (header.size === 0) await this.finish()
       return
@@ -226,12 +227,21 @@ export class Replay {
       const gone = this.files.get(file)
       if (gone !== undefined) this.removed.set(file, gone)
       this.files.delete(file)
+      this.torn.delete(file)
       this.deleted.add(file)
       await this.finish()
       return
     }
-    this.place(file, header, header.after, header.size)
+    this.current.isTorn = this.tears(file, header)
+    if (!this.current.isTorn) this.place(file, header, header.after, header.size)
     if (header.size === 0) await this.finish()
+  }
+
+  private tears(file: string, header: RecordHeader): boolean {
+    const isTorn = header.at > (this.files.get(file)?.size ?? 0) || (header.at > 0 && this.torn.has(file))
+    if (isTorn) this.torn.set(file, header)
+    else this.torn.delete(file)
+    return isTorn
   }
 
   private place(file: string, header: RecordHeader, after: Written['after'], size: number): string {
@@ -241,7 +251,6 @@ export class Replay {
     this.removed.delete(file)
     const last: Written = { ...header, after }
     const known = this.files.get(file) ?? { staged: join(this.into, String((this.stagedCount += 1))), size: 0, segments: [], last }
-    if (header.at > known.size) throw new Error(`The journal writes ${header.path} at byte ${header.at}, past its ${known.size} bytes.`)
     const fd = openSync(known.staged, known.size === 0 && header.at === 0 ? 'w' : 'r+')
     ftruncateSync(fd, header.at)
     closeSync(fd)
@@ -254,7 +263,7 @@ export class Replay {
     const current = this.current
     if (current === undefined) return
     if (this.isCollected(current.header)) current.parts.push(bytes.slice())
-    else {
+    else if (!current.isTorn) {
       const fd = openSync(this.files.get(current.file)?.staged ?? '', 'r+')
       writeSync(fd, bytes, 0, bytes.length, current.position)
       closeSync(fd)
@@ -272,7 +281,9 @@ export class Replay {
     if (header.path.endsWith('/')) {
       this.code.delete(file)
       this.code.set(file, { header, bytes: Buffer.concat(parts) })
-    } else if (header.base !== undefined && header.after !== null) {
+    } else if (!this.isCollected(header) || header.after === null || this.tears(file, header)) {
+      return
+    } else if (header.base !== undefined) {
       const name = header.base
       const base = this.bases.get(name) ?? this.download(name)
       this.bases.set(name, base)
@@ -280,7 +291,7 @@ export class Replay {
       const fd = openSync(this.place(file, header, header.after, bytes.length), 'r+')
       writeSync(fd, bytes, 0, bytes.length, header.at)
       closeSync(fd)
-    } else if (header.chunks !== undefined && header.after !== null) {
+    } else if (header.chunks !== undefined) {
       const derived = header.fork === undefined ? undefined : await bytesOfChunks(this.readChunk, header)
       const size = derived?.length ?? header.chunks.reduce((total, [, each]) => total + each, 0)
       const fd = openSync(this.place(file, header, header.after, size), 'r+')
@@ -312,6 +323,8 @@ export async function downloadJournal(relay: Relay, session: string, into: strin
     end = reached
   }
   replay.close()
+  const torn = [...replay.torn.values()].map(({ path }) => path)
+  if (torn.length > 0) throw new Error(`The journal of ${session} lost the start of ${torn.join(', ')}, so anyhost restores none of it. The machine that wrote it uploads it again from its start once it runs anyhost 0.11.17.`)
   const isDeleted = [...replay.deleted].some((path) => path.endsWith(`${session}.jsonl`) && !path.includes('/subagents/') && !replay.files.has(`${path}.zst`))
   if (!isDeleted) return { files: replay.files, deleted: replay.deleted, code: replay.code, end, sealedEnd }
   return { files: new Map([...replay.files, ...replay.removed]), deleted: new Set(), code: replay.code, end, sealedEnd }
