@@ -4,8 +4,7 @@ import { appendFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { openCapture, openDatabase } from '../src/capture.ts'
 import { memoryRelay, noCode, statusOn, until, welcomed } from './memory.ts'
-import { claimOn, DESKTOP, isUploaded, killMachine, LAPTOP, postTo, roots, runningOn, runsOn, serveOn, SESSION, spawnForTest, stepsOf, textOfFrame, WORKER, workerOn } from './program.ts'
-
+import { claimOn, DESKTOP, hookOn, isUploaded, killMachine, LAPTOP, postTo, roots, runningOn, runsOn, serveOn, SESSION, spawnForTest, stepsOf, textOfFrame, WORKER, workerOn } from './program.ts'
 test('a move whose session another machine takes while it waits ends failed within seconds, the program answering meanwhile, and leaves the session with that machine', async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
@@ -69,10 +68,11 @@ test("a frame the relay refuses with 409, as after a holder change that never re
   await welcomed(desktop)
   relay.withholdClaimed(LAPTOP.id)
   expect(await desktop.runOne({ op: 'claim', session: SESSION, take: true })).toEqual({ status: 200, told: true })
+  relay.before = (op) => (op.op === 'changes' ? new Promise<void>(() => undefined) : undefined)
 
   appendFileSync(laptop.transcript, `{"type":"user","cwd":"${laptop.cwd}","sessionId":"${SESSION}","message":{"role":"user","content":"And the hotel"}}\n`)
+  await hookOn(laptop.socket, 'turnStart', laptop.cwd)
   await until(() => laptop.claude.signalCode === 'SIGTERM', 'the program stopping the copy', 20_000)
-  expect((await claimOn(laptop.socket)).machine).toBe(DESKTOP.name)
 }, 60_000)
 
 test("a session another machine took while the program was down stops its copy here at the program's next welcome", async () => {
@@ -131,6 +131,7 @@ test('a laptop asleep from the hand-over of its move until after the worker reco
   const workerCwd = join(worker.env['HOME'] ?? '', 'work')
   const workerTranscript = join(worker.env['HOME'] ?? '', '.claude', 'projects', workerCwd.replace(/[^a-zA-Z0-9]/g, '-'), `${SESSION}.jsonl`)
   appendFileSync(workerTranscript, `{"type":"user","cwd":"${workerCwd}","sessionId":"${SESSION}","message":{"role":"user","content":"Book the hotel"}}\n`)
+  await hookOn(worker.socket, 'turnStart', workerCwd)
   await until(() => isUploaded(relay, SESSION, 'Book the hotel'), 'the worker uploading its turn', 30_000)
   const turnAt = relay.puts.findIndex(({ key, body }) => key.startsWith(`journals/${SESSION}/hot/`) && textOfFrame(body).includes('Book the hotel'))
   await Bun.sleep(Math.max(0, 12_000 - (Date.now() - asleepAt)))

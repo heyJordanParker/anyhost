@@ -107,6 +107,38 @@ test("a change Claude Code reports, a new session, a /rename and a /cd alike, re
   expect((await session())?.cwd).toBe(moved)
 }, 60_000)
 
+test("a session's repository is read again at its hooks, so a folder that becomes a repository and then gains a remote lists under it while the session runs", async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP, { uploadEvery: 3600 })
+  await serveOn(laptop.env)
+  const trip = join(laptop.env['HOME'] ?? '', 'trip')
+  const cwd = join(trip, 'plans')
+  mkdirSync(cwd, { recursive: true })
+  const transcript = join(laptop.env['HOME'] ?? '', '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${SESSION}.jsonl`)
+  mkdirSync(dirname(transcript), { recursive: true })
+  writeFileSync(transcript, `{"type":"user","cwd":"${cwd}","sessionId":"${SESSION}","timestamp":"2026-11-14T10:00:00.000Z","message":{"role":"user","content":"Plan the trip"}}\n`)
+  type Listed = { readonly agents: readonly { readonly id: string; readonly repo: string; readonly repoFolder: string }[] }
+  const placeOf = async (): Promise<{ readonly repo: string; readonly repoFolder: string } | undefined> => {
+    const agent = ((await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as Listed).agents.find(({ id }) => id === SESSION)
+    return agent === undefined ? undefined : { repo: agent.repo, repoFolder: agent.repoFolder }
+  }
+  const git = async (...args: string[]): Promise<number> => await spawnForTest(['git', '-C', trip, ...args]).exited
+
+  await hookOn(laptop.socket, 'started', cwd)
+  const plain = await placeOf()
+  await git('init', '-q')
+  await hookOn(laptop.socket, 'turnEnd', cwd)
+  const local = await placeOf()
+  await git('remote', 'add', 'origin', 'git@github.com:someone/trip.git')
+  await hookOn(laptop.socket, 'turnEnd', cwd)
+
+  expect([plain, local, await placeOf()]).toEqual([
+    { repo: '', repoFolder: '' },
+    { repo: '', repoFolder: 'plans' },
+    { repo: 'git@github.com:someone/trip.git', repoFolder: 'plans' },
+  ])
+}, 60_000)
+
 test("a /rename lists the moment its hook answers, before Claude Code writes the name into the transcript and while no upload reaches the relay, an agent name written after it never replaces it, and a session named before its first prompt lists by that name", async () => {
   const relay = await memoryRelay()
   relay.before = (op) => (op.op === 'put' && op.key.startsWith('journals/') ? new Promise<void>(() => undefined) : undefined)

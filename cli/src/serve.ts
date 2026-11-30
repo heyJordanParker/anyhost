@@ -1438,7 +1438,9 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   release = (session, holder) => {
     if (releasing.has(session)) return
     releasing.add(session)
-    void receiveReleased(capture, session, holder, mover).finally(() => releasing.delete(session))
+    void receiveReleased(capture, session, holder, mover)
+      .catch((error: unknown) => console.error(`${new Date().toISOString()} ${holder} took ${session} over, and anyhost could not read which machine holds it now, so its copy here runs on: ${error instanceof Error ? error.message : String(error)}`))
+      .finally(() => releasing.delete(session))
   }
   const releaseHeld = async (among?: ReadonlySet<string>): Promise<void> => {
     const holders = await capture.holders.current()

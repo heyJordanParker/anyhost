@@ -2,6 +2,15 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.17] - 2026-11-30
+
+### Fixed
+- A session's project follows its folder as it runs. anyhost reads the folder's repository again at the session's hooks and uploads, a minute after it found none and 15 minutes after it found one, as T3 Code does. A folder that became a repository or gained a remote an hour into the session used to stay under No project until its folder changed.
+- A repository with no remote, and a plain folder outside your home folder, is a project of its own, named after the folder. A session in your home folder stays under No project.
+- A copy of a session that another machine took keeps running no longer. When the relay refused a frame because another machine holds the session, anyhost checked a list of holders it had not updated yet, and so left the copy running.
+- A rewrite finishes on a journal that holds a record writing past the end of its file, which older versions wrote after a file was deleted. Seven journals failed every rewrite this way, so the shared `chunks/` folder could never leave R2. A resume of such a session names the file instead of failing on the record, and the machine that wrote the file uploads it whole again.
+- A compaction no longer stops when a younger frame writes a file whole again.
+
 ## [0.11.16] - 2026-11-30
 
 ### Fixed
