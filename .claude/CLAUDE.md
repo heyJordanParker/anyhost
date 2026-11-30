@@ -21,13 +21,13 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
   - `cmod check .` type-checks, lints with oxlint and runs the mod's and the relay's tests.
 - `bun run --cwd cli check` and `bun run --cwd cli test` build `relay/dist/relay.js` first, which the program embeds as text. `bun install --cwd relay` comes before the program's tests, which load Miniflare from there.
 - `herdr-app check herdr/anyhost` loads the pane once.
-- `bun test --timings tests/timings.json --update-timings ./tests` in `cli/` records each file's time again, after a file's time changes by a lot.
+- `bun test --timings tests/timings.json --update-timings ./tests` in `cli/` records each file's time again after it changes a lot.
 - A release raises only `.claude-plugin/plugin.json`'s `version`. A push to `main` publishes `v<version>` once CI passes on both systems. `docs/releasing.md` holds the steps.
 
 ## Code
 
 - The oxlint plugin `lint/anyhost.js` enforces the house rules: no comments, `env` on every `Bun.spawn` in `cli/src`, and in the pane the `UI` table's tokens and primitives and no action in a shared key. A fact the code cannot show goes in this file.
-- The pane has one design language: T3 Code's sidebar on the Herdr app's type scale, all of it in the `UI` table at the top of `herdr/anyhost/main.js`.
+- The pane has one design language: T3 Code's sidebar on the Herdr app's type scale, all in the `UI` table atop `herdr/anyhost/main.js`.
 - `anyhost.db`'s shape changes only by a new step in `MIGRATIONS` in `capture.ts`.
 - `ownerOf` in `transcript.ts` is the one definition of which files belong to a session.
 
@@ -35,7 +35,7 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 
 - Sessions follow T3 Code's `ProviderSessionManager.ts` and Chrome's discarded tabs. A session is live while Claude Code runs in a terminal labelled `anyhost.session=<id>`, or discarded with no process, its pane kept as an anyhost `slot` pane (`endTerminal` in `herdr.ts`) that its next terminal swaps into (`stepSlots` in `main.js`). The program discards an idle session no screen showed for 24 hours (`ANYHOST_STOP_MS`), and an open, a click or a message starts it again (`terminalOf` in `move.ts`).
 - The list and its states follow T3 Code's sidebar (`Sidebar.logic.ts`). Settled and snoozed are computed on read from shared marks, so no machine settles a session by its own judgment.
-- A session's files live in R2 as a journal of zstd frames under `journals/<session>/`, as Litestream streams a database. Large logs go up as content-addressed `chunks/<sha256>`, which no machine deletes. Journals seal and compact as Kafka compacts a log (`rewriteJournal` in `capture.ts`).
+- A session's files live in R2 as a journal of zstd frames under `journals/<session>/`, as Litestream streams a database. Large logs and code parts from 1 MiB go up as content-addressed `chunks/<sha256>`, which no machine deletes. Journals seal and compact as Kafka rolls and compacts a log (`rewriteJournal` in `capture.ts`).
 - Placement is Kubernetes' desired state. The Pool's claims row holds the holder (`device`), the machine the session should run on (`wanted`), a start's `spec` and the last `error`, and each program reconciles every session against it (`placeSession` in `move.ts`). Only the holder writes a session's journal: every frame carries `holder`, and the Pool refuses another machine's with 409.
 - Marks, pins, tags, parents, project names and preferences live in `shared.json` in R2. Every change is an intent applied to the newest copy with an etag (`updateObject` in `shared.ts`), as Kubernetes' Server-Side Apply. A mark holds until the person prompts the session or it starts waiting for them.
 - A subagent is a key of `parents`, which `parentSession` sets or clears. The mod records each background task cmod reports as one, on any machine. A subagent has no tab, and whatever gives it one promotes it.

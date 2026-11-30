@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite'
-import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, type Stats } from 'node:fs'
-import { open, stat, type FileHandle } from 'node:fs/promises'
+import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, type Stats } from 'node:fs'
+import { lstat, open, stat, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { promisify } from 'node:util'
@@ -22,6 +22,7 @@ export const CODE_PIECE_BYTES = 128 * 2 ** 10
 export const CODE_PIECES = 4
 const CODE_EVERY_MS = 60_000
 export const QUIET_MS = 10 * 60_000
+const SEAL_EVERY_MS = 60 * 60_000
 const SEAL_WAIT_PASSES = 60
 const SWEEP_BATCH = 1000
 const REQUESTS_AHEAD = 16
@@ -46,6 +47,7 @@ const MIGRATIONS: readonly (readonly Migration[])[] = [
     ['holders', 'spec', "text not null default ''"],
     ['holders', 'error', "text not null default ''"],
   ],
+  [['journals', 'sealed_at', 'integer not null default 0']],
 ]
 const SCHEMA = OLDEST_SCHEMA + MIGRATIONS.length
 
@@ -591,7 +593,7 @@ export async function isHeavyUpload(capture: Capture, { session, tool, paths }: 
   let gained = 0
   for (const path of isFirst ? new Set([...paths, ...(await filesOf(session, tool, capture.roots))]) : paths) {
     if (path.endsWith('/')) continue
-    const size = statSync(path, { throwIfNoEntry: false })?.size ?? 0
+    const size = lstatSync(path, { throwIfNoEntry: false })?.size ?? 0
     gained += Math.max(0, size - (fileRow(capture.db, session, path)?.local_size ?? 0))
     if (gained > HEAVY_UPLOAD_BYTES) return true
   }
@@ -626,9 +628,9 @@ export function holdHere(db: Database, session: string): void {
 function restartJournal(db: Database, journal: Omit<Journal, 'writtenAt' | 'stopped' | 'holder'>, files: readonly FileState[]): void {
   rmSync(spoolOf(db, journal.session), { recursive: true, force: true })
   db.transaction(() => {
-    db.query(`insert into journals (session, tool, end, sealed, written_at) values (?, ?, ?, ?, ?)
-      on conflict (session) do update set end = excluded.end, sealed = excluded.sealed, written_at = excluded.written_at, stopped = '', holder = ''`).run(
-      journal.session, journal.tool, journal.end, journal.sealed, Date.now(),
+    db.query(`insert into journals (session, tool, end, sealed, written_at, sealed_at) values (?, ?, ?, ?, ?, ?)
+      on conflict (session) do update set end = excluded.end, sealed = excluded.sealed, written_at = excluded.written_at, sealed_at = excluded.sealed_at, stopped = '', holder = ''`).run(
+      journal.session, journal.tool, journal.end, journal.sealed, Date.now(), Date.now(),
     )
     db.query('delete from files where session = ?').run(journal.session)
     for (const file of files) saveFile(db, file)
@@ -733,7 +735,7 @@ async function codexRow(path: string, session: string, codexHome: string): Promi
 }
 
 async function sourceOf(capture: Capture, session: string, path: string): Promise<Source | undefined> {
-  const found = await stat(path).catch(() => undefined)
+  const found = await lstat(path).catch(() => undefined)
   if (found === undefined || !found.isFile()) return undefined
   const lines = linesFiles(capture.roots).get(path)
   const view =
@@ -1098,7 +1100,7 @@ async function readUpload(capture: Capture, session: string, tool: Tool, paths: 
     const isWritten = [...work].some((path) => existsSync(path)) && [...work, ...files].some((path) => isTranscript(path, roots) && existsSync(path))
     if (data === undefined && !isWritten) return new Set()
     db.transaction(() => {
-      db.query('insert or ignore into journals (session, tool, written_at) values (?, ?, ?)').run(session, tool, Date.now())
+      db.query('insert or ignore into journals (session, tool, written_at, sealed_at) values (?, ?, ?, ?)').run(session, tool, Date.now(), Date.now())
       rememberFiles(db, session, files)
     })()
     for (const path of files) work.add(path)
@@ -1136,7 +1138,7 @@ async function readUpload(capture: Capture, session: string, tool: Tool, paths: 
   const isFilesAlone = isEveryWrite && changes.length > 0 && !capture.codeSkipped.has(session)
   if (isFilesAlone && waiting !== undefined) capture.codeSkipped.add(session)
   else capture.codeSkipped.delete(session)
-  const code = waiting === undefined || isFilesAlone ? { frames: [], isDone: false } : codeFrames(capture, session, waiting, isEveryWrite)
+  const code = waiting === undefined || isFilesAlone ? { frames: [], isDone: false } : await codeFrames(capture, session, waiting, isEveryWrite)
   const frames = (isFilesAlone ? [changes] : isEveryWrite ? [changes, ...code.frames] : [[...changes, ...code.frames.flat()]]).filter((records) => records.length > 0)
   const unplaced = (): void => void db.query('delete from journals where session = ? and end = 0').run(session)
   if (frames.length === 0) {
@@ -1179,8 +1181,8 @@ async function finishUpload(capture: Capture, upload: Upload, puts: readonly Put
   const transcripts = changes.filter(({ header }) => isTranscript(header.path, roots) && (header.size > 0 || header.chunks !== undefined))
   if (counted.length > 0) {
     db.transaction(() => {
-      db.query(`insert into journals (session, tool, end, written_at) values (?, ?, ?, ?)
-        on conflict (session) do update set end = excluded.end, written_at = excluded.written_at`).run(session, tool, end, Date.now())
+      db.query(`insert into journals (session, tool, end, written_at, sealed_at) values (?, ?, ?, ?, ?)
+        on conflict (session) do update set end = excluded.end, written_at = excluded.written_at`).run(session, tool, end, Date.now(), Date.now())
       for (const record of records) saveFile(db, record.state)
     })()
     for (const record of records) capture.hashers.set(`${session}\0${record.header.path}`, record.hasher)
@@ -1244,7 +1246,7 @@ async function frameWritten(capture: Capture, session: string, tool: Tool, start
   return 'written'
 }
 
-function codeFrames(capture: Capture, session: string, waiting: { readonly folder: string; readonly code: CodeCapture }, isEveryWrite: boolean): { frames: Change[][]; isDone: boolean } {
+async function codeFrames(capture: Capture, session: string, waiting: { readonly folder: string; readonly code: CodeCapture }, isEveryWrite: boolean): Promise<{ frames: Change[][]; isDone: boolean }> {
   const frameBytes = isEveryWrite ? CODE_PIECE_BYTES : FRAME_BYTES
   let room = isEveryWrite ? CODE_PIECE_BYTES * CODE_PIECES : FRAME_BYTES
   const frames: Change[][] = []
@@ -1252,6 +1254,13 @@ function codeFrames(capture: Capture, session: string, waiting: { readonly folde
   for (const { path, bytes } of waiting.code.parts) {
     let previous: Change | undefined
     let sent = fileRow(capture.db, session, path)?.journal_size ?? 0
+    if (sent < bytes.length && bytes.length >= CHUNKED_FROM) {
+      if (room <= 0) return { frames, isDone: false }
+      if (frames.length === 0) frames.push([])
+      frames.at(-1)?.push(chunkedChange(capture, session, path, bytes, 0, { chunks: await chunkListOf(capture, bytes) }, false))
+      room -= bytes.length - sent
+      continue
+    }
     while (sent < bytes.length) {
       if (room <= 0) return { frames, isDone: false }
       const to = Math.min(bytes.length, sent + frameBytes, sent + room)
@@ -1345,7 +1354,7 @@ export function startCode(capture: Capture, session: string, tool: Tool, problem
 
 function statOf(path: string): Stats | undefined {
   try {
-    return statSync(path, { throwIfNoEntry: false })
+    return lstatSync(path, { throwIfNoEntry: false })
   } catch {
     return undefined
   }
@@ -1454,20 +1463,20 @@ export async function sealJournal(capture: Capture, session: string, tool: Tool,
   const end = journalOf(capture.db, session)?.end ?? 0
   const at = await seal(capture, session)
   if (at !== end) return captureAgainFrom(capture, session, tool, at, end, problems)
-  capture.db.query('update journals set sealed = ?, replaced = 0 where session = ?').run(at, session)
+  capture.db.query('update journals set sealed = ?, sealed_at = ?, replaced = 0 where session = ?').run(at, Date.now(), session)
   return new Set()
 }
 
-const QUIET = "stopped = '' and end > sealed and written_at < ?"
+const QUIET = "stopped = '' and end > sealed and (written_at < ?1 or sealed_at < ?2)"
 const COMPACTABLE = "stopped = '' and end > 0 and end = sealed and (replaced = 1 or (compact_after <= ? and sealed - compacted_end > compacted_kept))"
 
 export const isUpkeepDue = (capture: Pick<Capture, 'db' | 'journalsInR2'>, now = Date.now()): boolean =>
-  now - capture.journalsInR2.readAt >= JOURNALS_EVERY_MS || capture.db.query(`select 1 from journals where (${QUIET}) or (${COMPACTABLE}) limit 1`).get(now - QUIET_MS, now) !== null
+  now - capture.journalsInR2.readAt >= JOURNALS_EVERY_MS || capture.db.query(`select 1 from journals where (${QUIET}) or (${COMPACTABLE}) limit 1`).get(now - QUIET_MS, now - SEAL_EVERY_MS, now) !== null
 
 export async function sealQuiet(capture: Capture, problems: Problems, now = Date.now()): Promise<Map<string, Set<string>>> {
   const { db, relay, device, sealWaits } = capture
   type Sealing = { readonly session: string; readonly tool: Tool }
-  const quiet = db.query<Sealing, [number]>(`select session, tool from journals where ${QUIET}`).all(now - QUIET_MS)
+  const quiet = db.query<Sealing, [number, number]>(`select session, tool from journals where ${QUIET}`).all(now - QUIET_MS, now - SEAL_EVERY_MS)
   const compactable = db.query<Sealing, [number]>(`select session, tool from journals where ${COMPACTABLE} order by replaced desc, written_at`).all(now)
   const isTried = ({ session }: Sealing): boolean => {
     const wait = sealWaits.get(session)
