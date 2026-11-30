@@ -2,6 +2,15 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.14] - 2026-11-30
+
+### Fixed
+- anyhost keeps nothing from Claude Code's temp folder, where agents keep their scratch folders and background command output, as Claude Code clears it by itself and agents rebuild what they need. Sessions working in scratch folders there held 13.2 GB of the 21.5 GB of journals in R2, mostly copies of the same folder, one per session. A session that works there still backs up and moves its conversation, and starts in an empty scratch folder on the other machine.
+- Each journal already in R2 is rewritten once, in the background and within the daily budget, without what it held from Claude Code's temp folder, and the frames it replaces leave R2. A journal held by its own machine used to keep the frames a rewrite replaced.
+- A part of a session's code of 1 MiB or more, such as a large changed file in a repository, goes up in content-defined chunks that every session and machine shares, as large transcripts already do, so several sessions in one checkout store it once.
+- A session or a mod's data that never stops writing seals its uploads once an hour instead of only after 10 quiet minutes. One mod's log had piled up 44,000 small uploads in R2, which made each listing of R2 read 85 pages instead of a few.
+- A mod's data folder uploads at most once a minute instead of every 5 seconds, so a mod that writes all day makes about 1,400 uploads a day instead of 17,000, against R2's 1,000,000 free writes a month. A session still uploads every 5 seconds.
+
 ## [0.11.13] - 2026-11-28
 
 ### New
