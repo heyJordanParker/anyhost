@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.18] - 2026-12-01
+
+### Fixed
+- A running session moves to its project's workspace as soon as its project changes. Its terminal stayed in the workspace it opened in, and the list showed the session under that workspace's project, so a folder that gained a remote kept its session under No project.
+- A plain folder is no project. 0.11.17 listed every folder as one, so scratch folders filled the projects list.
+
 ## [0.11.17] - 2026-11-30
 
 ### Fixed

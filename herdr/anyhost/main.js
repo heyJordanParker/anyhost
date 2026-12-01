@@ -252,7 +252,6 @@ const titleOf = (s) => s.title || s.id.slice(0, 8);
 const repoOf = (s) => (s.repo ? s.repo.replace(/\.git$/, "").split(/[/:]/).slice(-2).join("/").toLowerCase() : "");
 const repoNameOf = (s) => s.repo.replace(/\.git$/, "").split(/[/:]/).slice(-1)[0];
 const checkoutOf = (s) => (s.repoFolder ? s.cwd.slice(0, -(s.repoFolder.length + 1)) : s.cwd);
-const folderKeyOf = (checkout, home) => (!checkout || checkout === home ? NONE : isUnder(checkout, home) ? `~${checkout.slice(home.length)}` : checkout);
 const isBackground = (entrypoint) => entrypoint.startsWith("sdk") || entrypoint === "codex_exec" || entrypoint === "mcp";
 const isUnder = (path, root) => Boolean(root) && (path === root || path.startsWith(`${root}/`));
 const isTemporaryIn = (cwd, roots) => !isUnder(cwd, roots?.home ?? "") && [...TEMP_ROOTS, roots?.claudeTmp ?? ""].some((root) => isUnder(cwd, root));
@@ -1548,10 +1547,9 @@ export default class Anyhost extends View {
   cardOf(s, here, names) {
     const change = this.pending.get(s.id) ?? {};
     const machine = s.holder || s.machine;
-    const roots = this.deviceOf(machine)?.roots;
-    const kind = isTemporaryIn(s.cwd, roots) ? TEMPORARY : isBackground(s.entrypoint ?? "") ? "background" : "own";
+    const kind = isTemporaryIn(s.cwd, this.deviceOf(machine)?.roots) ? TEMPORARY : isBackground(s.entrypoint ?? "") ? "background" : "own";
+    const projectKey = kind === TEMPORARY ? TEMPORARY : s.repo ? repoOf(s) : NONE;
     const checkout = checkoutOf(s);
-    const projectKey = kind === TEMPORARY ? TEMPORARY : s.repo ? repoOf(s) : folderKeyOf(checkout, roots?.home ?? "");
     const atMs = Date.parse(s.lastActivity);
     const settledAt = change.settledAt ?? s.settledAt ?? "";
     const snoozedUntil = change.snoozedUntil ?? s.snoozedUntil ?? "";
@@ -2325,6 +2323,7 @@ export default class Anyhost extends View {
     this.reported = null;
     this.reportedAt = 0;
     this.moves = new Map(saved("moves", []));
+    this.spacesSeen = new Map();
     this.pulsed = "";
     this.reconciledKey = "";
     this.arrived = 0;
@@ -2383,6 +2382,7 @@ export default class Anyhost extends View {
     if (shared(STICKY) && shownRow?.key !== shared(STICKY)) setShared(STICKY, null);
     this.reportShown(live);
     this.readBranches(cx, model);
+    this.followProjects(model, live);
     this.moveIntoWorkspaces(model, live);
     this.fillShownWorkspace(live);
     this.nameTabs(model);
@@ -2575,7 +2575,7 @@ export default class Anyhost extends View {
     const on = this.onOf(machine) || null;
     try {
       const [head, places] = await Promise.all([exec("git", ["-C", folder, "symbolic-ref", "--short", "-q", "HEAD"], { on }), exec("git", ["-C", folder, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], { on })]);
-      if (places.code !== 0) return { isGone: (await exec("test", ["-d", folder], { on })).code !== 0 };
+      if (places.code !== 0) return { isGone: true };
       const [top, common] = places.stdout.trim().split("\n");
       return { branch: head.code === 0 ? head.stdout.trim() : "detached", isMain: common === `${top}/.git`, isGone: false };
     } catch {
@@ -2603,6 +2603,25 @@ export default class Anyhost extends View {
       if (!space) continue;
       if (spaceOfTerminal(x.address) === live.activeSpace) shownFrom.push({ terminal: x.address, space: placedSpace(this.onOf(machine) ?? "", space), title: x.title || "a terminal" });
       this.moveTerminal(x.address, { space, tab });
+    }
+    const shown = shownFrom.find((moved) => moved.terminal === live.focusedTerminal) ?? shownFrom[0];
+    if (shown) want(shown);
+  }
+
+  followProjects(model, live) {
+    const placedAt = new Map(live.all.map((x) => [x.address, x.labels?.["herdr.space"]]));
+    const shownFrom = [];
+    for (const c of this.cardsNow().list) {
+      const was = this.spacesSeen.get(c.key);
+      this.spacesSeen.set(c.key, c.space);
+      const r = model.byKey.get(c.key);
+      if (!r?.address || r.isChild || this.moves.has(r.address)) continue;
+      const placed = placedAt.get(r.address);
+      if (!placed || placed === c.space || placed !== (was ?? spaceOf(NONE, ""))) continue;
+      const on = this.onOf(r.machine);
+      if (on === null) continue;
+      if (spaceOfTerminal(r.address) === live.activeSpace) shownFrom.push({ terminal: r.address, space: placedSpace(on, c.space), title: r.title });
+      this.moveTerminal(r.address, { space: c.space, tab: idOf() });
     }
     const shown = shownFrom.find((moved) => moved.terminal === live.focusedTerminal) ?? shownFrom[0];
     if (shown) want(shown);
