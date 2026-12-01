@@ -188,7 +188,7 @@ test('a session a /clear started lists the session it continues from as its sour
   expect(await sourceOf()).toBe(OTHER_SESSION)
 }, 60_000)
 
-type Listed = { readonly version: string; readonly agents: readonly { readonly id: string; readonly archived: boolean }[] }
+type Listed = { readonly version: string; readonly agents: readonly { readonly id: string; readonly state: string }[] }
 const agentsOn = async (socket: string): Promise<Listed> => (await (await fetch('http://localhost/agents', { unix: socket })).json()) as Listed
 
 test('a list read after the first answers from memory, waiting on no relay read however slow the relay is', async () => {
@@ -216,7 +216,7 @@ test('an archive shows in the next list read from what the program wrote, waitin
   const listed = await agentsOn(laptop.socket)
   const tookMs = Date.now() - started
 
-  expect(listed.agents.find(({ id }) => id === SESSION)?.archived).toBe(true)
+  expect(listed.agents.find(({ id }) => id === SESSION)?.state).toBe('archived')
   expect(tookMs).toBeLessThan(500)
 }, 60_000)
 

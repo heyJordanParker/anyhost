@@ -10,7 +10,7 @@ import { devicesOf, type Device, type MachineRoots } from '../src/device.ts'
 import { restore } from '../src/resume.ts'
 import { agentsOf, downloadJournal, listSessions } from '../src/sessions.ts'
 import type { AgentStatus } from '../../relay/protocol.ts'
-import { organize, pin, settle, snooze, type Shared } from '../src/shared.ts'
+import { organize, pin, settle, sharedIn, snooze, stateOf, type Shared } from '../src/shared.ts'
 import { copyT3Marks } from '../src/t3.ts'
 import { test, whenTestEnds } from './test.ts'
 import { statusesHere } from '../src/move.ts'
@@ -265,8 +265,8 @@ async function listedWith(sessions: readonly { readonly lastActivity: string; re
   const entry = { tool: 'claude', title: '', firstPrompt: 'Plan the trip', cwd: '/work', repo: '', repoFolder: '', entrypoint: 'cli', size: 10, lastPromptAt: '' }
   await relay.objects.put(`sessions/${mac.id}/index.json`, new TextEncoder().encode(JSON.stringify(sessions.map((session, at) => ({ ...entry, id: idOf(at + 1), ...session })))))
   await relay.objects.put('shared.json', new TextEncoder().encode(JSON.stringify(shared)))
-  const listed = await agentsOf(capture, { statuses, since: {}, background: [] }, new Map(), undefined, NOW)
-  const byId = (field: 'settled' | 'settledAt' | 'snoozedUntil' | 'archived') => sessions.map((_, at) => listed.agents.find(({ id }) => id === idOf(at + 1))?.[field])
+  const listed = await agentsOf(capture, { statuses, since: {}, background: [] }, new Map(), new Map(), undefined, NOW)
+  const byId = (field: 'state' | 'stateSince' | 'isAsking' | 'snoozedUntil') => sessions.map((_, at) => listed.agents.find(({ id }) => id === idOf(at + 1))?.[field])
   return { capture, relay, listed, byId }
 }
 
@@ -289,17 +289,22 @@ test('a session idle past settleAfterDays reads settled, and a pinned, snoozed, 
 
   const { byId } = await listedWith([idle, idle, idle, idle, idle], { pinned: { [idOf(2)]: hoursAgo(1) }, snoozed: { [idOf(3)]: { until: hoursAgo(-24), at: hoursAgo(1) } } }, { [idOf(4)]: 'working', [idOf(5)]: 'waiting' })
 
-  expect(byId('settled')).toEqual([true, false, false, false, false])
+  expect(byId('state')).toEqual(['settled', 'inbox', 'snoozed', 'working', 'inbox'])
+  expect(byId('isAsking')).toEqual([false, false, false, false, true])
 })
 
-test("a session's subagents and theirs archive with it, their own work keeps them archived, and one that starts waiting for you brings the whole family back", async () => {
+test("archiving a session leaves its subagents in their own states, and a subagent that starts waiting for you brings its parent back to the Inbox", async () => {
   const quiet = { lastActivity: hoursAgo(2) }
   const family = { parents: { [idOf(2)]: idOf(1), [idOf(3)]: idOf(2) }, archived: { [idOf(1)]: { archived: true, at: hoursAgo(1) } } }
 
   const working = await listedWith([quiet, quiet, { lastActivity: hoursAgo(0.5) }], family, { [idOf(3)]: 'working' })
   const waiting = await listedWith([quiet, quiet, quiet], family, { [idOf(3)]: 'waiting' })
 
-  expect([working.byId('archived'), waiting.byId('archived')]).toEqual([[true, true, true], [false, false, false]])
+  expect([working.byId('state'), waiting.byId('state'), waiting.byId('isAsking')]).toEqual([
+    ['archived', 'inbox', 'working'],
+    ['inbox', 'inbox', 'inbox'],
+    [true, true, true],
+  ])
 })
 
 test('a subagent that works keeps the session that started it out of Settled, and one that waits keeps it out of Snoozed too, however deep it runs', async () => {
@@ -310,9 +315,9 @@ test('a subagent that works keeps the session that started it out of Settled, an
   const quiet = await listedWith([old, old, old, old, old], { parents, snoozed: { [idOf(4)]: snoozed[idOf(4)] } })
   const busy = await listedWith([old, old, old, old, old], { parents, snoozed }, { [idOf(3)]: 'working', [idOf(5)]: 'waiting' })
 
-  expect([quiet.byId('settled'), busy.byId('settled'), busy.byId('snoozedUntil')]).toEqual([
-    [true, true, true, false, true],
-    [false, false, false, false, false],
+  expect([quiet.byId('state'), busy.byId('state'), busy.byId('snoozedUntil')]).toEqual([
+    ['settled', 'settled', 'settled', 'snoozed', 'settled'],
+    ['snoozed', 'inbox', 'working', 'inbox', 'inbox'],
     [hoursAgo(-24), '', '', '', ''],
   ])
 })
@@ -328,7 +333,7 @@ test('a subagent names the session that started it even while that session lists
   ])
 })
 
-test("a settle mark holds through the session's own work until you prompt it or it starts waiting for you, and an unsettle mark keeps an idle session out of Settled until then", async () => {
+test("a settle mark holds through the session's own work until you prompt it or it starts waiting for you, and an unsettle mark puts the session back in the Inbox, whose settle timer starts again from then", async () => {
   const { byId } = await listedWith(
     [
       { lastActivity: hoursAgo(0.1) },
@@ -349,8 +354,23 @@ test("a settle mark holds through the session's own work until you prompt it or 
     { [idOf(1)]: 'working', [idOf(3)]: 'waiting' },
   )
 
-  expect(byId('settled')).toEqual([true, false, false, false, true])
-  expect(byId('settledAt')).toEqual([hoursAgo(0.5), '', '', '', hoursAgo(3 * 24)])
+  expect(byId('state')).toEqual(['settled', 'inbox', 'inbox', 'settled', 'settled'])
+  expect(byId('stateSince')).toEqual([hoursAgo(0.5), hoursAgo(1), hoursAgo(0), hoursAgo(2 * 24), hoursAgo(3 * 24)])
+})
+
+test('an agent a screen showed less than 5 minutes ago stays in the Inbox past its settle time, and the state says when its next timer fires', () => {
+  const facts = { id: idOf(1), lastActivity: hoursAgo(8 * 24), status: '' as const, statusSince: '', turnStartedAt: '', askedAt: '', isFamilyBusy: false }
+  const shared = sharedIn(undefined)
+
+  const shownJustNow = stateOf(shared, { ...facts, shownAt: NOW - 60_000 }, NOW)
+  const unseen = stateOf(shared, { ...facts, shownAt: 0 }, NOW)
+  const fresh = stateOf(shared, { ...facts, lastActivity: hoursAgo(1), shownAt: 0 }, NOW)
+  const snoozed = stateOf({ ...shared, snoozed: { [idOf(1)]: { until: hoursAgo(-2), at: hoursAgo(1) } } }, { ...facts, shownAt: 0 }, NOW)
+
+  expect([shownJustNow.state, shownJustNow.changesAt]).toEqual(['inbox', new Date(NOW - 60_000 + 5 * 60_000).toISOString()])
+  expect([unseen.state, unseen.since]).toEqual(['settled', hoursAgo(24)])
+  expect([fresh.state, fresh.changesAt]).toEqual(['inbox', hoursAgo(1 - 7 * 24)])
+  expect([snoozed.state, snoozed.changesAt]).toEqual(['snoozed', hoursAgo(-2)])
 })
 
 test('a session settles settleAfterDays after the later of its last message and the end of a snooze, and the list says when', async () => {
@@ -358,8 +378,8 @@ test('a session settles settleAfterDays after the later of its last message and 
 
   const { byId } = await listedWith([quiet, quiet, quiet], { snoozed: { [idOf(2)]: { until: hoursAgo(10 * 24), at: hoursAgo(19 * 24) }, [idOf(3)]: { until: hoursAgo(2 * 24), at: hoursAgo(19 * 24) } } })
 
-  expect(byId('settled')).toEqual([true, true, false])
-  expect(byId('settledAt')).toEqual([hoursAgo(13 * 24), hoursAgo(3 * 24), ''])
+  expect(byId('state')).toEqual(['settled', 'settled', 'inbox'])
+  expect(byId('stateSince')).toEqual([hoursAgo(13 * 24), hoursAgo(3 * 24), hoursAgo(2 * 24)])
 })
 
 test('settleAfterDays null settles nothing by itself, and a shared list that still carries archiveAfterDays reads as settleAfterDays 7, archives nothing by idle time, and loses the key at its next write', async () => {
@@ -370,8 +390,8 @@ test('settleAfterDays null settles nothing by itself, and a shared list that sti
   await pin(migrated.capture.relay, idOf(1), true)
   const stored = JSON.parse(new TextDecoder().decode((await migrated.relay.read('shared.json')) ?? new Uint8Array())) as Record<string, unknown>
 
-  expect([off.listed.settleAfterDays, off.byId('settled')]).toEqual([null, [false]])
-  expect([migrated.listed.settleAfterDays, migrated.byId('archived'), migrated.byId('settled')]).toEqual([7, [false], [true]])
+  expect([off.listed.settleAfterDays, off.byId('state')]).toEqual([null, ['inbox']])
+  expect([migrated.listed.settleAfterDays, migrated.byId('state')]).toEqual([7, ['settled']])
   expect(Object.keys(stored)).not.toContain('archiveAfterDays')
   expect(stored['settleAfterDays']).toBe(7)
 })
@@ -390,7 +410,8 @@ test('a snoozed session wakes at its time, at a prompt after the snooze, and onc
     { [idOf(3)]: 'waiting' },
   )
 
-  expect(byId('snoozedUntil')).toEqual([until, '', '', ''])
+  expect(byId('state')).toEqual(['snoozed', 'inbox', 'inbox', 'inbox'])
+  expect(byId('stateSince')).toEqual([snoozedAt, hoursAgo(1), hoursAgo(0), hoursAgo(1)])
 })
 
 test('a pin clears a settle and a snooze, and a settle clears a pin and a snooze', async () => {
@@ -1020,7 +1041,7 @@ test('a session T3 Code settled reads settled and not archived on every machine,
   thread('thread-settled', settledThere, 'settled')
   thread('thread-open', open, null)
   thread('thread-archived', archivedThere, null, '2026-11-10T08:00:00.000Z')
-  const marksOf = async (): Promise<Record<string, { readonly settled: boolean; readonly archived: boolean }>> => Object.fromEntries((await agentsOf(capture)).agents.map(({ id, settled, archived }) => [id, { settled, archived }]))
+  const marksOf = async (): Promise<Record<string, string>> => Object.fromEntries((await agentsOf(capture)).agents.map(({ id, state }) => [id, state]))
 
   await copyT3Marks(capture.relay, capture.db, t3)
   const synced = await marksOf()
@@ -1029,8 +1050,8 @@ test('a session T3 Code settled reads settled and not archived on every machine,
   state.close()
   await copyT3Marks(capture.relay, capture.db, t3)
 
-  expect(synced).toEqual({ [settledThere]: { settled: true, archived: false }, [open]: { settled: false, archived: false }, [archivedThere]: { settled: false, archived: true } })
-  expect((await marksOf())[settledThere]).toEqual({ settled: false, archived: false })
+  expect(synced).toEqual({ [settledThere]: 'settled', [open]: 'inbox', [archivedThere]: 'archived' })
+  expect((await marksOf())[settledThere]).toBe('inbox')
 })
 
 test("T3 Code's database in WAL mode reads while T3 Code is closed and left no -shm file, which SQLite refuses to open read-only", async () => {
@@ -1053,5 +1074,5 @@ test("T3 Code's database in WAL mode reads while T3 Code is closed and left no -
   await copyT3Marks(capture.relay, capture.db, t3)
 
   expect(existsSync(`${t3}-shm`)).toBe(false)
-  expect((await agentsOf(capture)).agents.find(({ id }) => id === settledThere)?.settled).toBe(true)
+  expect((await agentsOf(capture)).agents.find(({ id }) => id === settledThere)?.state).toBe('settled')
 })

@@ -13,7 +13,7 @@ test('an archive, a visit, a pin, a settle, a snooze, a project name, tags, stag
     projectNames: Record<string, string>
     tags: Record<string, { name: string; color: string }>
     stages: { id: string; name: string }[]
-    agents: { id: string; archived: boolean; visitedAt: string; pinned: string; settled: boolean; snoozedUntil: string; tags: string[]; stage: string }[]
+    agents: { id: string; state: string; visitedAt: string; pinned: string; snoozedUntil: string; tags: string[]; stage: string }[]
   }
   const listOn = async (socket: string) => {
     const listed = (await (await fetch('http://localhost/agents', { unix: socket })).json()) as Listed
@@ -25,13 +25,13 @@ test('an archive, a visit, a pin, a settle, a snooze, a project name, tags, stag
   const id = SESSION.slice(0, 8)
 
   const archived = await asked('archive', id)
-  await until(async () => (await listOn(worker.socket)).archived === true, 'the worker reading the archive')
+  await until(async () => (await listOn(worker.socket)).state === 'archived', 'the worker reading the archive')
   const before = relay.requests.length
   await listOn(worker.socket)
   const readAgain = relay.requests.slice(before).flat().filter((op) => op.op === 'get')
   const visited = await asked('visit', id, '--at', '2026-11-11T16:00:00.000Z')
   const restored = await asked('archive', id, '--undo')
-  await until(async () => (await listOn(worker.socket)).archived === false, 'the worker reading the restore')
+  await until(async () => (await listOn(worker.socket)).state === 'inbox', 'the worker reading the restore')
   const afterVisit = await listOn(worker.socket)
 
   const pinned = await asked('pin', id)
@@ -71,10 +71,10 @@ test('an archive, a visit, a pin, a settle, a snooze, a project name, tags, stag
   expect([archived, visited, restored, pinned, pinOrdered, unpinned, ...settings, snoozed, ...undone, organized, dropped].map(({ code }) => code)).toEqual(Array(15).fill(0))
   expect([pinOrderThere, pinOrderUnpinned]).toEqual([[SESSION], []])
   expect(readAgain).toEqual([])
-  expect(afterVisit).toMatchObject({ archived: false, visitedAt: '2026-11-11T16:00:00.000Z' })
-  expect(set).toMatchObject({ settled: true, snoozedUntil: '', name: 'Lisbon Trip', settleAfterDays: 30 })
+  expect(afterVisit).toMatchObject({ state: 'inbox', visitedAt: '2026-11-11T16:00:00.000Z' })
+  expect(set).toMatchObject({ state: 'settled', snoozedUntil: '', name: 'Lisbon Trip', settleAfterDays: 30 })
   expect(whileSnoozed).toMatchObject({ snoozedUntil: wakeAt })
-  expect(afterUndo).toMatchObject({ settled: false, snoozedUntil: '', name: undefined, settleAfterDays: 30 })
+  expect(afterUndo).toMatchObject({ state: 'inbox', snoozedUntil: '', name: undefined, settleAfterDays: 30 })
   expect([refused.code, refused.err.trim()]).toEqual([1, 'anyhost settle --after takes a whole number of days from 1 to 90, or never, not 91.'])
   expect(organizedThere).toMatchObject({ tags: ['bug'], stage: 'review', catalog: { bug: { name: 'Bug', color: 'red' } }, stages: ['To do', 'Review'] })
   expect([ordered.code, orderedThere]).toEqual([0, ['acme/zoo', 'acme/trip']])
@@ -87,16 +87,16 @@ test("an archive on one machine answers another machine's waiting list read with
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
   const worker = await workerOn(relay)
-  type Listed = { readonly version: string; readonly agents: readonly { readonly id: string; readonly archived: boolean }[] }
+  type Listed = { readonly version: string; readonly agents: readonly { readonly id: string; readonly state: string }[] }
   const listOn = async (after?: string): Promise<Listed> => (await (await fetch(`http://localhost/agents${after === undefined ? '' : `?after=${encodeURIComponent(after)}`}`, { unix: worker.socket })).json()) as Listed
   await until(async () => (await listOn()).agents.some(({ id }) => id === SESSION), 'the worker listing the session')
   let listed = await listOn()
 
   await postTo(laptop.socket, '/agents/archive', { session: SESSION, archived: true })
   const started = Date.now()
-  while (listed.agents.find(({ id }) => id === SESSION)?.archived !== true && Date.now() - started < 10_000) listed = await listOn(listed.version)
+  while (listed.agents.find(({ id }) => id === SESSION)?.state !== 'archived' && Date.now() - started < 10_000) listed = await listOn(listed.version)
 
-  expect(listed.agents.find(({ id }) => id === SESSION)?.archived).toBe(true)
+  expect(listed.agents.find(({ id }) => id === SESSION)?.state).toBe('archived')
   expect(Date.now() - started).toBeLessThan(1000)
 }, 60_000)
 
@@ -111,7 +111,7 @@ test('an archive sent while the program restarts waits for the program and lands
   await serveOn(laptop.env)
   const archived = await archiving
   const isListedArchived = async (): Promise<boolean> =>
-    ((await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as { agents: { id: string; archived: boolean }[] }).agents.find(({ id }) => id === SESSION)?.archived === true
+    ((await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as { agents: { id: string; state: string }[] }).agents.find(({ id }) => id === SESSION)?.state === 'archived'
 
   expect(archived).toMatchObject({ code: 0 })
   await until(isListedArchived, 'the list showing the session archived', 30_000)
@@ -131,9 +131,9 @@ test('an archive asked while the relay connects again waits for it and archives 
   expect((await sharedIn(relay)).archived?.[SESSION]?.archived).toBe(true)
 }, 60_000)
 
-test('a session archived during its turn keeps working, and its copy here stops as soon as the turn ends, as archiving frees what a finished session holds', async () => {
+test('a session archived during its turn keeps working, and its copy here stops once the turn ends and no screen shows it, as an archived agent runs only while you look at it', async () => {
   const relay = await memoryRelay()
-  const laptop = await runningOn(relay)
+  const laptop = await runningOn(relay, undefined, undefined, undefined, { ANYHOST_LEFT_SCREEN_MS: '0' })
   laptop.status('busy')
 
   const archived = await postTo(laptop.socket, '/agents/archive', { session: SESSION.slice(0, 8) })

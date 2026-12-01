@@ -297,13 +297,13 @@ export async function stepsOf(socket: string, until: ReadonlySet<string> = new S
   throw new Error(`The move showed ${steps.join(', ')} and reached none of ${[...until].join(', ')} within 30 s.`)
 }
 
-export async function runningOn(relay: MemoryRelay, device = LAPTOP, person: Record<string, unknown> = {}, argv: string[] = ['sleep', '600']) {
+export async function runningOn(relay: MemoryRelay, device = LAPTOP, person: Record<string, unknown> = {}, argv: string[] = ['sleep', '600'], env: Record<string, string> = {}) {
   const laptop = await machineFor(relay, device, person)
   const home = laptop.env['HOME'] ?? ''
   const cwd = join(home, 'work')
   mkdirSync(cwd, { recursive: true })
   writeFileSync(join(cwd, 'notes.txt'), 'the plan for the trip\n')
-  const { child, logged } = await serveOn(laptop.env)
+  const { child, logged } = await serveOn({ ...laptop.env, ...env })
   await until(() => relay.isConnected(device.id), 'the machine connecting')
   const transcript = join(home, '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${SESSION}.jsonl`)
   mkdirSync(dirname(transcript), { recursive: true })

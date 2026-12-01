@@ -16,12 +16,12 @@ import { cmod, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine
 import { coreEnvironment, followTerminals, hcPath, isKeptShell, isShown, shownAt, label, machinesReached, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SLEEP_LABEL, type Terminal, type TerminalChange } from './hc.ts'
 import { endTerminal, PLACES, type Place } from './herdr.ts'
 import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machines.ts'
-import { activityOf, deleteAgent, deleteOrphans, forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiveDelete, receiveFork, receiveList, receiveReleased, receiveTell, openHere, resumeInPlace, showAgent, startNew, statusesElsewhere, statusesHere, tell, type MoveHere, type Moving } from './move.ts'
+import { deleteAgent, deleteOrphans, forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiveDelete, receiveFork, receiveList, receiveReleased, receiveTell, openHere, resumeInPlace, showAgent, startNew, statusesElsewhere, statusesHere, tell, type MoveHere, type Moving } from './move.ts'
 import { connectRelay, isRowsLimit, ROWS_LIMIT, waitAfter, type Login, type Relay, type RelayState, type Written } from './relay.ts'
 import { readSession } from './resume.ts'
 import { HOOK_EVENTS, type AgentStatus, type DeviceRef, type HookEvent, type Routed } from '../../relay/protocol.ts'
 import { agentsOf, indexesIn, indexKeyOf, type Agent, type ListRead } from './sessions.ts'
-import { archive, isArchived, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type Attention, type Organize } from './shared.ts'
+import { archive, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, stateOf, LEFT_SCREEN_MS, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize } from './shared.ts'
 import { copyT3Marks } from './t3.ts'
 import { codexSessionOf, codexState, familyOf, filesUnder, isCodexRun, transcriptOf, watchedFolders, type Tool } from './transcript.ts'
 
@@ -81,6 +81,7 @@ const STATUSES_FRESH_MS = 10_000
 const LIST_FRESH_MS = 5000
 const LIST_WAIT_MS = 25_000
 const STOP_MS = Number(process.env['ANYHOST_STOP_MS'] ?? 24 * 60 * 60_000)
+const RESTING: ReadonlySet<AgentState> = new Set(['snoozed', 'settled', 'archived'])
 const DISCARD_EVERY_MS = Number(process.env['ANYHOST_DISCARD_EVERY_MS'] ?? Math.min(30_000, STOP_MS / 4))
 const RESUME_IN_PLACE_MS = 60_000
 const UPDATE_FIRST_MS = 60_000
@@ -449,6 +450,16 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     sessionsChanges += 1
     for (const wake of versionWaits) wake()
   }
+  let nextChange: { readonly at: number; readonly timer: Timer } | undefined
+  const changeAt = (at: string): void => {
+    const ms = Date.parse(at)
+    if (!Number.isFinite(ms) || (nextChange !== undefined && nextChange.at <= ms && nextChange.at > Date.now())) return
+    if (nextChange !== undefined) clearTimeout(nextChange.timer)
+    nextChange = { at: ms, timer: setTimeout(() => {
+      nextChange = undefined
+      sessionsChanged()
+    }, Math.max(0, ms - Date.now()) + 1) }
+  }
   let activityChanged = (): void => undefined
   let announceWrite: (written: Written) => void = () => undefined
   const changedAfter = (version: string): Promise<void> =>
@@ -595,42 +606,30 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     terminalNow: (session) => sessionTerminals().get(session),
   }
   const noteChildren = noteWaiting(capture, mover)
-  const archivedBusy = new Set<string>()
-  let closingSettled = Promise.resolve()
-  const closeSettled = async (): Promise<void> => {
-    for (const session of archivedBusy) {
-      const status = await activityOf(capture, mover.activity, session)
-      if (status === 'working' || status === 'waiting') continue
-      archivedBusy.delete(session)
-      await stopCopy(capture, session, 'close')
-    }
+  let isEnding = false
+  const endUnseenNow = (): void => {
+    if (isEnding) return
+    isEnding = true
+    void settle('asleep', () => endUnseen()).finally(() => (isEnding = false))
   }
   const recordsChanged = (): void => {
     activityChanged()
     noteChildren()
     labelNow()
-    if (archivedBusy.size > 0) closingSettled = closingSettled.then(() => settle('archived', () => closeSettled()))
+    endUnseenNow()
     sessionsChanged()
     for (const read of recordsHeard) read()
   }
-  const archiveSession = async (asked: string, archived: boolean): Promise<void> => {
-    const id = await sessionOf(capture, asked)
-    const status = await activityOf(capture, mover.activity, id)
-    const isBusy = status === 'working' || status === 'waiting'
-    if (archived && isBusy) archivedBusy.add(id)
-    else archivedBusy.delete(id)
-    if (archived && !isBusy) await stopCopy(capture, id, 'close')
-    await archive(relay, id, archived)
-  }
-  const attentionHere = (session: string): Attention | undefined => {
+  const archiveSession = async (asked: string, archived: boolean): Promise<void> => void (await archive(relay, await sessionOf(capture, asked), archived))
+  const lastPromptAt = (session: string): string => capture.db.query<{ last_prompt_at: string }, [string]>('select last_prompt_at from sessions where id = ?').get(session)?.last_prompt_at ?? ''
+  const stateHere = async (session: string): Promise<AgentState> => {
     const row = capture.db.query<{ last_activity: string; last_prompt_at: string }, [string]>('select last_activity, last_prompt_at from sessions where id = ?').get(session)
-    return row === null || row.last_activity === '' ? undefined : { id: session, lastActivity: row.last_activity, lastPromptAt: row.last_prompt_at, waitingSince: '' }
+    const facts = { id: session, lastActivity: row?.last_activity ?? '', status: '' as const, statusSince: '', turnStartedAt: row?.last_prompt_at ?? '', askedAt: '', isFamilyBusy: false, shownAt: Date.now() }
+    return stateOf(await sharedOf(relay), facts).state
   }
   const restoreOpened = (session: string): void => {
-    const attention = attentionHere(session)
-    if (attention === undefined) return
-    void sharedOf(relay)
-      .then(async (shared) => (isArchived(shared, attention) ? await archive(relay, session, false) : undefined))
+    void stateHere(session)
+      .then(async (state) => (state === 'archived' ? await archive(relay, session, false) : undefined))
       .catch((error: unknown) => console.error(`${new Date().toISOString()} anyhost could not restore ${session.slice(0, 8)}, which an open brought back: ${error instanceof Error ? error.message : String(error)}`))
   }
 
@@ -641,6 +640,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     const running = new Map<string, string>()
     for (const [address, terminal] of terminals) if (isHere(address) && terminal.state === 'live' && sessionIn(address) !== '') running.set(sessionIn(address), address)
     return running
+  }
+  const shownSessionsAt = (): Map<string, number> => {
+    const shown = new Map<string, number>()
+    for (const [address, terminal] of terminals) if (sessionIn(address) !== '') shown.set(sessionIn(address), Math.max(shown.get(sessionIn(address)) ?? 0, shownAt(terminal.labels)))
+    return shown
   }
   const labelledAs = new Map<string, string>()
   const labelOwnRuns = async (): Promise<void> => {
@@ -669,9 +673,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   const resumedIn = new Map<string, number>()
   const keepSessionIn = async (address: string, session: string): Promise<void> => {
     if (Date.now() - (resumedIn.get(address) ?? 0) < RESUME_IN_PLACE_MS) return
-    const attention = attentionHere(session)
     const isHeldHere = (journalOf(capture.db, session)?.holder ?? '') === ''
-    if (attention !== undefined && isArchived(await sharedOf(relay), attention)) return void (await endTerminal(capture.db, session, address, 'close'))
     if (!isHeldHere) return void (await endTerminal(capture.db, session, address, 'leave'))
     resumedIn.set(address, Date.now())
     await resumeInPlace(capture, session, address).catch(async (error: unknown) => {
@@ -696,7 +698,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       }
       if (record === undefined || mover.activity.of(record) !== 'idle') continue
       const since = record.statusSince ?? now
-      const isAsked = Number(terminal.labels[SLEEP_LABEL] ?? 0) > (Date.parse(attentionHere(session)?.lastPromptAt ?? '') || 0)
+      const isAsked = Number(terminal.labels[SLEEP_LABEL] ?? 0) > (Date.parse(lastPromptAt(session)) || 0)
       const lastActive = Math.max(since, shownAt(terminal.labels), mover.touched.get(session) ?? 0)
       if (!isAsked && (isShown(terminal.labels, now) || now - lastActive < STOP_MS)) continue
       await stopIfStillIdle(session, record.statusSince, now, isAsked)
@@ -1040,19 +1042,23 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       joining = relay.state.is === 'connected' ? undefined : { is: 'failed', error: message }
     }
   }
-  const closeArchived = async (): Promise<void> => {
-    const settled = []
-    for (const [session, address] of sessionTerminals()) {
-      const status = await activityOf(capture, mover.activity, session)
-      if (status !== 'working' && status !== 'waiting' && !isShown(terminals.get(address)?.labels ?? {})) settled.push(session)
+  const endUnseen = async (): Promise<void> => {
+    const unseen = []
+    const terminalOf = sessionTerminals()
+    const now = Date.now()
+    for (const record of await recordedSessions(roots.claudeHome)) {
+      const status = mover.activity.of(record)
+      const labels = terminals.get(terminalOf.get(record.sessionId) ?? '')?.labels ?? {}
+      const lastSeen = Math.max(record.statusSince ?? now, shownAt(labels), mover.touched.get(record.sessionId) ?? 0)
+      if (status !== 'working' && status !== 'waiting' && !mover.opening.has(record.sessionId) && !isShown(labels, now) && now - lastSeen >= LEFT_SCREEN_MS) unseen.push(record.sessionId)
     }
-    if (settled.length === 0) return
-    const archived = new Set((await listedAgents()).filter((agent) => agent.archived).map(({ id }) => id))
-    for (const session of settled) if (archived.has(session)) await stopCopy(capture, session, 'close')
+    if (unseen.length === 0) return
+    const resting = new Set((await listedAgents()).filter(({ state }) => RESTING.has(state)).map(({ id }) => id))
+    for (const session of unseen) if (resting.has(session)) await stopCopy(capture, session, 'leave')
   }
   const listedAgents = async (): Promise<readonly Agent[]> => {
     const { devices } = await machinesForList()
-    return (await agentsOf(capture, await statusesHere(capture, mover.activity), sessionTerminals(), await listOf(new Map(devices.map((each) => [each.id, each]))))).agents
+    return (await agentsOf(capture, await statusesHere(capture, mover.activity), sessionTerminals(), shownSessionsAt(), await listOf(new Map(devices.map((each) => [each.id, each]))))).agents
   }
   const deleteOrphansHere = async (): Promise<void> => await deleteOrphans(capture, await listedAgents(), mover)
   const backup = async (): Promise<void> => {
@@ -1073,7 +1079,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     if (relay.state.is !== 'connected') return
     if (queue.uploadEvery === 0) queue.drain()
     await settle('index', () => writeIndex(capture))
-    await settle('asleep', () => closeArchived())
+    await settle('asleep', () => endUnseen())
     await settle('orphans', () => deleteOrphansHere())
     await settle('t3', () => copyT3Marks(relay, capture.db))
     noteChildren()
@@ -1233,7 +1239,9 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     const version = sessionsVersion()
     const [elsewhere, here, { devices, machines }] = await Promise.all([statusesElsewhereNow(), statusesHere(capture, mover.activity), machinesForList()])
     const known = new Map(devices.map((machine) => [machine.id, machine]))
-    return { ...(await agentsOf(capture, { statuses: { ...elsewhere.statuses, ...here.statuses }, since: { ...elsewhere.since, ...here.since }, background: [...elsewhere.background, ...here.background] }, sessionTerminals(), await listOf(known))), here: device.id, machines, version }
+    const listed = await agentsOf(capture, { statuses: { ...elsewhere.statuses, ...here.statuses }, since: { ...elsewhere.since, ...here.since }, background: [...elsewhere.background, ...here.background] }, sessionTerminals(), shownSessionsAt(), await listOf(known))
+    changeAt(listed.changesAt)
+    return { ...listed, here: device.id, machines, version }
   }
   const throughRelay = async (work: () => Promise<unknown>): Promise<Response> => {
     const { state } = relay
@@ -1340,7 +1348,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           sessionsChanged()
         }
         if (event === 'asked') noteChildren()
-        if (event === 'quit')
+        if (event === 'quit' || (event === 'interrupted' && sessionTerminals().has(session)))
           void settle('closed', async () => {
             await unlabelShellsOf(session)
             await archiveSession(session, true)
@@ -1480,7 +1488,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       const isJoined = (): boolean => relay.state.is !== 'unjoined' && relay.state.is !== 'refused' && relay.state.is !== 'outdated'
       const heldSessions = async (): Promise<{ readonly agent: Agent; readonly machine: DeviceRef }[]> => {
         const { devices } = await machinesForList()
-        const { agents } = await agentsOf(capture, undefined, undefined, await listOf(new Map(devices.map((each) => [each.id, each]))))
+        const { agents } = await agentsOf(capture, undefined, undefined, undefined, await listOf(new Map(devices.map((each) => [each.id, each]))))
         const holders = capture.holders.known()
         const names = new Map(devices.map(({ id, name }) => [id, name]))
         return agents.flatMap((agent) => {

@@ -3,8 +3,8 @@ import { statusOfRecord, type RunningSession } from './claude.ts'
 import type { Turn } from './transcript.ts'
 
 const HEARD: Partial<Record<HookEvent, AgentStatus>> = { turnStart: 'working', asked: 'waiting', turnEnd: 'idle' }
-const OPENS: Partial<Record<HookEvent, boolean>> = { turnStart: true, turnEnd: false, ended: false, quit: false }
-const RECORD_DECIDES = new Set<HookEvent>(['started', 'ended', 'quit'])
+const OPENS: Partial<Record<HookEvent, boolean>> = { turnStart: true, turnEnd: false, ended: false, quit: false, interrupted: false }
+const RECORD_DECIDES = new Set<HookEvent>(['started', 'ended', 'quit', 'interrupted'])
 const BACKGROUND = new Set(['busy', 'shell'])
 const OUT_OF_TURN = new Set(['idle', 'shell'])
 

@@ -563,7 +563,7 @@ test("a tool call while the anyhost program restarts answers within Claude Code'
   expect(answer).toContain('The anyhost program is restarting and did not answer /agents within 10 s. Ask again in a few seconds.')
 }, 30_000)
 
-const AGENT = { id: '3f9c2b1e-7a4d-4c55-9b0e-2d8f61a0c7e4', tool: 'claude', title: 'Checkout retry', firstPrompt: 'Make the checkout retry a declined card once', machine: 'devbox', holder: 'devbox', status: 'idle', lastActivity: '2026-11-10T14:02:00.000Z', repo: 'git@github.com:acme/shop.git', cwd: '/home/jordan/shop', entrypoint: 'cli', device: 'd1', archived: false, parent: '', source: '' }
+const AGENT = { id: '3f9c2b1e-7a4d-4c55-9b0e-2d8f61a0c7e4', tool: 'claude', title: 'Checkout retry', firstPrompt: 'Make the checkout retry a declined card once', machine: 'devbox', holder: 'devbox', status: 'idle', lastActivity: '2026-11-10T14:02:00.000Z', repo: 'git@github.com:acme/shop.git', cwd: '/home/jordan/shop', entrypoint: 'cli', device: 'd1', state: 'inbox', parent: '', source: '' }
 const MACHINES = { here: 'd0', machines: [{ id: 'd0', name: 'test-computer', connected: true, seenAt: '' }, { id: 'd1', name: 'devbox', connected: true, seenAt: '' }] }
 
 test('Claude lists every agent of every machine with what it does, starts one on a machine with its first message, messages one through cmod, and reads or answers one wherever it runs', async () => {
@@ -578,7 +578,7 @@ test('Claude lists every agent of every machine with what it does, starts one on
   )
 
   expect(await tested.callTool('list_agents', { limit: 1 })).toEqual({
-    result: JSON.stringify([{ id: AGENT.id, tool: 'claude', title: 'Checkout retry', firstPrompt: AGENT.firstPrompt, machine: 'devbox', holder: 'devbox', status: 'idle', lastActivity: AGENT.lastActivity, repo: AGENT.repo, cwd: AGENT.cwd, archived: false, parent: null, source: null }]),
+    result: JSON.stringify([{ id: AGENT.id, tool: 'claude', title: 'Checkout retry', firstPrompt: AGENT.firstPrompt, machine: 'devbox', holder: 'devbox', status: 'idle', lastActivity: AGENT.lastActivity, repo: AGENT.repo, cwd: AGENT.cwd, state: 'inbox', parent: null, source: null }]),
   })
   expect(await tested.callTool('start_agent', { folder: '/Users/jordan/shop', machine: 'devbox', prompt: 'You are the CTO. Watch every agent.' })).toEqual({ result: JSON.stringify({ session: 'c3', machine: 'devbox' }) })
   const mailed = await tested.callTool('tell_agent', { agent: '3f9c2b1e', text: 'Book the train' })
@@ -636,7 +636,7 @@ test("Claude lists the agents it started with their parent and its machine, read
   })
 
   expect(await tested.callTool('list_agents', { children_of: 'me' })).toEqual({
-    result: JSON.stringify([{ id: child.id, tool: 'claude', title: 'Book the train', firstPrompt: AGENT.firstPrompt, machine: 'devbox', holder: 'devbox', status: 'idle', lastActivity: AGENT.lastActivity, repo: AGENT.repo, cwd: AGENT.cwd, archived: false, parent: { id: 'test-session', title: 'CTO', machine: 'mac-studio' }, source: null }]),
+    result: JSON.stringify([{ id: child.id, tool: 'claude', title: 'Book the train', firstPrompt: AGENT.firstPrompt, machine: 'devbox', holder: 'devbox', status: 'idle', lastActivity: AGENT.lastActivity, repo: AGENT.repo, cwd: AGENT.cwd, state: 'inbox', parent: { id: 'test-session', title: 'CTO', machine: 'mac-studio' }, source: null }]),
   })
   expect(await tested.callTool('read_agent', { agent: 'c4000000', messages: 1 })).toEqual({ result: JSON.stringify({ machine: 'devbox', session: child.id, status: 'idle', screen: '', messages }) })
   expect(await tested.callTool('delete_agent', { agent: 'c4000000' })).toEqual({ result: 'Deleted c4000000.' })
@@ -687,7 +687,7 @@ test('Claude lists a fork with the agent it was forked from as its source, and n
   const { tested } = withProgram({ 'GET /agents': [{ body: { agents: [fork, AGENT] } }] })
 
   expect(await tested.callTool('list_agents', { limit: 1 })).toEqual({
-    result: JSON.stringify([{ id: fork.id, tool: 'claude', title: 'Checkout retry (fork)', firstPrompt: AGENT.firstPrompt, machine: 'devbox', holder: 'devbox', status: 'idle', lastActivity: AGENT.lastActivity, repo: AGENT.repo, cwd: AGENT.cwd, archived: false, parent: null, source: { id: AGENT.id, title: 'Checkout retry', machine: 'devbox' } }]),
+    result: JSON.stringify([{ id: fork.id, tool: 'claude', title: 'Checkout retry (fork)', firstPrompt: AGENT.firstPrompt, machine: 'devbox', holder: 'devbox', status: 'idle', lastActivity: AGENT.lastActivity, repo: AGENT.repo, cwd: AGENT.cwd, state: 'inbox', parent: null, source: { id: AGENT.id, title: 'Checkout retry', machine: 'devbox' } }]),
   })
   expect(await tested.callTool('list_agents', { children_of: '3f9c2b1e' })).toEqual({ result: [] })
 })

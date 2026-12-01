@@ -222,12 +222,12 @@ test("a session this machine holds wakes here while the relay answers nothing, a
 test('an open of an archived session, as an agent or anyhost open asks, restores it, so the backup pass leaves its new terminal running', async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
-  const archivedOf = async (): Promise<boolean | undefined> => ((await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as { agents: { id: string; archived: boolean }[] }).agents.find(({ id }) => id === SESSION)?.archived
-  await until(async () => (await archivedOf()) === false, 'the laptop listing the session')
+  const stateNow = async (): Promise<string | undefined> => ((await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as { agents: { id: string; state: string }[] }).agents.find(({ id }) => id === SESSION)?.state
+  await until(async () => (await stateNow()) !== undefined, 'the laptop listing the session')
   await postTo(laptop.socket, '/agents/archive', { session: SESSION, archived: true })
-  await until(async () => (await archivedOf()) === true, 'the laptop listing the session archived')
+  await until(async () => (await stateNow()) === 'archived', 'the laptop listing the session archived')
 
   expect((await postTo(laptop.socket, '/agents/open', { session: SESSION })).status).toBe(200)
 
-  await until(async () => (await archivedOf()) === false, 'the open restoring the session')
+  await until(async () => (await stateNow()) !== 'archived', 'the open restoring the session')
 }, 60_000)

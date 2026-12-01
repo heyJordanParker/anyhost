@@ -5,7 +5,7 @@ import type { Shown } from './activity.ts'
 import { bytesOfChunks, chainOf, chunkReader, chunksIn, decompressDelta, downloadBase, framesOf, journalPrefix, ownIndex, slotsHere, type Capture, type ChunkReader, type IndexedSession, type RecordHeader } from './capture.ts'
 import { devicesOf } from './device.ts'
 import type { Read, Relay } from './relay.ts'
-import { isArchived, isSnoozed, settledAtOf, sharedOf, windowsIn, windowsKeyOf, type Attention, type Shared, type Stage, type Tag, type Windows, type Worktree } from './shared.ts'
+import { sharedOf, stateOf, windowsIn, windowsKeyOf, type AgentState, type Shared, type Stage, type Tag, type Windows, type Worktree } from './shared.ts'
 
 export type ListedSession = IndexedSession & { readonly machine: string; readonly device: string; readonly holder: string }
 export type Segment = Pick<RecordHeader, 'device' | 'checkout' | 'path'> & { readonly offset: number; readonly size: number }
@@ -67,9 +67,9 @@ export type Agent = ListedSession & {
   readonly status: Protocol.AgentStatus | ''
   readonly statusSince: string
   readonly background: boolean
-  readonly archived: boolean
-  readonly settled: boolean
-  readonly settledAt: string
+  readonly state: AgentState
+  readonly stateSince: string
+  readonly isAsking: boolean
   readonly snoozedUntil: string
   readonly visitedAt: string
   readonly parent: string
@@ -79,6 +79,7 @@ export type Agent = ListedSession & {
 }
 export type Agents = {
   readonly agents: readonly Agent[]
+  readonly changesAt: string
   readonly settleAfterDays: number | null
   readonly projectNames: Readonly<Record<string, string>>
   readonly projectOrder: readonly string[]
@@ -102,6 +103,7 @@ export async function agentsOf(
   capture: Capture,
   shown: Shown = { statuses: {}, since: {}, background: [] },
   terminals: ReadonlyMap<string, string> = new Map(),
+  shownAt: ReadonlyMap<string, number> = new Map(),
   known?: ListRead,
   now = Date.now(),
 ): Promise<Agents> {
@@ -130,37 +132,38 @@ export async function agentsOf(
     return [session, ...(childrenOf.get(id) ?? []).flatMap((child) => familyOf(child, seen))]
   }
   const statusOf = (id: string): Agent['status'] => (background.has(id) ? 'working' : (shown.statuses[id] ?? ''))
+  const sinceOf = (id: string): string => (shown.since[id] === undefined ? '' : new Date(shown.since[id] ?? now).toISOString())
   const latest = (times: readonly string[]): string => times.reduce((most, each) => (each > most ? each : most), '')
-  const attentionOf = (session: IndexedSession): Attention => {
+  let changesAt = ''
+  const agents = listed.map((session): Agent => {
+    const status = statusOf(session.id)
     const family = familyOf(session.id)
-    const waiting = family.filter(({ id }) => statusOf(id) === 'waiting').map(({ id }) => new Date(shown.since[id] ?? now).toISOString())
-    return { ...session, lastActivity: latest(family.map(({ lastActivity }) => lastActivity)), waitingSince: latest(waiting) }
-  }
-  const familyStatusOf = (session: IndexedSession): Agent['status'] => {
-    const statuses = familyOf(session.id).map(({ id }) => statusOf(id))
-    return statuses.includes('waiting') ? 'waiting' : statuses.includes('working') ? 'working' : statusOf(session.id)
-  }
-  const isArchivedIn = (id: string, seen: Set<string> = new Set()): boolean => {
-    const session = byId.get(id)
-    if (session === undefined || seen.has(id)) return false
-    seen.add(id)
-    return isArchived(shared, attentionOf(session)) || isArchivedIn(parentOf(id), seen)
-  }
-  const agents = listed.map((session) => {
-    const status: Agent['status'] = shown.statuses[session.id] ?? ''
-    const attention = attentionOf(session)
-    const settledAt = settledAtOf(shared, attention, familyStatusOf(session), now)
+    const placed = stateOf(
+      shared,
+      {
+        id: session.id,
+        lastActivity: session.lastActivity,
+        status,
+        statusSince: sinceOf(session.id),
+        turnStartedAt: latest(family.map(({ lastPromptAt }) => lastPromptAt)),
+        askedAt: latest(family.filter(({ id }) => statusOf(id) === 'waiting').map(({ id }) => sinceOf(id) || new Date(now).toISOString())),
+        isFamilyBusy: family.some(({ id }) => statusOf(id) === 'working' || statusOf(id) === 'waiting'),
+        shownAt: shownAt.get(session.id) ?? 0,
+      },
+      now,
+    )
+    if (placed.changesAt !== '' && (changesAt === '' || placed.changesAt < changesAt)) changesAt = placed.changesAt
     return {
       ...session,
       title: session.title || titleOfPrompt(session.firstPrompt) || NEW_SESSION,
       terminal: terminals.get(session.id) ?? '',
-      status,
-      statusSince: shown.since[session.id] ? new Date(shown.since[session.id] ?? 0).toISOString() : '',
+      status: shown.statuses[session.id] ?? '',
+      statusSince: sinceOf(session.id),
       background: background.has(session.id),
-      archived: isArchivedIn(session.id),
-      settled: settledAt !== '',
-      settledAt,
-      snoozedUntil: isSnoozed(shared, attention, now) ? (shared.snoozed[session.id]?.until ?? '') : '',
+      state: placed.state,
+      stateSince: placed.since,
+      isAsking: placed.isAsking,
+      snoozedUntil: placed.state === 'snoozed' ? (shared.snoozed[session.id]?.until ?? '') : '',
       visitedAt: shared.visited[session.id] ?? '',
       parent: parentOf(session.id),
       source: session.source ?? '',
@@ -169,7 +172,7 @@ export async function agentsOf(
       stage: shared.staged[session.id] ?? '',
     }
   })
-  return { agents, settleAfterDays: shared.settleAfterDays, projectNames: shared.projectNames, projectOrder: shared.projectOrder, pinOrder: shared.pinOrder, lastMachine: shared.lastMachine, tags: shared.tags, stages: shared.stages, worktreeOrder: shared.worktreeOrder, preferences: shared.preferences, windows, slots: slotsHere(capture.db) }
+  return { agents, changesAt, settleAfterDays: shared.settleAfterDays, projectNames: shared.projectNames, projectOrder: shared.projectOrder, pinOrder: shared.pinOrder, lastMachine: shared.lastMachine, tags: shared.tags, stages: shared.stages, worktreeOrder: shared.worktreeOrder, preferences: shared.preferences, windows, slots: slotsHere(capture.db) }
 }
 
 export class Replay {
