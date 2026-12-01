@@ -22,11 +22,11 @@ function copiesHome() {
   const folder = join(home, '.claude', 'projects', '-work')
   mkdirSync(folder, { recursive: true })
   const db = openDatabase(join(home, 'state'))
-  const write = (session: string, text: string, lastActivity: string): void => {
+  const write = (session: string, text: string, lastActivity: string, title = 'Plan the trip'): void => {
     const path = join(folder, `${session}.jsonl`)
     writeFileSync(path, text)
     recordForkStarts(db, path, new TextEncoder().encode(text))
-    db.query("insert into sessions (id, tool, last_activity) values (?, 'claude', ?)").run(session, lastActivity)
+    db.query("insert into sessions (id, tool, last_activity, title) values (?, 'claude', ?, ?)").run(session, lastActivity, title)
   }
   const daemon = (session: string): void => {
     mkdirSync(join(home, '.claude', 'jobs', session.slice(0, 8)), { recursive: true })
@@ -37,8 +37,21 @@ function copiesHome() {
   daemon(COPY)
   write(ALONE, line(id(10), null, '2026-12-01T01:00:00.000Z') + line(id(11), id(10), '2026-12-01T02:00:00.000Z'), '2026-12-01T02:00:00.000Z')
   write(RESUMED, line(id(10), null, '2026-12-01T01:00:00.000Z') + line(id(12), id(10), '2026-12-01T03:00:00.000Z'), '2026-12-01T03:00:00.000Z')
-  return { db, roots: roots(home) }
+  return { db, roots: roots(home), write, daemon }
 }
+
+test('a session of a copied conversation under another title, or a branch marked ⑂, is its own agent: the cleanup lists it and leaves it unarchived', async () => {
+  const { db, roots: here, write } = copiesHome()
+  const renamed = session(7)
+  const branch = session(8)
+  write(renamed, line(id(1), null, '2026-12-01T01:00:00.000Z') + line(id(20), id(1), '2026-12-01T02:30:00.000Z'), '2026-12-01T02:30:00.000Z', 'Book the hotel')
+  write(branch, line(id(1), null, '2026-12-01T01:00:00.000Z') + line(id(21), id(1), '2026-12-01T02:40:00.000Z'), '2026-12-01T02:40:00.000Z', 'Plan the trip ⑂')
+
+  const merged = (await copySets(db, here)).find(({ kept }) => kept === COPY)
+
+  expect(merged?.members.map(({ session }) => session).sort()).toEqual([SOURCE, COPY, renamed, branch].sort())
+  expect(merged?.archived).toEqual([SOURCE])
+})
 
 test('a set of sessions that continue one conversation, one of them a copy Claude Code made in its daemon, keeps its latest session and archives the rest, while a set with no daemon copy is left alone', async () => {
   const { db, roots: here } = copiesHome()

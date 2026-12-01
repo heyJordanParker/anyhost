@@ -2,7 +2,7 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
-## [Unreleased]
+## [0.11.19] - 2026-12-01
 
 ### Changed
 - `tell_agent` sends through cmod's mail between sessions, so agents message each other through one path. An agent that ended wakes under the same id with its whole conversation, in its own terminal. Needs cmod 8.14.4.
@@ -10,7 +10,7 @@ What changed in each version of anyhost, for the people who use it. cmod publish
 
 ### Fixed
 - A subagent cmod woke for a message came back as a second agent with no parent, because the wake ran `claude --bg --resume`, which Claude Code continues under a new id. cmod now hands the wake to anyhost, which resumes the same session in its terminal.
-- The copies Claude Code's daemon already made are cleaned up once per machine: the session that runs, or else the one with the latest turn, stays, and the other sessions of the conversation are archived, with their pins, marks, tags, parents and subagents moved to it. Nothing is deleted, and `shared.before-copies-<machine>.json` in R2 holds the marks as they were. `anyhost copies` lists what it moves.
+- The copies Claude Code's daemon already made are cleaned up once per machine: the session that runs, or else the one with the latest turn, stays, and the other sessions of the conversation under its title are archived, with their pins, marks, tags, parents and subagents moved to it. A session under another title, or a branch marked ⑂, is its own agent and stays. Nothing is deleted, and `shared.before-copies-<machine>.json` in R2 holds the marks as they were. `anyhost copies` lists what it moves.
 
 ## [0.11.18] - 2026-12-01
 

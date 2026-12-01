@@ -6,14 +6,16 @@ import { wholeLinesIn } from './capture.ts'
 import { jsonOf, recordedSessions } from './claude.ts'
 import type { Device, MachineRoots } from './device.ts'
 import type { Relay } from './relay.ts'
+import { titleOfPrompt } from './sessions.ts'
 import { sharedIn, SHARED_KEY, updateShared, type Shared } from './shared.ts'
 import { firstUuidIn, namesFork, ownerOf } from './transcript.ts'
 
-export type CopyMember = { readonly session: string; readonly isDaemon: boolean; readonly isRunning: boolean; readonly lastTurn: string; readonly ownAfterCopy: number }
+export type CopyMember = { readonly session: string; readonly title: string; readonly isDaemon: boolean; readonly isRunning: boolean; readonly lastTurn: string; readonly ownAfterCopy: number }
 export type CopySet = { readonly members: readonly CopyMember[]; readonly kept: string; readonly archived: readonly string[]; readonly rule: 'merged' | 'no daemon member' | 'two run' }
 export type Move = { readonly from: string; readonly to: string; readonly what: string }
 
-const backupKeyOf = (device: Device): string => `shared.before-copies-${device.id}.json`
+const BRANCH = '⑂'
+const backupKeyOf =(device: Device): string => `shared.before-copies-${device.id}.json`
 
 const ROW = /"uuid":"([0-9a-f-]{36})".*?"timestamp":"([^"]+)"|"timestamp":"([^"]+)".*?"uuid":"([0-9a-f-]{36})"/
 
@@ -76,16 +78,22 @@ export async function copySets(db: Database, roots: MachineRoots): Promise<CopyS
   const groups = new Map<string, Read[]>()
   for (const read of reads) groups.set(rootOf(read.session), [...(groups.get(rootOf(read.session)) ?? []), read])
   const [running, daemon] = await Promise.all([recordedSessions(roots.claudeHome).then((records) => new Set(records.map(({ sessionId }) => sessionId))), daemonSessions(roots.claudeHome)])
-  const lastTurnOf = (session: string): string => db.query<{ last_activity: string }, [string]>('select last_activity from sessions where id = ?').get(session)?.last_activity ?? ''
+  const rowOf = (session: string) => db.query<{ last_activity: string; title: string; first_prompt: string }, [string]>('select last_activity, title, first_prompt from sessions where id = ?').get(session)
+  const lastTurnOf = (session: string): string => rowOf(session)?.last_activity ?? ''
+  const titleOf = (session: string): string => {
+    const row = rowOf(session)
+    return row === null ? '' : row.title || titleOfPrompt(row.first_prompt)
+  }
   const sets: CopySet[] = []
   for (const group of groups.values()) {
     if (group.length < 2) continue
     const runs = group.filter(({ session }) => running.has(session))
     const keptRead = runs[0] ?? [...group].sort((first, second) => lastTurnOf(second.session).localeCompare(lastTurnOf(first.session)))[0]
     if (keptRead === undefined) continue
-    const members = group.map((read) => ({ session: read.session, isDaemon: daemon.has(read.session), isRunning: running.has(read.session), lastTurn: lastTurnOf(read.session), ownAfterCopy: read === keptRead ? 0 : ownAfter(read, keptRead) }))
+    const members = group.map((read) => ({ session: read.session, title: titleOf(read.session), isDaemon: daemon.has(read.session), isRunning: running.has(read.session), lastTurn: lastTurnOf(read.session), ownAfterCopy: read === keptRead ? 0 : ownAfter(read, keptRead) }))
+    const isSameAgent = ({ title }: CopyMember): boolean => title === titleOf(keptRead.session) && !title.includes(BRANCH)
     const rule = !members.some(({ isDaemon }) => isDaemon) ? 'no daemon member' : runs.length > 1 ? 'two run' : 'merged'
-    sets.push({ members, kept: keptRead.session, archived: rule === 'merged' ? members.filter(({ session, isRunning }) => session !== keptRead.session && !isRunning).map(({ session }) => session) : [], rule })
+    sets.push({ members, kept: keptRead.session, archived: rule === 'merged' ? members.filter((member) => member.session !== keptRead.session && !member.isRunning && isSameAgent(member)).map(({ session }) => session) : [], rule })
   }
   return sets
 }

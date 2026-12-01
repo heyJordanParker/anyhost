@@ -392,8 +392,7 @@ async function main(argv: string[]): Promise<number> {
     try {
       const sets = await copySets(db, rootsHere())
       const shared = await sharedOf(relay)
-      const titleOf = (session: string): string => db.query<{ title: string; first_prompt: string }, [string]>('select title, first_prompt from sessions where id = ?').get(session)?.title ?? ''
-      const described = sets.map((set) => ({ ...set, members: set.members.map((member) => ({ ...member, title: titleOf(member.session), parent: shared.parents[member.session] ?? '', pinned: shared.pinned[member.session] !== undefined, fate: member.session === set.kept ? 'kept' : set.archived.includes(member.session) ? 'archived' : 'left' })) }))
+      const described = sets.map((set) => ({ ...set, members: set.members.map((member) => ({ ...member, parent: shared.parents[member.session] ?? '', pinned: shared.pinned[member.session] !== undefined, fate: member.session === set.kept ? 'kept' : set.archived.includes(member.session) ? 'archived' : 'left' })) }))
       console.log(JSON.stringify({ sets: described, moves: movedToKept(shared, sets, new Date().toISOString()).moves }, null, 2))
     } finally {
       relay.close()

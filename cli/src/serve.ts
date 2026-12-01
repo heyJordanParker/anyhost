@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline'
 import { provide, providers, type Usage } from '@cmodjs/core/mod.js'
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
 import { Activity, type Shown } from './activity.ts'
+import { cleanUpCopiesOnce } from './copies.ts'
 import { changedFiles, countedRelay, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordSource, recordSummaryFrom, relistSessions, openDatabase, QUIET_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, untoldOf, uploadSessions, writeIndex, type Capture, type Changed, type Fleet, type Problems } from './capture.ts'
 import { loginEnvironment, markersIn, pausedSessions, recordedSessions, saveLoginEnvironment, stopCopy, type OnRecordsChange } from './claude.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
@@ -552,6 +553,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       const relisted = await relistSessions(capture)
       if (relisted > 0) console.error(`${new Date().toISOString()} anyhost listed ${relisted} sessions again from their transcripts here and their journals in R2.`)
       await writeIndex(capture)
+    })
+    void settle('copies', async () => {
+      const moves = await cleanUpCopiesOnce(relay, db, roots, device)
+      for (const { from, to, what } of moves) console.error(`${new Date().toISOString()} anyhost moved ${what} of the copy ${from} to ${to}.`)
+      if (moves.length > 0) sessionsChanged()
     })
   })
   const records = join(roots.claudeHome, 'sessions')
