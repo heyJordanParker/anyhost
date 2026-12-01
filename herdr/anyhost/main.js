@@ -112,7 +112,7 @@ const ALL = "all";
 const TEMPORARY = "temporary";
 const NO_FILTER = { project: null, worktree: null, machine: null, tags: [], states: [], include: [] };
 const STATE = {
-  blocked: { name: "Needs you", icon: "mods/anyhost/icons/circle-alert", colors: ["#d97706", "#fbbf24"] },
+  blocked: { name: "Needs you", icon: "mods/anyhost/icons/circle-help", colors: ["#d97706", "#fbbf24"] },
   done: { name: "Done", icon: "circle-check", colors: ["#059669", "#34d399"] },
   working: { name: "Working", icon: "mods/anyhost/icons/circle-dashed", colors: ["#0284c7", "#38bdf8"] },
   tasks: { name: "Tasks running", icon: "mods/anyhost/icons/square-stack", colors: ["#7c3aed", "#a78bfa"] },
@@ -180,8 +180,17 @@ const MOTION_MOST = 40;
 const FILTER_BODY_MOST = 460;
 const CARD_HEIGHT = UI.space.xs * 2 + UI.height.inline * 3;
 const SUBAGENT_HEIGHT = UI.space.xs * 2 + UI.height.inline * 2;
-const URGENCY = { blocked: 0, done: 1, idle: 2, working: 3, tasks: 3 };
-const byUrgency = (a, b) => URGENCY[a.state] - URGENCY[b.state] || (a.state === "blocked" ? a.since - b.since : b.since - a.since);
+const byStateSince = (a, b) => b.stateSinceMs - a.stateSinceMs || byKey(a, b);
+const WORKING_SHELF = "sidebarWorkingShelfEnabled";
+const RESTING_WORDS = { snoozed: "Snoozed", settled: "Settled", archived: "Archived" };
+const placedOf = (state, change) => {
+  if (change.archived === true) return "archived";
+  if (change.settled === true) return "settled";
+  if (change.snoozedUntil) return "snoozed";
+  const isPinned = Boolean(change.pinned);
+  const isUndone = (state === "archived" && change.archived === false) || (state === "settled" && (change.settled === false || isPinned)) || (state === "snoozed" && (change.snoozedUntil === "" || isPinned));
+  return isUndone ? "inbox" : state;
+};
 const recedes = (r, isShown) => !isShown && (r.archived || r.deleted || r.isOffline || r.isAsleep || r.section === "settled" || r.section === "snoozed");
 const PICKER_HEIGHT = UI.height.row * 10 + UI.space.lg;
 const MENU_WIDTH = 220;
@@ -1528,9 +1537,7 @@ export default class Anyhost extends View {
   signatureOf(live, filter) {
     const agentPart = live.listed.map((a) => `${a.address}:${a.status}`).join(",");
     const terminalPart = live.all.map((x) => `${x.address}:${x.status ?? ""}:${x.program?.shell ? 1 : 0}:${x.labels?.[SESSION_LABEL] ?? ""}:${x.labels?.[VIEW_LABEL] ?? ""}:${x.labels?.["herdr.space"] ?? ""}:${x.parent ?? ""}:${x.report?.kind ?? ""}`).join(",");
-    const now = Date.now();
-    const woke = this.cardsNow().wakes.filter((at) => at <= now).at(-1) ?? 0;
-    return `${this.dataVersion}|${this.pendingVersion}|${this.branchesVersion}|${Math.floor(now / FRESH_TICK_MS)}|${woke}|${shared(STICKY) ?? ""}|${live.isNarrow}|${live.shown}|${live.focusedTerminal}|${live.activeSpace}|${live.view}:${live.tiles.join(",")}|${[...live.paned].join(",")}|${JSON.stringify(filter)}|${agentPart}|${terminalPart}`;
+    return `${this.dataVersion}|${this.pendingVersion}|${this.branchesVersion}|${Math.floor(Date.now() / FRESH_TICK_MS)}|${preference(WORKING_SHELF, true)}|${shared(STICKY) ?? ""}|${live.isNarrow}|${live.shown}|${live.focusedTerminal}|${live.activeSpace}|${live.view}:${live.tiles.join(",")}|${[...live.paned].join(",")}|${JSON.stringify(filter)}|${agentPart}|${terminalPart}`;
   }
 
   rebuild(live = this.liveInputs(), modelInputs = this.modelInputsOf(live)) {
@@ -1551,9 +1558,10 @@ export default class Anyhost extends View {
     const projectKey = kind === TEMPORARY ? TEMPORARY : s.repo ? repoOf(s) : NONE;
     const checkout = checkoutOf(s);
     const atMs = Date.parse(s.lastActivity);
-    const settledAt = change.settledAt ?? s.settledAt ?? "";
     const snoozedUntil = change.snoozedUntil ?? s.snoozedUntil ?? "";
     const visitedAt = change.visitedAt ?? s.visitedAt ?? "";
+    const placed = placedOf(s.state ?? "inbox", change);
+    const stateSinceMs = placed === s.state ? Date.parse(s.stateSince ?? "") || atMs || 0 : Date.now();
     return {
       key: s.id,
       session: s,
@@ -1570,15 +1578,15 @@ export default class Anyhost extends View {
       app: APPS[s.entrypoint] ?? null,
       harness: s.tool,
       checkout,
-      archived: change.archived ?? Boolean(s.archived),
+      placed,
+      stateSinceMs,
+      isAsking: s.isAsking === true && placed === "inbox",
+      archived: placed === "archived",
       deleted: change.deleted ?? Boolean(s.deleted),
       pinned: (change.pinned ?? s.pinned ?? "") !== "",
       pinnedAt: change.pinned ?? s.pinned ?? "",
-      settled: change.settled ?? s.settled === true,
-      settledAt,
-      settledMs: Date.parse(settledAt) || 0,
+      settled: placed === "settled",
       snoozedUntil,
-      snoozedMs: Date.parse(snoozedUntil),
       tags: change.tags ?? s.tags ?? [],
       stage: change.stage ?? s.stage ?? "",
       visitedAt,
@@ -1792,7 +1800,7 @@ export default class Anyhost extends View {
       worktrees.set(at, (worktrees.get(at) ?? new Set()).add(c.checkout));
     }
     this.cardsKey = key;
-    this.cards = { list: cards, worktrees, names, wakes: cards.map((c) => c.snoozedMs).filter(Number.isFinite).sort((a, b) => a - b) };
+    this.cards = { list: cards, worktrees, names };
     return this.cards;
   }
 
@@ -1815,7 +1823,7 @@ export default class Anyhost extends View {
       if (viewed) viewed.views.push(x.address);
       const card = byTerminal.get(x.address) ?? cardOf.get(x.labels?.[SESSION_LABEL] ?? "");
       const agent = statusOf.get(x.address);
-      if (card && (agent || !x.program?.shell)) Object.assign(card, { address: x.address, status: card.harness === "codex" ? (agent?.status ?? card.status) : card.status, deleted: false, archived: this.pending.get(card.key)?.archived ?? (card.archived && !live.paned.has(x.address)), app: null, isRemote: x.address.includes("/") ? card.isRemote : false, machine: x.address.includes("/") ? card.machine : here });
+      if (card && (agent || !x.program?.shell)) Object.assign(card, { address: x.address, status: card.harness === "codex" ? (agent?.status ?? card.status) : card.status, deleted: false, app: null, isRemote: x.address.includes("/") ? card.isRemote : false, machine: x.address.includes("/") ? card.machine : here });
     }
     const rows = cards;
     for (const r of rows) {
@@ -1863,14 +1871,11 @@ export default class Anyhost extends View {
       (filter.states.length === 0 || filter.states.includes(r.state));
     const sections = { pinned: [], active: [], working: [], snoozed: [], settled: [], background: [], temporary: [], deleted: [] };
     for (const r of rows) {
-      r.section = this.sectionOf(r, now, isShownKind(r), filter);
+      r.section = this.sectionOf(r, isShownKind(r), filter);
       if (r.section && passes(r)) sections[r.section].push(r);
     }
     sections.pinned = this.pinnedOf(sections.pinned);
-    sections.active.sort(byUrgency);
-    sections.working.sort((a, b) => b.since - a.since);
-    sections.snoozed.sort((a, b) => a.snoozedMs - b.snoozedMs || byKey(a, b));
-    sections.settled.sort((a, b) => b.settledMs - a.settledMs || byKey(a, b));
+    for (const section of ["active", "working", "snoozed", "settled"]) sections[section].sort(byStateSince);
     sections.deleted.sort(byRecent);
     sections.background.sort(byRecent);
     sections.temporary.sort(byRecent);
@@ -1900,15 +1905,15 @@ export default class Anyhost extends View {
     return { state, label, since, isUnread, isOffline, isAsleep: !c.address && !c.session.status, seenAt: isOffline ? (holder.seenAt ?? null) : null };
   }
 
-  sectionOf(r, now, isShownKind, filter) {
+  sectionOf(r, isShownKind, filter) {
     if (r.isChild) return null;
     if (r.deleted) return filter.include.includes("deleted") ? "deleted" : null;
     if (r.archived) return null;
     if (r.kind !== "own") return r.state === "blocked" && !r.isOffline ? "active" : isShownKind ? r.kind : null;
-    if (r.snoozedMs > now) return "snoozed";
-    if (r.settled) return "settled";
+    if (r.placed === "snoozed") return "snoozed";
+    if (r.placed === "settled") return "settled";
     if (r.pinned) return "pinned";
-    if (isRunning(r.state)) return "working";
+    if (r.placed === "working" && preference(WORKING_SHELF, true)) return "working";
     return "active";
   }
 
@@ -1962,7 +1967,7 @@ export default class Anyhost extends View {
   }
 
   factsOf(r) {
-    return { ...targetOf(r), isChild: Boolean(r.isChild), state: r.state, since: r.statusSinceMs, background: r.background, pinned: r.pinned, section: r.section, snoozedUntil: r.snoozedUntil, projectKey: r.projectKey, projectName: r.projectName, kind: r.kind, isUnread: r.isUnread, cwd: r.session.cwd, tags: r.tags, stage: r.stage, views: r.views, at: r.at };
+    return { ...targetOf(r), isChild: Boolean(r.isChild), placed: r.placed, state: r.state, since: r.statusSinceMs, background: r.background, pinned: r.pinned, section: r.section, snoozedUntil: r.snoozedUntil, projectKey: r.projectKey, projectName: r.projectName, kind: r.kind, isUnread: r.isUnread, cwd: r.session.cwd, tags: r.tags, stage: r.stage, views: r.views, at: r.at };
   }
 
   pulseOf(rows) {
@@ -2124,7 +2129,7 @@ export default class Anyhost extends View {
   }
 
   settle(cx, r) {
-    this.change(cx, { [r.key]: { settled: true, settledAt: new Date().toISOString(), pinned: "", snoozedUntil: "" } }, [["settle", r.key]], "anyhost could not settle it", this.holdFor(cx, `Settled ${r.title.slice(0, 50)}`));
+    this.change(cx, { [r.key]: { settled: true, pinned: "", snoozedUntil: "" } }, [["settle", r.key]], "anyhost could not settle it", this.holdFor(cx, `Settled ${r.title.slice(0, 50)}`));
   }
 
   unsettle(cx, r) {
@@ -3033,7 +3038,7 @@ export default class Anyhost extends View {
         v_flex()
           .px(UI.space.sm)
           .py(UI.space.xs)
-          .opacity(isFaded && !isHovered ? 0.7 : 1)
+          .opacity((isFaded || (r.section === "working" && !isShown)) && !isHovered ? 0.7 : 1)
           .transition("opacity", UI.motion)
           .child(
             h_flex()
@@ -3123,7 +3128,7 @@ export default class Anyhost extends View {
   status(t, r) {
     if (r.isOffline) return div().flex_none().text_size(UI.text.caption).text_color(t.dim).child(r.seenAt ? `Offline ${ago(r.seenAt)}` : "Offline");
     if (r.section === "snoozed") return this.wakeLabel(r);
-    if (r.section === "settled") return div().flex_none().text_size(UI.text.caption).text_color(t.dim).child(ago(r.settledAt));
+    if (r.section === "settled") return div().flex_none().text_size(UI.text.caption).text_color(t.dim).child(ago(r.stateSinceMs));
     if (r.state === "idle") return div().flex_none().text_size(UI.text.caption).text_color(t.dim).child(ago(r.at));
     return this.stateChip(t, r.state, r.state === "done" ? r.label : `${r.label} ${ago(r.since)}`);
   }
@@ -3213,7 +3218,7 @@ export default class Anyhost extends View {
   subsOf(r, model, root = r) {
     const children = (model.childrenOf.get(r.key) ?? [])
       .filter((c) => (!c.archived || r.archived) && (!c.deleted || r.deleted))
-      .sort(byUrgency)
+      .sort(byStateSince)
       .map((c) => {
         const subs = this.subsOf(c, model, root);
         return { id: `ah-child-${c.key}`, row: c, subs, height: SUBAGENT_HEIGHT + subs.height, open: (cx) => this.showSubagent(cx, root, c) };
@@ -4828,6 +4833,16 @@ export default class Anyhost extends View {
           .child(h_flex().gap(UI.space.xs).flex_wrap().children(SETTLE_AFTER.map((days) => this.choice(t, `ah-after-${days}`, days === null ? "Off" : plural(days, "day"), days === chosen, (cx) => choose(days, cx)))))
           .child(div().text_size(UI.text.caption).text_color(t.dim).child("A settled session moves to the Settled shelf. Pinned, snoozed, working and waiting sessions never settle by themselves.")),
       )
+      .child(
+        v_flex()
+          .gap(UI.space.sm)
+          .child(div().text_size(UI.text.body).font_medium().child("Working shelf"))
+          .child(h_flex().gap(UI.space.xs).children([[true, "On"], [false, "Off"]].map(([isOn, label]) => this.choice(t, `ah-working-shelf-${label}`, label, preference(WORKING_SHELF, true) === isOn, (cx) => {
+            prefer(WORKING_SHELF, isOn);
+            cx.notify();
+          }))))
+          .child(div().text_size(UI.text.caption).text_color(t.dim).child("On, a working session waits on the Working shelf at the bottom of the sidebar. Off, it stays in the inbox.")),
+      )
       .child(this.archived === null ? div().text_size(UI.text.caption).text_color(t.dim).child("Reading the archived sessions…") : this.archivedList(t, this.archived.filter((a) => !this.restored.has(a.key))))
       .child(
         this.item("ah-herdr-settings")
@@ -5718,7 +5733,7 @@ export default class Anyhost extends View {
     return rows
       .filter((r) => !r.deleted && !r.isChild)
       .sort(byRecent)
-      .map((r) => ({ ...targetOf(r), harness: r.harness, state: r.state, label: r.label, at: r.at, since: r.since, isOffline: r.isOffline, seenAt: r.seenAt, section: r.section, snoozedUntil: r.snoozedUntil, settledAt: r.settledAt, kind: r.kind, projectKey: r.projectKey, projectName: r.projectName }));
+      .map((r) => ({ ...targetOf(r), harness: r.harness, state: r.state, label: r.label, at: r.at, since: r.since, isOffline: r.isOffline, seenAt: r.seenAt, section: r.section, snoozedUntil: r.snoozedUntil, stateSinceMs: r.stateSinceMs, kind: r.kind, projectKey: r.projectKey, projectName: r.projectName }));
   }
 
   initTabs(cx) {
@@ -6799,7 +6814,7 @@ export default class Anyhost extends View {
   renderSlot(t) {
     const { session } = props();
     const r = shared(PULSE)?.sessions?.[session];
-    const where = r?.archived ? "Archived · Click to restore it" : r?.isRemote ? `Running on ${r.machine} · Click to show it` : r?.address ? "Open in another tab · Click to show it" : "Asleep · Click to continue it";
+    const where = RESTING_WORDS[r?.placed] ? `${RESTING_WORDS[r.placed]} · Click to ${r.placed === "archived" ? "restore" : "continue"} it` : r?.isRemote ? `Running on ${r.machine} · Click to show it` : r?.address ? "Open in another tab · Click to show it" : "Asleep · Click to continue it";
     return v_flex()
       .id("ah-slot")
       .size_full()

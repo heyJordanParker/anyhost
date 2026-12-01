@@ -216,7 +216,7 @@ test("an open of a session that sleeps in a slot starts it in that slot's tab, n
   expect(await slotsOn(laptop)).toEqual({})
 }, 60_000)
 
-test('archiving a session that sleeps in a pane closes its slot pane', async () => {
+test('archiving a session that sleeps in a pane keeps its slot pane, as no state but Deleted changes the layout', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   const idle = claudeIn(laptop, 't0', SESSION, 'idle')
@@ -227,8 +227,8 @@ test('archiving a session that sleeps in a pane closes its slot pane', async () 
   const archived = await anyhostOn(laptop.env, ['archive', SESSION])
 
   expect(archived.code).toBe(0)
-  expect(logOf(laptop.folder, 'app.log')).toEqual([...SLOT_CALLS, 'ended do pane.close {"pane":"pslot"}'])
-  expect(await slotsOn(laptop)).toEqual({})
+  expect(logOf(laptop.folder, 'app.log')).toEqual(SLOT_CALLS)
+  expect(await slotsOn(laptop)).toEqual({ pslot: SESSION })
 }, 60_000)
 
 test('a session in a pane sleeps only while the Herdr app runs here, so with its window closed the session stays awake and its pane stays', async () => {
@@ -345,7 +345,7 @@ test("a session another machine archived stops here at the next backup, and one 
   const shown = claudeIn(laptop, 't0', SESSION, 'idle')
   const unshown = claudeIn(laptop, 't1', OTHER_SESSION, 'idle')
   coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t0', CLAUDE, { 'anyhost.session': SESSION, 'anyhost.shown.device-desktop': String(Date.now()) }), terminalIn('t1', CLAUDE, { 'anyhost.session': OTHER_SESSION })] })
-  await serveOn({ ...laptop.env, ANYHOST_BACKUP_MS: '1000' })
+  await serveOn({ ...laptop.env, ANYHOST_BACKUP_MS: '1000', ANYHOST_LEFT_SCREEN_MS: '0' })
   for (const session of [SESSION, OTHER_SESSION]) await hookOn(laptop.socket, 'started', cwd, session)
   const worker = await workerOn(relay)
 
@@ -355,7 +355,7 @@ test("a session another machine archived stops here at the next backup, and one 
   expect(hasEnded(shown)).toBe(false)
 }, 60_000)
 
-test('archiving a session stops its idle subagents here at the next backup, as they archive with it', async () => {
+test('archiving a session ends its Claude Code here once no screen shows it, and leaves its subagent running in a state of its own', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   const cwd = join(laptop.env['HOME'] ?? '', 'work')
@@ -367,12 +367,13 @@ test('archiving a session stops its idle subagents here at the next backup, as t
   const subagent = claudeIn(laptop, 't1', OTHER_SESSION, 'idle')
   coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t0', CLAUDE, { 'anyhost.session': SESSION }), terminalIn('t1', CLAUDE, { 'anyhost.session': OTHER_SESSION })] })
   await relay.connect(LAPTOP, { home: '/', claudeHome: '/', claudeTmp: '/', codexHome: '/' }).runOne({ op: 'put', key: 'shared.json', bytes: new TextEncoder().encode(JSON.stringify({ parents: { [OTHER_SESSION]: SESSION } })) })
-  await serveOn({ ...laptop.env, ANYHOST_BACKUP_MS: '1000' })
+  await serveOn({ ...laptop.env, ANYHOST_BACKUP_MS: '1000', ANYHOST_LEFT_SCREEN_MS: '0' })
   for (const session of [SESSION, OTHER_SESSION]) await hookOn(laptop.socket, 'started', cwd, session)
 
   expect((await postTo(laptop.socket, '/agents/archive', { session: SESSION, archived: true })).status).toBe(200)
-  await Promise.all([parent.exited, subagent.exited])
+  await parent.exited
 
+  expect(hasEnded(subagent)).toBe(false)
   expect((await sharedIn(relay)).archived?.[OTHER_SESSION]).toBeUndefined()
 }, 60_000)
 

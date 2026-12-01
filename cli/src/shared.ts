@@ -80,27 +80,39 @@ export async function updateObject<T>(relay: Relay, key: string, decode: (answer
 
 export const updateShared = (relay: Relay, change: (shared: Shared) => Shared): Promise<Shared> => updateObject(relay, SHARED_KEY, sharedIn, change)
 
-export type Attention = Pick<IndexedSession, 'id' | 'lastActivity' | 'lastPromptAt'> & { readonly waitingSince: string }
-
-const holds = (at: string, session: Attention): boolean => at >= session.lastPromptAt && at >= session.waitingSince
-
-export function isArchived(shared: Shared, session: Attention): boolean {
-  const mark = shared.archived[session.id]
-  return mark !== undefined && mark.archived && holds(mark.at, session)
+export type AgentState = 'working' | 'inbox' | 'snoozed' | 'settled' | 'archived'
+export type AgentFacts = Pick<IndexedSession, 'id' | 'lastActivity'> & {
+  readonly status: AgentStatus | ''
+  readonly statusSince: string
+  readonly turnStartedAt: string
+  readonly askedAt: string
+  readonly isFamilyBusy: boolean
+  readonly shownAt: number
 }
+export type Placed = { readonly state: AgentState; readonly since: string; readonly isAsking: boolean; readonly changesAt: string }
 
-export function isSnoozed(shared: Shared, session: Attention, now = Date.now()): boolean {
-  const snooze = shared.snoozed[session.id]
-  return snooze !== undefined && Date.parse(snooze.until) > now && holds(snooze.at, session)
-}
+export const LEFT_SCREEN_MS = Number(process.env['ANYHOST_LEFT_SCREEN_MS'] ?? 5 * 60_000)
+const iso = (ms: number): string => new Date(ms).toISOString()
 
-export function settledAtOf(shared: Shared, session: Attention, status: AgentStatus | '', now = Date.now()): string {
-  const mark = shared.settled[session.id]
-  if (mark !== undefined && holds(mark.at, session)) return mark.settled ? mark.at : ''
-  if (shared.settleAfterDays === null || shared.pinned[session.id] !== undefined || status === 'working' || status === 'waiting' || isSnoozed(shared, session, now)) return ''
-  const until = Date.parse(shared.snoozed[session.id]?.until ?? '')
-  const settlesAt = Math.max(Date.parse(session.lastActivity), until <= now ? until : 0) + shared.settleAfterDays * DAY_MS
-  return now > settlesAt ? new Date(settlesAt).toISOString() : ''
+export function stateOf(shared: Shared, agent: AgentFacts, now = Date.now()): Placed {
+  const { archived, settled, snoozed } = { archived: shared.archived[agent.id], settled: shared.settled[agent.id], snoozed: shared.snoozed[agent.id] }
+  const marks: { readonly state: AgentState; readonly at: string }[] = [
+    ...(archived === undefined ? [] : [{ state: archived.archived ? ('archived' as const) : ('inbox' as const), at: archived.at }]),
+    ...(settled === undefined ? [] : [{ state: settled.settled ? ('settled' as const) : ('inbox' as const), at: settled.at }]),
+    ...(snoozed === undefined ? [] : [{ state: 'snoozed' as const, at: snoozed.at }]),
+    ...(snoozed === undefined || Date.parse(snoozed.until) > now ? [] : [{ state: 'inbox' as const, at: iso(Math.max(Date.parse(snoozed.until), Date.parse(snoozed.at))) }]),
+  ]
+  const turnAt = agent.turnStartedAt > agent.askedAt ? agent.turnStartedAt : agent.askedAt
+  const mark = marks.filter(({ at }) => at >= turnAt).reduce<(typeof marks)[number] | undefined>((most, each) => (most === undefined || each.at >= most.at ? each : most), undefined)
+  if (mark !== undefined && mark.state !== 'inbox') return { state: mark.state, since: mark.at, isAsking: false, changesAt: mark.state === 'snoozed' ? (snoozed?.until ?? '') : '' }
+  if (agent.status === 'working') return { state: 'working', since: agent.statusSince || agent.turnStartedAt || agent.lastActivity, isAsking: false, changesAt: '' }
+  const isAsking = agent.askedAt !== ''
+  const returned = [mark?.at ?? '', isAsking ? agent.askedAt : agent.statusSince || agent.lastActivity].reduce((most, each) => (each > most ? each : most))
+  const settleAfter = shared.settleAfterDays === null ? null : shared.settleAfterDays * DAY_MS
+  if (settleAfter === null || agent.isFamilyBusy || shared.pinned[agent.id] !== undefined) return { state: 'inbox', since: returned, isAsking, changesAt: '' }
+  const settlesAt = Math.max(Date.parse(returned) + settleAfter, agent.shownAt + LEFT_SCREEN_MS)
+  if (settlesAt <= now) return { state: 'settled', since: iso(settlesAt), isAsking: false, changesAt: '' }
+  return { state: 'inbox', since: returned, isAsking, changesAt: iso(settlesAt) }
 }
 
 const markedNow = (): string => new Date().toISOString()
