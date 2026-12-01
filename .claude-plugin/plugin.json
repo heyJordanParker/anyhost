@@ -10,7 +10,7 @@
   "dependencies": [
     {
       "name": "cmod",
-      "version": ">=8.7.1"
+      "version": ">=8.14.4"
     }
   ],
   "userConfig": {

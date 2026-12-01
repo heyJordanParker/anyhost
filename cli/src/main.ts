@@ -4,7 +4,9 @@ import { join as joinPath, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import plugin from '../../.claude-plugin/plugin.json'
 import type * as Protocol from '../../relay/protocol.ts'
+import { Database } from 'bun:sqlite'
 import { openCapture, type Capture } from './capture.ts'
+import { copySets, movedToKept } from './copies.ts'
 import { forgetClaudeMarkers } from './claude.ts'
 import { connectCloudflare, join, type Connecting, type Progress } from './connect.ts'
 import { cmodDevice, deviceFromEnvironment, forgetRelayLogin, inviteMachine, machinesOf, otherMachine, personOptions, relayLogin, removeMachine, rootsHere, stateFolder } from './device.ts'
@@ -15,7 +17,7 @@ import { connectRelay } from './relay.ts'
 import { openSession, repoSlug, restoreData, resumeHere } from './resume.ts'
 import { askProgram, PROGRAM_RESTART_MS, serve, serveSocket, work, type JoinedRelay, type Status } from './serve.ts'
 import { agentsOf, type Agents, type ListedSession } from './sessions.ts'
-import { SETTLE_MOST_DAYS } from './shared.ts'
+import { SETTLE_MOST_DAYS, sharedOf } from './shared.ts'
 
 const USAGE = `anyhost ${plugin.version} keeps every Claude Code and Codex session of every machine in your own Cloudflare account.
 
@@ -63,6 +65,8 @@ const USAGE = `anyhost ${plugin.version} keeps every Claude Code and Codex sessi
   anyhost machines --invite          print the command that joins one more machine
   anyhost machines --remove <name>   remove a machine; its sessions stay listed and resumable
   anyhost doctor                     check this machine's relay, the machine and the program
+  anyhost copies                     list, changing nothing, the copies of a session Claude Code made under a new id here, and the marks
+                                     the one-time cleanup moves to the newest copy
   anyhost shown <window> [terminal...]
                                      say which terminals a Herdr window shows, as the Herdr pane does, so their sessions stay awake and read
   anyhost serve                      capture this machine's sessions, as the anyhost mod runs it
@@ -381,6 +385,22 @@ async function main(argv: string[]): Promise<number> {
     return 0
   }
   if (command === 'doctor') return await doctor()
+  if (command === 'copies' && rest.length === 0) {
+    const db = new Database(joinPath(stateFolder(), 'anyhost.db'), { readonly: true })
+    const device = await cmodDevice()
+    const relay = connectRelay({ login: relayLogin, forget: forgetRelayLogin, device, roots: rootsHere(), isPatient: false })
+    try {
+      const sets = await copySets(db, rootsHere())
+      const shared = await sharedOf(relay)
+      const titleOf = (session: string): string => db.query<{ title: string; first_prompt: string }, [string]>('select title, first_prompt from sessions where id = ?').get(session)?.title ?? ''
+      const described = sets.map((set) => ({ ...set, members: set.members.map((member) => ({ ...member, title: titleOf(member.session), parent: shared.parents[member.session] ?? '', pinned: shared.pinned[member.session] !== undefined, fate: member.session === set.kept ? 'kept' : set.archived.includes(member.session) ? 'archived' : 'left' })) }))
+      console.log(JSON.stringify({ sets: described, moves: movedToKept(shared, sets, new Date().toISOString()).moves }, null, 2))
+    } finally {
+      relay.close()
+      db.close()
+    }
+    return 0
+  }
   if (command === 'herdr' && rest.length === 1 && (rest[0] === 'install' || rest[0] === 'uninstall')) {
     const data = process.env['CMOD_DATA']
     if (data === undefined) throw new Error(`anyhost herdr ${rest[0]} is anyhost's cmod ${rest[0]} step, which cmod runs with CMOD_DATA set.`)

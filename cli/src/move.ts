@@ -684,7 +684,6 @@ export async function tell(capture: Capture, asked: string, told: Tell, here: Mo
 
 export async function showAgent(capture: Capture, asked: string, place: Place, here: MoveHere, reachOf: (machine: string) => Promise<string | null>): Promise<{ readonly session: string; readonly machine: string; readonly terminal: string }> {
   const { session, holder } = await heldOf(capture, asked)
-  if ((place === 'focus' || place === 'tab') && isSubagentOf(capture, session)) await organize(capture.relay, capture.device.id, [{ op: 'parentSession', session, parent: '' }])
   if (holder === undefined || holder.id === capture.device.id) {
     const terminal = await terminalOf(capture, session, here, { movesCopy: true })
     await showTerminal(session, terminal, place)

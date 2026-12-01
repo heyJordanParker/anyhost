@@ -210,7 +210,7 @@ const textOf = (body: string | { readonly base64: string }): string => (typeof b
 type Answer = { readonly status?: number; readonly body?: unknown; readonly delayMs?: number; readonly fails?: string }
 type Asked = { readonly method: string; readonly path: string; readonly body?: unknown }
 
-function withProgram(answers: Record<string, Answer[]>) {
+function withProgram(answers: Record<string, Answer[]>, sessions: readonly { readonly id: string; readonly title?: string; readonly isRunning?: boolean }[] = []) {
   let started: Mod<AnyhostState> | undefined
   const definition = {
     ...anyhost,
@@ -221,7 +221,7 @@ function withProgram(answers: Record<string, Answer[]>) {
       mod.use(slashCommand({ name: 'step', description: 'Show the Step', reply: () => step.open({ focus: true }) }))
     },
   }
-  const tested = testMod(definition, { files: instance })
+  const tested = testMod(definition, { files: instance, sessions })
   const asked: Asked[] = []
   const ticks: (() => unknown)[] = []
   const every = new Map<number, () => unknown>()
@@ -566,24 +566,28 @@ test("a tool call while the anyhost program restarts answers within Claude Code'
 const AGENT = { id: '3f9c2b1e-7a4d-4c55-9b0e-2d8f61a0c7e4', tool: 'claude', title: 'Checkout retry', firstPrompt: 'Make the checkout retry a declined card once', machine: 'devbox', holder: 'devbox', status: 'idle', lastActivity: '2026-11-10T14:02:00.000Z', repo: 'git@github.com:acme/shop.git', cwd: '/home/jordan/shop', entrypoint: 'cli', device: 'd1', archived: false, parent: '', source: '' }
 const MACHINES = { here: 'd0', machines: [{ id: 'd0', name: 'test-computer', connected: true, seenAt: '' }, { id: 'd1', name: 'devbox', connected: true, seenAt: '' }] }
 
-test('Claude lists every agent of every machine with what it does, starts one on a machine with its first message, and tells, reads or answers one wherever it runs', async () => {
+test('Claude lists every agent of every machine with what it does, starts one on a machine with its first message, messages one through cmod, and reads or answers one wherever it runs', async () => {
   const told = { machine: 'devbox', session: AGENT.id, status: 'working', screen: '❯ Book the train' }
-  const { tested, asked } = withProgram({
-    'GET /agents': [{ body: { agents: [AGENT, { ...AGENT, id: 'b2' }] } }],
-    'POST /new': [{ body: { session: 'c3', machine: 'devbox' } }],
-    'POST /agents/tell': [{ body: told }],
-  })
+  const { tested, asked } = withProgram(
+    {
+      'GET /agents': [{ body: { agents: [AGENT, { ...AGENT, id: 'b2' }] } }, { body: { agents: [AGENT, { ...AGENT, id: 'b2' }] } }],
+      'POST /new': [{ body: { session: 'c3', machine: 'devbox' } }],
+      'POST /agents/tell': [{ body: told }],
+    },
+    [{ id: AGENT.id, title: AGENT.title, isRunning: true }],
+  )
 
   expect(await tested.callTool('list_agents', { limit: 1 })).toEqual({
     result: JSON.stringify([{ id: AGENT.id, tool: 'claude', title: 'Checkout retry', firstPrompt: AGENT.firstPrompt, machine: 'devbox', holder: 'devbox', status: 'idle', lastActivity: AGENT.lastActivity, repo: AGENT.repo, cwd: AGENT.cwd, archived: false, parent: null, source: null }]),
   })
   expect(await tested.callTool('start_agent', { folder: '/Users/jordan/shop', machine: 'devbox', prompt: 'You are the CTO. Watch every agent.' })).toEqual({ result: JSON.stringify({ session: 'c3', machine: 'devbox' }) })
-  expect(await tested.callTool('tell_agent', { agent: '3f9c2b1e', text: 'Book the train' })).toEqual({ result: JSON.stringify(told) })
+  const mailed = await tested.callTool('tell_agent', { agent: '3f9c2b1e', text: 'Book the train' })
   expect(await tested.callTool('read_agent', { agent: '3f9c2b1e', lines: 40 })).toEqual({ result: JSON.stringify(told) })
   expect(await tested.callTool('press_keys', { agent: '3f9c2b1e', keys: ['down', 'enter'] })).toEqual({ result: JSON.stringify(told) })
+  expect(JSON.parse((mailed as { readonly result: string }).result)).toMatchObject({ agent: AGENT.id })
+  expect(tested.shown.sent.map(({ session, type, text }) => ({ session, type, text }))).toEqual([{ session: AGENT.id, type: 'prompt', text: 'Book the train' }])
   expect(asked.filter(({ method }) => method === 'POST')).toEqual([
     { method: 'POST', path: '/new', body: { folder: '/Users/jordan/shop', machine: 'devbox', prompt: 'You are the CTO. Watch every agent.', parent: 'test-session' } },
-    { method: 'POST', path: '/agents/tell', body: { session: '3f9c2b1e', text: 'Book the train', sender: 'test-session' } },
     { method: 'POST', path: '/agents/tell', body: { session: '3f9c2b1e', lines: 40 } },
     { method: 'POST', path: '/agents/tell', body: { session: '3f9c2b1e', keys: ['down', 'enter'] } },
   ])

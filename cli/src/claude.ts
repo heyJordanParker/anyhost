@@ -252,7 +252,7 @@ function parsedOf(path: string): { readonly value: unknown; readonly isWhole: bo
   }
 }
 
-function jsonOf(path: string): unknown {
+export function jsonOf(path: string): unknown {
   return parsedOf(path)?.value
 }
 

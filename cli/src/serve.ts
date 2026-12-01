@@ -9,6 +9,7 @@ import { provide, providers, type Usage } from '@cmodjs/core/mod.js'
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
 import { Activity, type Shown } from './activity.ts'
 import { changedFiles, countedRelay, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordSource, recordSummaryFrom, relistSessions, openDatabase, QUIET_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, untoldOf, uploadSessions, writeIndex, type Capture, type Changed, type Fleet, type Problems } from './capture.ts'
+import { cleanUpCopiesOnce } from './copies.ts'
 import { loginEnvironment, markersIn, pausedSessions, recordedSessions, saveLoginEnvironment, stopCopy, type OnRecordsChange } from './claude.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
 import { cmod, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, removeMachine, rootsHere, stateFolder, type DataFolder, type Device } from './device.ts'
@@ -552,6 +553,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       const relisted = await relistSessions(capture)
       if (relisted > 0) console.error(`${new Date().toISOString()} anyhost listed ${relisted} sessions again from their transcripts here and their journals in R2.`)
       await writeIndex(capture)
+    })
+    void settle('copies', async () => {
+      const moves = await cleanUpCopiesOnce(relay, db, roots, device)
+      for (const { from, to, what } of moves) console.error(`${new Date().toISOString()} anyhost moved ${what} of the copy ${from} to ${to}.`)
+      if (moves.length > 0) sessionsChanged()
     })
   })
   const records = join(roots.claudeHome, 'sessions')
@@ -1492,32 +1498,35 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         if (found === undefined) throw new NotHeld(session)
         return found
       }
+      const ownedSession = async (session: string): Promise<{ readonly agent: Agent; readonly machine: DeviceRef }> => {
+        const found = isJoined() ? (await heldSessions()).find(({ agent }) => agent.id === session) : undefined
+        if (found === undefined) throw new NotHeld(session)
+        return found
+      }
       const readOff = async (session: string, part: string, options: Readonly<Record<string, unknown>>): Promise<unknown> => await readSession(capture, (await offSession(session)).agent, part, options)
+      const listedOf = ({ agent, machine }: { readonly agent: Agent; readonly machine: DeviceRef }) => ({
+        id: agent.id,
+        title: agent.title,
+        project: agent.cwd,
+        cwd: agent.cwd,
+        model: '',
+        startedAt: '',
+        lastAt: agent.lastActivity,
+        ...(agent.source === '' ? {} : { forkedFrom: agent.source }),
+        isRunning: false,
+        ...(agent.visitedAt === '' ? {} : { visitedAt: agent.visitedAt }),
+        device: machine,
+      })
       const sessions = provide('cmod/Sessions', {
         sessions: async ({ project, everyProject = false, running = false, since = '' } = {}) =>
-          running
-            ? []
-            : (await offSessions())
-                .filter(({ agent }) => (everyProject || project === undefined || agent.cwd === project) && agent.lastActivity >= since)
-                .map(({ agent, machine }) => ({
-                  id: agent.id,
-                  title: agent.title,
-                  project: agent.cwd,
-                  cwd: agent.cwd,
-                  model: '',
-                  startedAt: '',
-                  lastAt: agent.lastActivity,
-                  ...(agent.source === '' ? {} : { forkedFrom: agent.source }),
-                  isRunning: false,
-                  ...(agent.visitedAt === '' ? {} : { visitedAt: agent.visitedAt }),
-                  device: machine,
-                })),
+          running ? [] : (await offSessions()).filter(({ agent }) => (everyProject || project === undefined || agent.cwd === project) && agent.lastActivity >= since).map(listedOf),
+        session: async (session) => listedOf(await ownedSession(session)),
         search: () => {
           throw new Error('anyhost keeps the sessions of machines that are off as journals in R2, with no index of their messages, so it searches none of them.')
         },
         read: async (session, part, options = {}) => await readOff(session, part, options),
         send: async (session, { type, text, as }, { caller = '' } = {}) => {
-          const { machine } = await offSession(session)
+          const { machine } = await ownedSession(session)
           if (type === 'note') throw new Error(`anyhost types prompts into a session's terminal and keeps no note for its next prompt, so ${session.slice(0, 8)} of ${machine.name} gets none.`)
           await tell(capture, session, { text, keys: [], lines: 0, sender: as === 'session' ? caller : '' }, mover)
         },

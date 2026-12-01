@@ -3,7 +3,7 @@ import { test } from './test.ts'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { memoryRelay, type MemoryRelay } from './memory.ts'
-import { cmodServeOf, hookOn, isUploaded, LAPTOP, logOf, machineFor, OTHER_SESSION, runningOn, serveOn, SESSION, transcriptsReadOn, withCmod, WORKER } from './program.ts'
+import { cmodServeOf, hookOn, isUploaded, LAPTOP, logOf, machineFor, OTHER_SESSION, runningOn, runsOn, sentOn, serveOn, SESSION, transcriptsReadOn, withCmod, WORKER } from './program.ts'
 
 type Listed = { readonly id: string; readonly title: string; readonly cwd: string; readonly isRunning: boolean; readonly visitedAt?: string; readonly device?: { readonly id: string; readonly name: string } }
 type Refused = { readonly code: number; readonly message: string }
@@ -25,7 +25,7 @@ async function watchList(socket: string, isDone: (agents: Agents['agents']) => b
   }
 }
 
-async function ownSessionOn(relay: MemoryRelay, worker: { readonly env: Record<string, string>; readonly socket: string }): Promise<void> {
+async function ownSessionOn(relay: MemoryRelay, worker: { readonly env: Record<string, string>; readonly socket: string }): Promise<string> {
   const cwd = join(worker.env['HOME'] ?? '', 'notes')
   mkdirSync(cwd, { recursive: true })
   const transcript = join(worker.env['HOME'] ?? '', '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${OTHER_SESSION}.jsonl`)
@@ -33,7 +33,27 @@ async function ownSessionOn(relay: MemoryRelay, worker: { readonly env: Record<s
   writeFileSync(transcript, `{"type":"user","cwd":"${cwd}","sessionId":"${OTHER_SESSION}","message":{"role":"user","content":"Write the notes"}}\n`)
   await hookOn(worker.socket, 'started', cwd, OTHER_SESSION)
   await watchList(worker.socket, async () => (await relay.claims()).get(OTHER_SESSION) === WORKER.id)
+  return transcript
 }
+
+test("cmod's wake of an ended session anyhost lists here resumes that same session id in a terminal of herdr-core, with its whole conversation, and types cmod's message into it", async () => {
+  const relay = await memoryRelay()
+  const worker = await machineFor(relay, WORKER, { uploadEvery: 0 })
+  const cmod = cmodServeOf(worker)
+  await serveOn(withCmod(worker.env))
+  await cmod.provides('cmod/Sessions')
+  const transcript = await ownSessionOn(relay, worker)
+  const conversation = readFileSync(transcript, 'utf8')
+  const mail = `<cmod-message from="${SESSION}" title="Plan">Go on</cmod-message>`
+
+  const owned = (await cmod.call('cmod/Sessions', 'session', OTHER_SESSION)) as Listed
+  await cmod.call('cmod/Sessions', 'send', OTHER_SESSION, { type: 'prompt', text: mail }, {})
+
+  expect({ id: owned.id, isRunning: owned.isRunning, device: owned.device }).toEqual({ id: OTHER_SESSION, isRunning: false, device: { id: WORKER.id, name: WORKER.name } })
+  expect(runsOn(worker.folder).map(({ session, command }) => ({ session, command: command.split(' ').slice(-3).join(' ') }))).toEqual([{ session: OTHER_SESSION, command: `claude --resume ${OTHER_SESSION}` }])
+  expect(sentOn(worker.folder)).toEqual([`t0 ${mail}`])
+  expect(readFileSync(transcript, 'utf8')).toBe(conversation)
+}, 120_000)
 
 async function laptopOff() {
   const relay = await memoryRelay()

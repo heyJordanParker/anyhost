@@ -2043,11 +2043,10 @@ export default class Anyhost extends View {
   confirmArchive(leaving, midTurn, how) {
     const verb = how.isClosed ? "Close" : "Archive";
     const [first] = midTurn;
-    const doing = first.state === "blocked" ? "waits for you" : "is working";
-    const others = midTurn.length > 1 ? ` and ${midTurn.length - 1} more ${midTurn.length === 2 ? "session" : "sessions"} mid-turn` : "";
+    const doing = first.state === "blocked" ? "is waiting for you" : "is still working";
     this.confirm({
       title: leaving.length === 1 ? `${verb} ${first.title}?` : `${verb} ${leaving.length} sessions?`,
-      body: `${first.title} ${doing}${others}. ${how.isClosed ? "Closing" : "Archiving"} stops Claude Code mid-turn. Restore brings the session back.`,
+      body: midTurn.length === 1 ? `${first.title} ${doing}.` : `${midTurn.length} of them are still working.`,
       go: verb,
       archive: { ...how, rows: leaving.map(({ key, title, address, state }) => ({ key, title, address, state, archived: false, pinned: false })) },
     });
@@ -2169,7 +2168,7 @@ export default class Anyhost extends View {
   confirmDelete(r) {
     const on = this.deleteOn(r);
     if (on === undefined) return;
-    this.confirm({ title: `Delete ${r.title}?`, body: "Its files leave every machine. Its backup in R2 stays, so Restore brings it back.", go: "Delete", delete: { row: targetOf(r), on } });
+    this.confirm({ title: `Delete ${r.title}?`, go: "Delete", delete: { row: targetOf(r), on } });
   }
 
 
@@ -2202,7 +2201,6 @@ export default class Anyhost extends View {
   present(cx, r, shape) {
     if (shape === "tab") {
       closePresented();
-      if (r.isChild) this.organize(cx, [{ op: "parentSession", session: r.key, parent: "" }], [[r.key, { parent: "" }]]);
       return this.open({ ...r, isChild: false }, cx);
     }
     if (r.address) return presentTerminal(r, r.address, shape);
@@ -5618,13 +5616,13 @@ export default class Anyhost extends View {
       .bg(t.popover)
       .text_color(t.foreground)
       .child(div().text_size(UI.text.title).font_semibold().truncate().child(p.title))
-      .child(div().text_size(UI.text.body).text_color(t.muted).child(p.body))
+      .when(Boolean(p.body), (el) => el.child(div().text_size(UI.text.body).text_color(t.muted).child(p.body)))
       .when(Boolean(this.failure), (el) => el.child(div().text_size(UI.text.caption).text_color(t.ansi1).child(this.failure)))
       .child(
         h_flex()
           .gap(UI.space.sm)
           .justify_end()
-          .child(this.button(t, "ah-confirm-keep", "Keep it", true, () => closeOverlay(p.overlay)))
+          .child(this.button(t, "ah-confirm-keep", "Cancel", true, () => closeOverlay(p.overlay)))
           .child(
             this.button(t, "ah-confirm-go", this.isGoing ? `${p.go}…` : p.go, false, (cx) => {
               if (p.removeWorktree) return this.removeConfirmed(cx, p);
