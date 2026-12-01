@@ -260,11 +260,28 @@ var interfaceName = /^[a-z0-9][\w.-]*\/[A-Z]\w*$/;
 function serviceFolder(store, mod) {
   return `${store}/services/${checkedName(mod)}`;
 }
+function preferencesPath(store) {
+  return `${store}/preferences.json`;
+}
+function devicePath(store) {
+  return `${store}/device.json`;
+}
+var preferenceKeys = ["showsInstalledModErrors", "servesWebUi", "servesTailnet", "servesApi", "runsAgentsAsSessions", "roundsBarEnds"];
+function parsePreferences(value, path) {
+  if (value !== undefined && (!isObject(value) || preferenceKeys.some((key) => value[key] !== undefined && typeof value[key] !== "boolean")))
+    throw new Error(`${path} is not a map of cmod's preferences to true or false. Delete it, and cmod uses its defaults.`);
+  const saved = isObject(value) ? value : {};
+  return { showsInstalledModErrors: saved["showsInstalledModErrors"] === true, servesWebUi: saved["servesWebUi"] === true, servesTailnet: saved["servesTailnet"] !== false, servesApi: saved["servesApi"] === true, runsAgentsAsSessions: saved["runsAgentsAsSessions"] === true, roundsBarEnds: saved["roundsBarEnds"] === true };
+}
+var nerdFontTerminals = ["herdr", "ghostty", "WezTerm"];
+function isNerdFontTerminal({ program, ...set }) {
+  return nerdFontTerminals.includes(program ?? "") || Object.values(set).some((value) => (value ?? "") !== "");
+}
 function browserCommand(env, href) {
   if (env.browser === "true")
     return;
   if (env.browser)
-    return [env.browser, href];
+    return ["sh", "-c", '"$0" "$1" >/dev/null 2>&1 &', env.browser, href];
   if (env.sshConnection)
     return;
   if (env.os === "darwin")
@@ -279,7 +296,7 @@ function readHotkeys(hotkeys) {
     throw new Error(`package.json "cmod.hotkeys" is not a map of hotkeys to their title and optional default combo. ${fix}`);
   return { hotkeys: checkHotkeys('package.json "cmod"', hotkeys) };
 }
-var coreVersion = "8.7.1";
+var coreVersion = "8.14.4";
 var oldestCmodVersion = "8.0.0";
 function hotkeyCommand(mod, hotkey) {
   return `${mod}--${hotkey}`;
@@ -404,6 +421,9 @@ function modNote(mod, text) {
 ${text}
 </${mod}_mod>`;
 }
+
+// node_modules/@cmodjs/core/session/context/turn/message/prompt.js
+var Prompt = "prompt";
 
 // node_modules/@cmodjs/core/session/context/turn/message/sender.js
 var Person = "person";
@@ -2703,7 +2723,26 @@ var machineIdFiles = ["/etc/machine-id", "/var/lib/dbus/machine-id"];
 
 class MissingMachineId extends Error {
 }
-async function readDevice(claude) {
+async function readDevice(claude, store) {
+  const text = await claude.fs.read(devicePath(store)).catch(ifMissing(undefined));
+  return (text === undefined ? undefined : storedDevice(text)) ?? measureDevice(claude);
+}
+function storedDevice(text) {
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    if (error instanceof SyntaxError)
+      return;
+    throw error;
+  }
+  if (!isObject(value))
+    return;
+  const { id, name, os, arch } = value;
+  const isDevice = typeof id === "string" && machineId.test(id) && typeof name === "string" && Object.values(systems).includes(os) && Object.values(machines).includes(arch);
+  return isDevice ? { id, name, os, arch } : undefined;
+}
+async function measureDevice(claude) {
   const output = async (argv) => {
     const { exitCode, stdout, stderr } = await claude.process.run(argv);
     if (exitCode !== 0)
@@ -2795,6 +2834,7 @@ function createRouter() {
 
 // node_modules/@cmodjs/core/runtime/interfaces.js
 var styleInterface = "cmod/Style";
+var programsInterface = "cmod/Programs";
 var interfaceMethods = { providers: "cmod:providers", provider: "cmod:provider", provided: "cmod:provided", listen: "cmod:listenProvided", unlisten: "cmod:unlistenProvided", tell: "cmod:tellProvided", ask: "cmod:askProvided", heard: "cmod:heard" };
 var providerHoldMs = hookMs / 4;
 function checkInterfaceName(name) {
@@ -2859,7 +2899,7 @@ function createProviders({ name, call, changed, after, report }) {
       checkInterfaceName(named);
       provided.set(named, methods);
       changed();
-      const send = (method, event, payload) => new Promise((resolve) => after(0, () => resolve(call(cmodPluginName, method, { interface: named, event, payload }))));
+      const send = (method, event, payload) => call(cmodPluginName, method, { interface: named, event, payload });
       return {
         remove() {
           if (provided.get(named) === methods && provided.delete(named))
@@ -2873,6 +2913,7 @@ function createProviders({ name, call, changed, after, report }) {
       const listed = await call(cmodPluginName, interfaceMethods.providers, { name: named });
       return [...listed.mods.map((mod) => client(named, { mod, device: listed.device })), ...listed.programs.map((identity) => client(named, identity))];
     },
+    serveProvider: (named) => client(named, { mod: cmodPluginName, program: cmodPluginName }),
     answer
   };
 }
@@ -4221,6 +4262,7 @@ var conversationMethods = {
   contexts: "cmod:contexts",
   tasks: "cmod:tasks",
   goal: "cmod:goal",
+  mail: "cmod:mail",
   updateGoal: "cmod:updateGoal",
   subscribe: "cmod:subscribe",
   watchBefore: "cmod:watchBefore",
@@ -4232,7 +4274,7 @@ var conversationMethods = {
 function subagentTranscript(sessionTranscript, task) {
   return sessionTranscript?.endsWith(".jsonl") === true ? `${sessionTranscript.slice(0, -".jsonl".length)}/subagents/agent-${task}.jsonl` : undefined;
 }
-var sessionFields = { id: true, title: true, color: true, project: true, cwd: true, transcriptPath: true, model: true, startedAt: true, lastAt: true, forkedFrom: true, isRunning: true, agentType: true, visitedAt: true, device: true, status: true, waitingFor: true, contextPercent: true, lastTurn: true };
+var sessionFields = { id: true, title: true, color: true, project: true, cwd: true, transcriptPath: true, model: true, startedAt: true, lastAt: true, forkedFrom: true, isRunning: true, agentType: true, visitedAt: true, device: true, status: true, waitingFor: true, contextPercent: true, lastTurn: true, openCall: true };
 async function usageOf(claude) {
   const [model, usage] = await Promise.all([claude.session.model(), claude.session.usage()]);
   const { tokens, window, percent } = usage.context;
@@ -4568,9 +4610,15 @@ function createSessionsClient({ name, claude, report, hookOn, routeOn, permissio
       async send(message) {
         if (message.text.trim() === "")
           throw new Error(`${name}: send needs text.`);
-        if (isHere() && message.as !== Session)
-          return sendHere(message);
-        await act(id(), "send", message, owned);
+        if (message.as === Session && isHere())
+          throw new Error(`${name}: session ${id()} cannot send as itself to itself.`);
+        if (message.as === Session && current.id === "")
+          throw new Error(`${name}: as: Session sends from the session the code runs in, and a cmod run script runs in none.`);
+        if (isHere()) {
+          await sendHere(message);
+          return { state: "delivered" };
+        }
+        return await act(id(), "send", message, owned) ?? { state: "delivered" };
       },
       async end() {
         await act(id(), "end", null, owned);
@@ -4945,13 +4993,16 @@ function jsonOf(text) {
 
 // node_modules/@cmodjs/core/runtime/bound.js
 var current;
+var chains;
 function bind(imports) {
   current = imports;
+  chains?.enter(imports);
 }
 function bound() {
-  if (current === undefined)
+  const imports = chains?.get() ?? current;
+  if (imports === undefined)
     throw new Error("A mod's imports work once its setup runs. Call them from setup or from a hook, never at the top of a module.");
-  return current;
+  return imports;
 }
 
 // node_modules/@cmodjs/core/runtime/engine.js
@@ -5456,6 +5507,12 @@ function fitsOption(declared, value) {
 }
 
 // node_modules/@cmodjs/core/ui/elements.js
+var tableFacts = new WeakMap;
+var plainTerminal = { hasNerdFont: false, theme: "dark" };
+var keyedDrawnIn;
+function drawnIn() {
+  return drawing?.drawnIn ?? keyedDrawnIn ?? plainTerminal;
+}
 var unbuilt = Symbol("an element built outside a render");
 var drawing;
 var lowerings = new Map;
@@ -5468,7 +5525,7 @@ function elementNamed(name, props) {
 }
 function drawWith(table, draw, markdown) {
   const outer = drawing;
-  const current = { table, markdown };
+  const current = { table, markdown, drawnIn: tableFacts.get(table) ?? plainTerminal };
   drawing = current;
   try {
     return built(current, draw());
@@ -5498,11 +5555,14 @@ function built(current, value) {
 }
 function drawKeyed(keyPrefix, draw) {
   const outer = drawing;
+  const outerDrawnIn = keyedDrawnIn;
+  keyedDrawnIn = outer?.drawnIn ?? keyedDrawnIn;
   drawing = undefined;
   try {
     return keyed(draw(), keyPrefix);
   } finally {
     drawing = outer;
+    keyedDrawnIn = outerDrawnIn;
   }
 }
 function keyed(value, keyPrefix) {
@@ -5564,7 +5624,7 @@ function drawsFocusable(data, key) {
     return true;
   return Object.values(fields).some((each) => drawsFocusable(each, key));
 }
-function forClaudeCode(table, surface, open) {
+function forClaudeCode(table, surface, open, facts = {}) {
   const { Button: button, Link: link, Image: image, Svg: svg, Raster: raster } = table;
   const opening = (props) => {
     const { href, ...rest } = props;
@@ -5577,7 +5637,9 @@ function forClaudeCode(table, surface, open) {
     return button({ ...rest, onPress: (press) => open(href, press) });
   };
   const named = (draw) => ({ label, ...rest }) => draw({ alt: label, ...rest });
-  return { ...table, Button: opening, Image: named(image), Svg: named(svg), Raster: ({ label, ...rest }) => raster(rest) };
+  const resolved = { ...table, Button: opening, Image: named(image), Svg: named(svg), Raster: ({ label, ...rest }) => raster(rest) };
+  tableFacts.set(resolved, surface === "terminal" ? { ...plainTerminal, ...facts } : plainTerminal);
+  return resolved;
 }
 var Box = element("Box");
 var Text = element("Text");
@@ -5649,6 +5711,7 @@ var components = {
   [Working]: "Spinner",
   [TurnEnd2]: "TurnDuration"
 };
+var modComponents = ["AbovePrompt", "Pane", ...new Set(Object.values(components))];
 function componentOf(kind) {
   return typeof kind === "string" && Object.hasOwn(components, kind) ? components[kind] : undefined;
 }
@@ -5731,7 +5794,7 @@ function inheriting(props, draw, laterKey = laterKeys(props.key)) {
 function threw(error) {
   return `threw, so Claude Code draws its own: ${messageOf(error)}`;
 }
-async function drawComponent(table, draw, drawDefault) {
+async function drawComponent(table, draw, drawDefault, markdown) {
   const calls = [];
   let first;
   try {
@@ -5739,7 +5802,7 @@ async function drawComponent(table, draw, drawDefault) {
       const drawing = table.Box({});
       calls.push({ given: props, drawing });
       return drawing;
-    }));
+    }), markdown);
   } catch (error) {
     return { failure: threw(error) };
   }
@@ -5750,7 +5813,7 @@ async function drawComponent(table, draw, drawDefault) {
   let used = 0;
   let second;
   try {
-    second = drawWith(table, () => draw(() => pieces[used++] ?? Box({})));
+    second = drawWith(table, () => draw(() => pieces[used++] ?? Box({})), markdown);
   } catch (error) {
     return { failure: threw(error) };
   }
@@ -5759,23 +5822,25 @@ async function drawComponent(table, draw, drawDefault) {
   return { drawing: second, isClaudesRow: whole >= 0 };
 }
 function drawPieces(pieces, place) {
-  const spaced = pieces.map(({ drawing, isClaudesRow }, index) => (index > 0 || place === "inReply") && !isClaudesRow ? Box({ marginTop: 1, children: drawing }) : drawing);
+  const spaced = pieces.map(({ drawing, isClaudesRow }, index) => (index > 0 || place === "inReply") && !isClaudesRow ? Box({ marginTop: 1, flexDirection: "column", children: drawing }) : drawing);
   const column = (drawings) => Box({ flexDirection: "column", children: drawings });
   const [opening, ...rest] = spaced;
   if (place !== "opensReply" || opening === undefined)
     return column(spaced);
   if (pieces[0]?.isClaudesRow !== true)
-    return Box({ children: [Box({ minWidth: 2, children: Text({ color: "text", children: bullet }) }), column(spaced)] });
+    return Box({ children: [Box({ minWidth: 2, children: Text({ color: "text", children: bullet }) }), Box({ flexDirection: "column", flexGrow: 1, children: spaced })] });
   return column([opening, Box({ paddingLeft: 2, children: column(rest) })]);
 }
 function merged(updates) {
   const parts = updates.findLast((update) => update.parts !== undefined)?.parts;
   const requests = updates.flatMap((update) => update.requests ?? []);
   const isRedrawn = updates.some((update) => update.redraw === true);
+  const changed = [...new Set(updates.flatMap((update) => update.changed ?? []))];
   const isStart = updates.some((update) => update.isStart === true);
-  return { ...parts === undefined ? {} : { parts }, ...isRedrawn ? { redraw: true } : {}, ...requests.length === 0 ? {} : { requests }, ...isStart ? { isStart } : {} };
+  return { ...parts === undefined ? {} : { parts }, ...isRedrawn ? { redraw: true } : {}, ...changed.length === 0 ? {} : { changed }, ...requests.length === 0 ? {} : { requests }, ...isStart ? { isStart } : {} };
 }
 var keptDrawInputs = 200;
+var tellGapMs = 100;
 function createUi({ name, claude, router, report, announce, mod, borrowed, nextDraw, provided }) {
   const panes = new Map;
   const paneLogs = new Map;
@@ -5818,6 +5883,7 @@ function createUi({ name, claude, router, report, announce, mod, borrowed, nextD
   let collected;
   let collecting = 0;
   let queued;
+  let isCooling = false;
   const partList = () => {
     const provides = [...provided(), ...markdownRenders.size > 0 ? [styleInterface] : []];
     return {
@@ -5841,57 +5907,71 @@ function createUi({ name, claude, router, report, announce, mod, borrowed, nextD
     const drawn = render();
     return drawn === undefined ? null : elementData(drawn, (run) => handlers.push(run) - 1);
   };
-  const isAnyDrawingChanged = () => {
-    for (const [key, inputs] of latestDraws) {
-      if (key === "markdown")
-        continue;
-      for (const sent of inputs.values()) {
-        const handlers = [];
-        try {
-          if (JSON.stringify(treeOf(sent.render, handlers)) !== sent.tree)
-            return true;
-        } catch (error) {
-          claude.ui.warn(`drawing:${key}`, `${name}: the ${key} drawing threw, so the cmod plugin asks for it again: ${messageOf(error)}`);
+  const isDrawingChanged = (key, inputs) => {
+    const unchanged = [];
+    for (const sent of inputs.values()) {
+      const handlers = [];
+      try {
+        if (JSON.stringify(treeOf(sent.render, handlers)) !== sent.tree)
           return true;
-        }
-        const latest = sent.draws.at(-1);
-        if (latest !== undefined && draws.has(latest))
-          draws.set(latest, { id: key, handlers });
+      } catch (error) {
+        claude.ui.warn(`drawing:${key}`, `${name}: the ${key} drawing threw, so the cmod plugin asks for it again: ${messageOf(error)}`);
+        return true;
       }
+      unchanged.push([sent, handlers]);
+    }
+    for (const [sent, handlers] of unchanged) {
+      const latest = sent.draws.at(-1);
+      if (latest !== undefined && draws.has(latest))
+        draws.set(latest, { id: key, handlers });
     }
     return false;
   };
-  const withNeededRedraw = ({ redraw, ...update }) => redraw === true && isAnyDrawingChanged() ? { ...update, redraw } : update;
+  const changedParts = () => [...latestDraws].filter(([key, inputs]) => key !== "markdown" && isDrawingChanged(key, inputs)).map(([key]) => key.slice(key.indexOf(":") + 1));
+  const withChangedParts = ({ redraw, ...update }) => {
+    if (redraw !== true)
+      return update;
+    const changed = changedParts();
+    return changed.length === 0 ? update : { ...update, redraw, changed };
+  };
+  const tell = async (needed, isAsked) => {
+    if (Object.keys(needed).length === 0)
+      return;
+    const input = { ...needed, ...isAsked ? { isAsked: true } : {} };
+    return claude.cmod.call({ to: cmodPluginName, method: partMethods.changed, input }).then((answer) => {
+      if (isAsked && input.requests !== undefined && !(isObject(answer) && answer["isHeld"] === true))
+        unheldRequests += 1;
+      if (isObject(answer) && name !== cmodPluginName)
+        hear(answer["stylers"], false);
+    }, (error) => {
+      claude.ui.warn("parts:tell", `${name}: the cmod plugin did not hear about its widgets, views, and pages: ${messageOf(error)}`);
+    });
+  };
+  const tellQueued = async () => {
+    const needed = withChangedParts(merged(queued ?? []));
+    queued = undefined;
+    if (needed.changed !== undefined) {
+      isCooling = true;
+      claude.clock.after(tellGapMs, () => {
+        isCooling = false;
+        if (queued !== undefined)
+          tellQueued();
+      });
+    }
+    await tell(needed, false);
+  };
   const send = (update) => {
     if (collected !== undefined)
       return void collected.push(update);
     if (beforeStart !== undefined)
       return void beforeStart.push(update);
-    const isAsked = askedDepth > 0;
-    if (queued !== undefined && !isAsked)
-      return void queued.push(update);
-    const batch = [update];
-    if (!isAsked)
-      queued = batch;
-    const tell = async () => {
-      if (queued === batch)
-        queued = undefined;
-      const needed = withNeededRedraw(merged(batch));
-      if (Object.keys(needed).length === 0)
-        return;
-      const input = { ...needed, ...isAsked ? { isAsked: true } : {} };
-      return claude.cmod.call({ to: cmodPluginName, method: partMethods.changed, input }).then((answer) => {
-        if (isAsked && input.requests !== undefined && !(isObject(answer) && answer["isHeld"] === true))
-          unheldRequests += 1;
-        if (isObject(answer) && name !== cmodPluginName)
-          hear(answer["stylers"], false);
-      }, (error) => {
-        claude.ui.warn("parts:tell", `${name}: the cmod plugin did not hear about its widgets, views, and pages: ${messageOf(error)}`);
-      });
-    };
-    if (!isAsked)
-      return Promise.resolve().then(tell);
-    const told = tell().finally(() => askedCalls.delete(told));
+    if (askedDepth === 0) {
+      if (queued !== undefined)
+        return void queued.push(update);
+      queued = [update];
+      return isCooling ? undefined : Promise.resolve().then(tellQueued);
+    }
+    const told = tell(withChangedParts(update), true).finally(() => askedCalls.delete(told));
     askedCalls.add(told);
     return told;
   };
@@ -5916,7 +5996,7 @@ function createUi({ name, claude, router, report, announce, mod, borrowed, nextD
     }
     const mine = collected;
     collected = collecting === 0 ? undefined : [];
-    return withNeededRedraw(merged(mine));
+    return withChangedParts(merged(mine));
   };
   const logOnce = (what) => {
     let hasLogged = false;
@@ -5927,13 +6007,13 @@ function createUi({ name, claude, router, report, announce, mod, borrowed, nextD
     };
   };
   const renderOf = (type) => markdownRenders.get(type);
-  const drawnBlock = (piece, at, drawClaudes, keyPrefix, table) => {
+  const drawnBlock = (piece, at, drawClaudes, keyPrefix, nestedIn) => {
     if ("text" in piece)
       return drawClaudes({ text: piece.text });
     const { render, props: block } = piece;
     const draw = () => drawKeyed(keyPrefix, () => render.Component({ ...block, ...at, Default: ({ source = block.source }) => drawClaudes({ text: source }) }));
     try {
-      return table === undefined ? draw() : drawWith(table, draw, drawClaudes);
+      return nestedIn === undefined ? draw() : drawWith(nestedIn.table, draw, nestedIn.markdown);
     } catch (error) {
       render.log(threw(error));
       return drawClaudes({ text: block.source });
@@ -5961,16 +6041,17 @@ function createUi({ name, claude, router, report, announce, mod, borrowed, nextD
     const others = othersFrom(table, at, 0, unkeyedScope);
     if (reader === undefined)
       return stylers.length === 0 ? undefined : others;
-    return (props) => {
+    const styled = (props) => {
       const pieces = reader(props.text, renderOf);
       if (pieces.every((piece) => ("text" in piece)))
         return others(props);
       const scope = props.key ?? unkeyedScope();
       const laterKey = laterKeys(props.key);
       const drawClaudes = inheriting(props, (part) => others(part, laterKey), laterKey);
-      const drawings = pieces.map((piece, index) => drawnBlock(piece, at, drawClaudes, `${scope}:${index}:`, table));
+      const drawings = pieces.map((piece, index) => drawnBlock(piece, at, drawClaudes, `${scope}:${index}:`, { table, markdown: inheriting(props, styled, laterKey) }));
       return drawPieces(drawings.map((drawing) => ({ drawing, isClaudesRow: false })), "pane");
     };
+    return styled;
   };
   const markdownDrawing = (text, at) => {
     const pieces = read === undefined ? [] : read(text, renderOf);
@@ -5990,12 +6071,13 @@ function createUi({ name, claude, router, report, announce, mod, borrowed, nextD
       if (pieces.every((piece) => ("text" in piece)))
         return next(e);
       const table = claude.ui.resolve(e);
+      const nested = markdownIn(table, styledAt(e));
       const drawClaudes = (text, isFirst) => next({ ...e, props: pieceProps(e.props, { text }, isFirst) });
       const drawn = await Promise.all(pieces.map(async (piece, index) => {
         if ("text" in piece)
           return { drawing: await drawClaudes(piece.text, index === 0), isClaudesRow: true };
         const { render, props: block } = piece;
-        const component = await drawComponent(table, (Default) => drawKeyed(`${index}:`, () => render.Component({ ...block, ...styledAt(e), id: e.requestId, Default })), ({ source = block.source }, isClaudesRow) => drawClaudes(source, index === 0 && isClaudesRow));
+        const component = await drawComponent(table, (Default) => drawKeyed(`${index}:`, () => render.Component({ ...block, ...styledAt(e), id: e.requestId, Default })), ({ source = block.source }, isClaudesRow) => drawClaudes(source, index === 0 && isClaudesRow), nested);
         if (!("failure" in component))
           return component;
         render.log(component.failure);
@@ -6232,7 +6314,7 @@ function createUi({ name, claude, router, report, announce, mod, borrowed, nextD
       if (e.component !== component)
         return next(e);
       const table = claude.ui.resolve(e);
-      const drawn = await drawComponent(table, (Default) => Component({ ...e.props, ...styledAt(e), id: e.requestId, Default }), (given, isClaudesRow) => next({ ...e, props: pieceProps(e.props, given, isClaudesRow) }));
+      const drawn = await drawComponent(table, (Default) => Component({ ...e.props, ...styledAt(e), id: e.requestId, Default }), (given, isClaudesRow) => next({ ...e, props: pieceProps(e.props, given, isClaudesRow) }), markdownIn(table, styledAt(e)));
       if ("failure" in drawn) {
         log(drawn.failure);
         return next(e);
@@ -6375,7 +6457,7 @@ function createUi({ name, claude, router, report, announce, mod, borrowed, nextD
     changed() {
       if (widgets.size > 0 || parts.size > 0)
         send({ redraw: true });
-      if (panes.size === 0 && styles.size === 0)
+      if (openPanes.size === 0 && styles.size === 0)
         return;
       claude.ui.invalidate("ui.render");
       if (isResizeQueued)
@@ -6428,7 +6510,7 @@ function createInstaller(name, claude, waiting, nextDraw) {
     });
     waiting.show(() => open(true), next);
     if (isOpen) {
-      await send({ redraw: true }).catch(log("the installer did not redraw"));
+      await send({ redraw: true, changed: [installView] }).catch(log("the installer did not redraw"));
     } else {
       isOpen = true;
       await open(false).catch((error) => {
@@ -6442,7 +6524,7 @@ function createInstaller(name, claude, waiting, nextDraw) {
     waitingForShow = [];
     return answer;
   };
-  const redraw = () => void send({ redraw: true }).catch(log("the installer did not redraw"));
+  const redraw = () => void send({ redraw: true, changed: [installView] }).catch(log("the installer did not redraw"));
   const actions = (...buttons) => Box({ gap: 2, flexShrink: 0, children: buttons });
   const dialog = (title, ...children) => Box({ flexDirection: "column", gap: 1, children: [title, ...children] });
   const draw = (props) => {
@@ -6541,7 +6623,7 @@ function createInstaller(name, claude, waiting, nextDraw) {
             } catch (error) {
               notice = { color: "error", text: `The ${step.title} step's isDone failed: ${messageOf(error)}` };
             }
-            await send({ redraw: true });
+            await send({ redraw: true, changed: [installView] });
           };
           return dialog(Text({ children: [Text({ bold: true, children: step.title }), Text({ dimColor: true, children: `  (${index} of ${total})` })] }), body, ...notice === undefined ? [] : [Text({ color: notice.color, wrap: "wrap", children: notice.text })], actions(filledButton({ key: "next", hotkey: "x", variant: "primary", label: index === total ? "Finish" : "Next", onPress: () => void next() }), filledButton({ key: "not-now", hotkey: "n", label: "Not now", onPress: () => answer(false) })));
         }
@@ -7218,12 +7300,6 @@ async function readCombos(claude, configRoot) {
   }
 }
 async function createHotkeys({ name, declared, configRoot, claude, router, answerInput, report }) {
-  if (name === cmodPluginName) {
-    router.add("command.describe", async (e, next) => {
-      const described = await next(e);
-      return e.command.startsWith(hotkeyCommand(e.provider.plugin.replace(/@[^@]*$/, ""), "")) ? { ...described, isHidden: true } : described;
-    });
-  }
   const entries = Object.entries(declared);
   if (entries.length === 0)
     return {};
@@ -7262,27 +7338,102 @@ async function createHotkeys({ name, declared, configRoot, claude, router, answe
   ]));
 }
 
+// node_modules/@cmodjs/core/runtime/drawing-rules.js
+var oncePerKey = new Set(["Input", "Select", "Markdown", "Client", "Raster", "Image"]);
+function refusal(tree, inside) {
+  const seen = new Set;
+  for (const { type, key } of nodesIn(tree, inside)) {
+    if (!oncePerKey.has(type) || typeof key !== "string")
+      continue;
+    if (seen.has(`${type}\x00${key}`))
+      return `${type} "${key}" is drawn twice; each takes its own key`;
+    seen.add(`${type}\x00${key}`);
+  }
+  const [hovering] = hoversOutsideKeys(tree, inside, false);
+  if (hovering === undefined)
+    return;
+  return `${hovering.type}${typeof hovering.key === "string" ? ` "${hovering.key}"` : ""} hover has no Box with a key around it; the nearest keyed Box is what the pointer hovers, or a scope names its group`;
+}
+function insideData(node) {
+  if (typeof node !== "object" || node === null || Array.isArray(node))
+    return;
+  const { $cmodElement: type, props } = node;
+  if (typeof type !== "string")
+    return;
+  const fields = typeof props === "object" && props !== null ? props : {};
+  return { type, key: fields["key"], hover: fields["hover"], children: [fields["children"]].flat(Number.POSITIVE_INFINITY) };
+}
+function* nodesIn(node, inside) {
+  for (const each of [node].flat(Number.POSITIVE_INFINITY)) {
+    const drawn = inside(each);
+    if (drawn === undefined)
+      continue;
+    yield drawn;
+    for (const child of drawn.children)
+      yield* nodesIn(child, inside);
+  }
+}
+function* hoversOutsideKeys(node, inside, isInKeyedBox) {
+  for (const each of [node].flat(Number.POSITIVE_INFINITY)) {
+    const drawn = inside(each);
+    if (drawn === undefined)
+      continue;
+    const isKeyed = isInKeyedBox || drawn.type === "Box" && typeof drawn.key === "string";
+    if (typeof drawn.hover === "object" && drawn.hover !== null && !("scope" in drawn.hover) && !isKeyed)
+      yield drawn;
+    for (const child of drawn.children)
+      yield* hoversOutsideKeys(child, inside, isKeyed);
+  }
+}
+
 // node_modules/@cmodjs/core/runtime/parts.js
+function partOf(input) {
+  const id = input["widget"] ?? input["page"];
+  return typeof id === "string" ? id : undefined;
+}
+var layoutInputs = new Set(["columns", "isFocused", "surface"]);
+function shownAs(mod, input) {
+  const part = Object.entries(input).filter(([key]) => !layoutInputs.has(key)).map(([key, value]) => [key, key === "turn" && isObject(value) && isObject(value["prompt"]) ? value["prompt"]["id"] : value]);
+  return `${mod}\x00${JSON.stringify(part)}`;
+}
 var keptDrawings = 200;
+function remember(kept, key, value) {
+  kept.delete(key);
+  kept.set(key, value);
+  const [oldest] = kept.keys();
+  if (kept.size > keptDrawings && oldest !== undefined)
+    kept.delete(oldest);
+}
 function drawnParts({ claude, report, press }) {
   const drawn = new Map;
   const drawing = new Map;
+  const shownBy = new Map;
+  const lastGood = new Map;
   const generations = new Map;
+  let forgotten = 0;
   const keyOf = (mod, cached) => `${mod}\x00${cached}`;
-  const generationOf = (mod) => generations.get(mod) ?? 0;
+  const generationOf = (mod, part) => Math.max(generations.get(mod) ?? 0, part === undefined ? 0 : generations.get(keyOf(mod, part)) ?? 0);
+  const toldRefusals = new Set;
   return {
     fill(mod, cached, input, name) {
       const key = keyOf(mod, cached);
-      const generation = generationOf(mod);
+      const part = partOf(input);
+      const shown = shownAs(mod, input);
+      remember(shownBy, key, shown);
+      const generation = generationOf(mod, part);
       if (drawn.get(key)?.generation === generation)
         return;
       const keep = (data, failure) => {
-        drawn.delete(key);
-        drawn.set(key, { data, ...failure === undefined ? {} : { failure }, generation });
-        const [oldest] = drawn.keys();
-        if (drawn.size > keptDrawings && oldest !== undefined)
-          drawn.delete(oldest);
-        if (generationOf(mod) !== generation)
+        const rule = data === null ? undefined : refusal(data.tree, insideData);
+        const told = `${mod}\x00${part ?? ""}\x00${rule}`;
+        if (rule !== undefined && !toldRefusals.has(told)) {
+          toldRefusals.add(told);
+          report(`refused:${mod}/${part ?? "markdown"}`, `${name} drew what Claude Code refuses`, new Error(rule));
+        }
+        remember(drawn, key, { data, ...failure === undefined ? {} : { failure }, isRefused: rule !== undefined, generation });
+        if (data !== null && rule === undefined)
+          remember(lastGood, shown, data);
+        if (generationOf(mod, part) !== generation)
           claude.ui.invalidate("ui.render");
       };
       const pending = drawing.get(key) ?? claude.cmod.call({ to: mod, method: partMethods.draw, input }).then((data) => keep(data ?? null), (error) => {
@@ -7297,13 +7448,15 @@ function drawnParts({ claude, report, press }) {
     element(mod, cached, keyPrefix, name, reportId) {
       const key = keyOf(mod, cached);
       const entry = drawn.get(key);
-      if (entry === undefined)
+      const shown = shownBy.get(key) ?? "";
+      if (entry !== undefined)
+        remember(drawn, key, entry);
+      const data = entry !== undefined && entry.data !== null && !entry.isRefused ? entry.data : lastGood.get(shown);
+      if (data === undefined)
         return;
-      drawn.delete(key);
-      drawn.set(key, entry);
-      const { data } = entry;
-      if (data === null || data.tree === null)
-        return;
+      remember(lastGood, shown, data);
+      if (data.tree === null)
+        return null;
       try {
         return elementOf(data.tree, keyPrefix, (handler, args) => press(mod, { draw: data.draw, handler, args }));
       } catch (error) {
@@ -7314,8 +7467,10 @@ function drawnParts({ claude, report, press }) {
     failure(mod, cached) {
       return drawn.get(keyOf(mod, cached))?.failure;
     },
-    forget(mod) {
-      generations.set(mod, generationOf(mod) + 1);
+    forget(mod, ids) {
+      forgotten += 1;
+      for (const key of ids?.map((id) => keyOf(mod, id)) ?? [mod])
+        generations.set(key, forgotten);
     }
   };
 }
@@ -7407,18 +7562,38 @@ function createWatches(claude, report) {
   };
 }
 
-// node_modules/@cmodjs/core/ui/components.js
-var toneColors = { neutral: undefined, info: "suggestion", success: "success", warning: "warning", critical: "error" };
-var textOf2 = (tone) => {
-  const color = toneColors[tone];
-  return color === undefined ? { dimColor: true } : { color };
+// node_modules/@cmodjs/core/ui/palette.js
+var themePalette = {
+  foreground: "text",
+  background: "inverseText",
+  mutedForeground: "inactive",
+  border: "subtle",
+  input: "promptBorder",
+  primary: "claude",
+  accent: "userMessageBackground",
+  info: "suggestion",
+  success: "success",
+  warning: "warning",
+  destructive: "error"
 };
+var ansiPalettes = {
+  "dark-ansi": { ...themePalette, mutedForeground: "ansi:whiteBright", input: "ansi:white", border: "ansi:blackBright" },
+  "light-ansi": { ...themePalette, mutedForeground: "ansi:black", input: "ansi:blackBright", border: "ansi:white" }
+};
+function paletteOf(theme) {
+  return ansiPalettes[theme] ?? themePalette;
+}
+
+// node_modules/@cmodjs/core/ui/components.js
+var palette = () => paletteOf(drawnIn().theme);
+var toneTokens = { info: "info", success: "success", warning: "warning", critical: "destructive" };
+var textOf2 = (tone) => tone === "neutral" ? { dimColor: true } : { color: palette()[toneTokens[tone]] };
 var Tabs = hostComponent("Tabs", ({ tabs, selected, onSelect, children }) => ({
   key: "",
   tabs: tabs.map(({ key, label, hotkey }) => ({ key, label, ...hotkey === undefined ? {} : { hotkey }, isSelected: key === selected, onSelect: () => onSelect(key) })),
   ...children === undefined ? {} : { children }
 }), ({ key: prefix, tabs, children }) => {
-  const row = tabs.map(({ key, label, hotkey, isSelected, onSelect }) => isSelected ? Text({ children: [...hotkey === undefined ? [] : [Text({ color: "claude", children: hotkey }), ": "], Text({ bold: true, underline: true, children: label })] }) : Button({ plain: true, dimColor: true, key: `${prefix}tab:${key}`, ...hotkey === undefined ? {} : { hotkey }, label, onPress: onSelect }));
+  const row = tabs.map(({ key, label, hotkey, isSelected, onSelect }) => isSelected ? Text({ children: [...hotkey === undefined ? [] : [Text({ color: palette().primary, children: hotkey }), ": "], Text({ bold: true, underline: true, children: label })] }) : Button({ plain: true, dimColor: true, key: `${prefix}tab:${key}`, ...hotkey === undefined ? {} : { hotkey }, label, onPress: onSelect }));
   return Box({ flexDirection: "column", gap: 1, children: [Box({ gap: 3, children: row }), children] });
 });
 var Split = hostComponent("Split", ({ children }) => ({ children }), ({ children }) => {
@@ -7431,7 +7606,7 @@ var Panel = hostComponent("Panel", ({ title, description, actions, children }) =
     flexDirection: "column",
     flexGrow: 1,
     children: [
-      Box({ flexDirection: "column", flexGrow: 1, gap: header.length === 0 ? 0 : 1, minWidth: [...title].length + 6, borderStyle: "round", borderColor: "subtle", paddingX: 1, children: [...header, children] }),
+      Box({ flexDirection: "column", flexGrow: 1, gap: header.length === 0 ? 0 : 1, minWidth: [...title].length + 6, borderStyle: "round", borderColor: palette().border, paddingX: 1, children: [...header, children] }),
       Box({ position: "absolute", top: 0, left: 2, children: Text({ bold: true, wrap: "truncate-end", children: ` ${title} ` }) })
     ]
   });
@@ -7445,9 +7620,9 @@ function card(text, isShown) {
     left: 0,
     width: Math.min(text.length + 2, cardColumns),
     ...isShown ? {} : { display: "none", hover: { display: "flex" } },
-    backgroundColor: "text",
+    backgroundColor: palette().foreground,
     paddingX: 1,
-    children: Text({ color: "inverseText", wrap: "wrap", children: text })
+    children: Text({ color: palette().background, wrap: "wrap", children: text })
   });
 }
 var Tooltip = hostComponent("Tooltip", ({ text, children }) => ({ key: "", text, ...children === undefined ? {} : { children } }), ({ key, text, children }) => Box({ key: `${key}tooltip:${text}`, children: [children, card(text, false)] }));
@@ -7466,10 +7641,58 @@ var Pagination = hostComponent("Pagination", ({ page, pages, onPage }) => ({
     onNext === undefined ? Text({ dimColor: true, children: "n: Next" }) : Button({ plain: true, hotkey: "n", label: "Next", onPress: onNext })
   ]
 }));
-var Progress = hostComponent("Progress", ({ value, width = 24, label }) => ({ value: Math.min(Math.max(value, 0), 100), width, ...label === undefined ? {} : { label } }), ({ value, width }) => {
-  const filled = Math.round(value / 100 * width);
-  return Text({ children: [Text({ color: "claude", children: "█".repeat(filled) }), Text({ color: "subtle", children: "░".repeat(width - filled) })] });
+var eighths = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
+var roundedLeft = "";
+var roundedRight = "";
+function filledSections(sections) {
+  let reached = 0;
+  return sections.map((section) => {
+    const filled = Math.min(Math.max(section.value, 0), 100 - reached);
+    reached += filled;
+    return { ...section, value: filled };
+  });
+}
+var Progress = hostComponent("Progress", ({ width = 24, label, buffer, ...given }) => {
+  const sections = "sections" in given ? filledSections(given.sections) : given.tone === undefined ? undefined : filledSections([given]);
+  const value = sections === undefined && "value" in given ? Math.min(Math.max(given.value, 0), 100) : (sections ?? []).reduce((sum, each) => sum + each.value, 0);
+  const buffered = buffer === undefined ? undefined : Math.min(Math.max(buffer, value), 100);
+  return { value, width, ...label === undefined ? {} : { label }, ...sections === undefined ? {} : { sections }, ...buffered === undefined || buffered === value ? {} : { buffer: buffered } };
+}, ({ value, width, sections, buffer }) => {
+  const isRounded = drawnIn().hasNerdFont && width > 2;
+  const colors = palette();
+  const cells = isRounded ? width - 2 : width;
+  const units = cells * eighths.length;
+  let reached = 0;
+  const ends = (sections ?? [{ value }]).map((section) => {
+    reached += section.value;
+    return { end: Math.round(reached / 100 * units), color: "color" in section ? section.color : section.tone === undefined ? colors.primary : section.tone === "neutral" ? colors.mutedForeground : colors[toneTokens[section.tone]] };
+  });
+  const buffered = Math.round((buffer ?? 0) / 100 * units);
+  const colorAt = (unit) => ends.find(({ end }) => unit < end)?.color ?? (unit < buffered ? colors.input : colors.border);
+  const drawn = [];
+  for (let cell = 0;cell < cells; cell++) {
+    const from = cell * eighths.length;
+    const left = colorAt(from);
+    const right = colorAt(from + eighths.length - 1);
+    let edge = 1;
+    while (edge < eighths.length && colorAt(from + edge) === left)
+      edge++;
+    drawn.push(left === right ? { color: left, children: "█" } : { color: left, backgroundColor: right, children: eighths[edge] ?? "█" });
+  }
+  const capped = isRounded ? [{ color: colorAt(0), children: roundedLeft }, ...drawn, { color: colorAt(units - 1), children: roundedRight }] : drawn;
+  return Text({ children: runsOf(capped).map((run) => Text(run)) });
 });
+function runsOf(cells) {
+  const runs = [];
+  for (const cell of cells) {
+    const last = runs.at(-1);
+    if (last !== undefined && last.color === cell.color && last.backgroundColor === cell.backgroundColor && last.children !== roundedLeft && cell.children !== roundedRight)
+      last.children += cell.children;
+    else
+      runs.push({ ...cell });
+  }
+  return runs;
+}
 var List = hostComponent("List", ({ label, children }) => ({ label, ...children === undefined ? {} : { children } }), ({ children }) => Box({ flexDirection: "column", children }));
 var statusOf = (tone) => tone === undefined ? [] : [tone === "off" ? Text({ dimColor: true, children: "○ " }) : Text({ ...textOf2(tone), children: "● " })];
 function treeRow({ key, label, description, leading, trailing, tone, isSelected, depth = 0, isOpen, onToggle, onPress }) {
@@ -7487,7 +7710,7 @@ var ListItem = hostComponent("ListItem", ({ onOpenChange, ...props }) => ({ ...p
     return treeRow(props);
   const shown = [...statusOf(tone), ...leading === undefined ? [] : [Text({ dimColor: true, children: `${leading} ` })], label, ...description === undefined ? [] : [Text({ dimColor: true, children: ` ${description}` })], ...trailing === undefined ? [] : [" ", trailing]];
   if (isSelected === true || onPress === undefined)
-    return Box({ ...isSelected === true ? { backgroundColor: "userMessageBackground" } : {}, paddingX: 1, children: Text({ wrap: "truncate-end", ...isSelected === true ? { bold: true } : {}, children: shown }) });
+    return Box({ ...isSelected === true ? { backgroundColor: palette().accent } : {}, paddingX: 1, children: Text({ wrap: "truncate-end", ...isSelected === true ? { bold: true } : {}, children: shown }) });
   return Box({ paddingX: 1, children: Button({ plain: true, dimColor: true, key, onPress, children: shown }) });
 });
 var Badge = hostComponent("Badge", ({ tone = "neutral", children }) => ({ tone, children }), ({ tone, children }) => Text({ ...textOf2(tone), children }));
@@ -7524,16 +7747,48 @@ var stallTicks = 3;
 var stallMs = 60000;
 var settingsLoadMs = 500;
 var shellTools = ["Bash", "PowerShell"];
+var factsMs = 2000;
+async function roundsBarEnds(claude) {
+  const path = preferencesPath(await cmodStore(claude));
+  const text = await claude.fs.read(path).catch(ifMissing(undefined));
+  return parsePreferences(text === undefined ? undefined : JSON.parse(text), path).roundsBarEnds;
+}
+function followDrawnIn(claude, name) {
+  let facts = { hasNerdFont: false, theme: "dark" };
+  let isNerdFont;
+  let readAt = Number.NEGATIVE_INFINITY;
+  let isReading = false;
+  const read = async (now) => {
+    readAt = now;
+    isNerdFont ??= claude.env.terminal().then(isNerdFontTerminal);
+    const [rounds, rows, isKnown] = await Promise.all([
+      roundsBarEnds(claude).catch((error) => (claude.ui.warn("preferences:read", `${name} rounds its bars only in a terminal it knows: ${messageOf(error)}`), false)),
+      claude.config.list().catch((error) => (claude.ui.warn("config:read", `${name} draws for a theme with full color: ${messageOf(error)}`), [])),
+      isNerdFont
+    ]);
+    const theme = rows.find((row) => row.key === "theme")?.value;
+    const next = { hasNerdFont: rounds || isKnown, theme: typeof theme === "string" ? theme : "dark" };
+    const isChanged = next.hasNerdFont !== facts.hasNerdFont || next.theme !== facts.theme;
+    facts = next;
+    return isChanged;
+  };
+  return {
+    facts: () => facts,
+    read: async () => void await read(await claude.clock.now()),
+    drawn: () => {
+      if (isReading)
+        return;
+      isReading = true;
+      claude.clock.now().then((now) => now - readAt >= factsMs && read(now)).then((isChanged) => isChanged && claude.ui.invalidate("ui.render")).finally(() => void (isReading = false));
+    }
+  };
+}
 async function readPlugin(claude) {
   const { name, root } = claude.plugin;
-  const read = async (path) => {
-    const stat = await claude.fs.stat(path).catch(ifMissing(undefined));
-    return stat?.kind === "file" ? claude.fs.read(path) : undefined;
-  };
-  const manifest = await readJson(read, `${root}/.claude-plugin/plugin.json`);
-  const version = typeof manifest?.version === "string" ? manifest.version : undefined;
-  const store = await cmodStore(claude);
-  const steps = readSteps(await readJson(read, `${root}/package.json`)) ?? {};
+  const read = (path) => claude.fs.read(path).catch(ifMissing(undefined));
+  const [manifest, packageJson, store] = await Promise.all([readJson(read, `${root}/.claude-plugin/plugin.json`), readJson(read, `${root}/package.json`), cmodStore(claude)]);
+  const version = isObject(manifest) && typeof manifest["version"] === "string" ? manifest["version"] : undefined;
+  const steps = readSteps(packageJson) ?? {};
   if (name === cmodPluginName) {
     const installed = await newestCmodVersion(claude);
     return { name, root, version, store, steps, isInstalled: version !== undefined && installed !== undefined && isAtLeast(installed, version), shouldRecord: false };
@@ -7542,8 +7797,9 @@ async function readPlugin(claude) {
   const record = await readRecord(read, store, name);
   if (Object.keys(steps).length === 0)
     return { ...plugin, isInstalled: true, shouldRecord: record?.version !== version };
+  const readStepFile = async (path) => (await claude.fs.stat(path).catch(ifMissing(undefined)))?.kind === "file" ? claude.fs.read(path) : undefined;
   const scripts = await scriptsSha256(steps, {
-    read: (path) => read(`${root}/${path}`),
+    read: (path) => readStepFile(`${root}/${path}`),
     list: (folder) => filesBelow(claude, `${root}/${folder}`)
   });
   if (version === undefined || record?.scriptsSha256 !== scripts)
@@ -7805,20 +8061,19 @@ function createLifecycle(definition, permissionRoutes = () => {
       activeRouter.dispatch("cmod.call", call, async () => ({ deny: `${definition.name} has no method ${call.method}.` })).then((answer) => ("deny" in answer) ? failed(new Error(answer.deny)) : undefined, failed);
     }
     runtime.claude.ui.invalidate("ui.render");
-    if (definition.name === cmodPluginName)
-      runtime.claude.ui.invalidate("command.describe");
     runSteps(active.mod).catch((error) => toastFailure({ id: "cmod:steps", message: "Its installer stopped", error, isCritical: true }));
     const missed = missedSessionStart;
     missedSessionStart = undefined;
     if (missed !== undefined)
-      await replaySessionStart(missed);
-    if (await runtime.claude.store.get(announcedKey) !== undefined) {
-      runtime.toaster.toast.dismiss(installId);
-      return;
-    }
-    await runtime.claude.store.set(announcedKey, { version: plugin.version ?? "" });
-    const { toaster } = runtime;
-    announcementOf(runtime.claude, plugin, added, openSettings).then(({ message, ...options }) => toaster.toast.success(message, { id: installId, duration: announcementMs, ...options })).catch((error) => toastFailure({ id: installId, message: "Could not say what it installed", error }));
+      replaySessionStart(missed);
+    announce(runtime, plugin, added).catch((error) => toastFailure({ id: installId, message: "Could not say what it installed", error }));
+  };
+  const announce = async ({ claude: engine, toaster }, installed, added) => {
+    if (await engine.store.get(announcedKey) !== undefined)
+      return toaster.toast.dismiss(installId);
+    await engine.store.set(announcedKey, { version: installed.version ?? "" });
+    const { message, ...options } = await announcementOf(engine, installed, added, openSettings);
+    toaster.toast.success(message, { id: installId, duration: announcementMs, ...options });
   };
   const replaySessionStart = async (e) => {
     hasHeardSessionStart = true;
@@ -8074,7 +8329,8 @@ ${String(asked.input.session)}`, asked);
     }
     if (event === "classic.UserPromptSubmit" && phase === "active" && !hasHeardSessionStart) {
       const { session_id, transcript_path, cwd } = e;
-      await replaySessionStart({ session_id, transcript_path, cwd, hook_event_name: "SessionStart", source: "resume" });
+      if (session_id === await claude().session.id())
+        await replaySessionStart({ session_id, transcript_path, cwd, hook_event_name: "SessionStart", source: "resume" });
     }
     const answer = router.dispatch(event, e, next, signal);
     const render = e;
@@ -8108,12 +8364,16 @@ ${String(asked.input.session)}`, asked);
       if (runtime !== undefined)
         return;
       const open = (href, press) => void openLink(claudeCalls, href, press.surface).then((done) => done === "copied" && runtime?.toaster.toast.success("Copied the link", { description: "Paste it in your browser." }), (error) => toastFailure({ id: "open-link", message: "Could not open the link", error, isCritical: true }));
+      const drawnFacts = followDrawnIn(claudeCalls, definition.name);
       const naming = {
         ...claudeCalls,
         ui: {
           ...claudeCalls.ui,
           warn: (id, text) => runtime === undefined ? claudeCalls.ui.warn(id, text) : runtime.toaster.warn(id, text),
-          resolve: (e) => forClaudeCode(claudeCalls.ui.resolve(e), e.surface, open)
+          resolve: (e) => {
+            drawnFacts.drawn();
+            return forClaudeCode(claudeCalls.ui.resolve(e), e.surface, open, drawnFacts.facts());
+          }
         },
         session: { ...claudeCalls.session, id: async () => startingSession ?? claudeCalls.session.id() }
       };
@@ -8132,8 +8392,7 @@ ${String(asked.input.session)}`, asked);
       readStarted = read;
       try {
         drawCount = await claudeCalls.clock.now() * drawsPerMs;
-        await programs.refresh();
-        await begin().catch(report);
+        await Promise.all([drawnFacts.read(), programs.refresh().then(() => begin().catch(report))]);
       } finally {
         settleStart();
       }
@@ -8190,11 +8449,11 @@ async function createMod(definition, runtime) {
   const borrowed = (styler, cached, input, scope) => {
     const name = `The markdown style of ${styler}`;
     parts?.fill(styler, cached, input, name)?.then(() => claude.ui.invalidate("ui.render"));
-    return parts?.element(styler, cached, `${styler}/markdown:${scope}:`, name, `markdown:${styler}`);
+    return parts?.element(styler, cached, `${styler}/markdown:${scope}:`, name, `markdown:${styler}`) ?? undefined;
   };
   const provided = createProviders({
     name: definition.name,
-    call: (to, method, input) => claude.cmod.call({ to, method, input }),
+    call: (to, method, input) => new Promise((resolve) => claude.clock.after(0, () => resolve(claude.cmod.call({ to, method, input })))),
     changed: () => area.relisted(),
     after: (ms, run) => claude.clock.after(ms, run),
     report: (error) => report({ id: "interfaces", message: "A provider listener failed", error })
@@ -8251,6 +8510,8 @@ async function createMod(definition, runtime) {
   const settingsListeners = new Set;
   const loadingSettings = [];
   const settingsLoaded = async () => {
+    if (loadingSettings.length === 0)
+      return;
     bind(imports);
     await Promise.all(loadingSettings.splice(0).flatMap((change) => [...settingsListeners].map(async (listener) => {
       try {
@@ -8493,6 +8754,8 @@ async function createMod(definition, runtime) {
   router.add("classic.UserPromptSubmit", async (e, next) => {
     staleCwd = undefined;
     await followSession();
+    if (e.session_id !== await claude.session.id())
+      return next(e);
     const isPerson = e.source === undefined || e.source === "user" || e.source === "sdk";
     await followCurrent(e.session_id, e.session_title || (isPerson && !hasEarlierPrompts && client.sessions.current.title === "" ? firstLine(e.prompt) : undefined)).catch((error) => report({ id: "cmod:current", message: "Kept the details of the session from before", error }));
     return next(e);
@@ -8599,6 +8862,8 @@ async function createMod(definition, runtime) {
     interfaces: provided,
     ...widgets === undefined ? {} : { widgets },
     onServeUnreached: (listener) => conversations?.onUnreached(listener),
+    onStoreChange: (listener) => conversations?.onStoreChange(listener),
+    storeChanged: (part) => conversations?.tellStore(part),
     ...servedParts === undefined ? {} : { parts: servedParts }
   });
   const names = new Set;
@@ -8751,10 +9016,9 @@ async function startMod($, eventInput, passOn) {
       sshConnection: () => $.env.get("SSH_CONNECTION"),
       display: () => $.env.get("DISPLAY"),
       waylandDisplay: () => $.env.get("WAYLAND_DISPLAY"),
-      herdrTerminal: () => $.env.get("HC_TERMINAL_ID"),
-      herdrSocket: () => $.env.get("HC_TERMINAL_SOCKET")
+      terminal: async () => ({ program: await $.env.get("TERM_PROGRAM"), ghostty: await $.env.get("GHOSTTY_RESOURCES_DIR"), wezterm: await $.env.get("WEZTERM_EXECUTABLE"), kitty: await $.env.get("KITTY_WINDOW_ID") })
     },
-    device: { read: () => readDevice(claude) },
+    device: { read: async () => readDevice(claude, await cmodStore(claude)) },
     cmod: { call: (input) => $.cmod.call(input) }
   };
   const [, answer] = await settledAfterAbort(Promise.all([lifecycle.start(claude, readPlugin), passOn(eventInput)]), passOn.signal);
@@ -8768,6 +9032,9 @@ function routeFailure(_$, eventInput, passOn) {
 }
 var withCaller = (eventInput, next) => ({ ...eventInput, caller: next.origin.plugin });
 var withoutCaller = (next) => (passed) => next(Object.fromEntries(Object.entries(passed).filter(([key]) => key !== "caller")));
+async function hideHotkey(_$, eventInput, passOn) {
+  return { ...await passOn(eventInput), isHidden: true };
+}
 function routeCallToMod(_$, eventInput, passOn) {
   return lifecycle.route("cmod.call", withCaller(eventInput, passOn), withoutCaller(passOn), passOn.signal);
 }
@@ -8776,7 +9043,7 @@ function routeCallFailure(_$, eventInput, passOn) {
 }
 function registerMod(addHook, definition, options) {
   registerHooks(addHook, definition, options);
-  addHook("ui.render", routeToMod).catch(routeFailure);
+  addHook("ui.render", { component: modComponents }, routeToMod).catch(routeFailure);
 }
 function registerHooks(addHook, definition, options, serve) {
   permissionCheck = undefined;
@@ -8823,6 +9090,10 @@ function registerHooks(addHook, definition, options, serve) {
   addHook("ui.close", routeToMod).catch(routeFailure);
   addHook("cmod.call", { to: definition.name }, routeCallToMod).catch(routeCallFailure);
   addHook("session.compact", routeToMod).catch(routeFailure);
+  const hotkeyCommands = Object.keys(definition.hotkeys ?? {}).map((hotkey) => hotkeyCommand(definition.name, hotkey));
+  if (hotkeyCommands.length > 0) {
+    addHook("command.describe", { command: hotkeyCommands }, hideHotkey).catch(hideHotkey);
+  }
 }
 
 // node_modules/@cmodjs/core/installer.js
@@ -8881,7 +9152,7 @@ var retryWithinMs = 1000;
 function program(options) {
   const { command, environment, singleInstance = false, isService = false, isWebApp = false, processType } = options;
   return ({ mod, announce, reserveName }) => {
-    const { claude, report, spawnCmod, isInstalledCopy, watches, interfaces } = engineOf(mod);
+    const { claude, report, spawnCmod, isInstalledCopy, interfaces } = engineOf(mod);
     const [executable] = command;
     if (executable === undefined)
       throw new Error(`${mod.name}: the program has no command. Name the program on PATH and its arguments, such as ['preview-server', '--port', '0'].`);
@@ -9001,8 +9272,9 @@ function program(options) {
       isFollowing = true;
       if (!isWatching) {
         isWatching = true;
-        watches.add([file], () => following(track(file)));
-        claude.clock.every(leaseCheckMs, () => following(checkLease(file)));
+        const programs = interfaces.serveProvider(programsInterface);
+        programs.onChange({ mod: mod.name, program: ft(executable) }, () => following(track(file)));
+        claude.clock.every(leaseCheckMs, () => following(checkLease(file).then(() => isFollowing && state === "starting" ? track(file) : undefined)));
       }
       await track(file);
     };
@@ -9221,7 +9493,7 @@ function resultOf2(value) {
   return JSON.stringify(value);
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-1gIhXH/release/src/program.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-VlJX0P/release/src/program.ts
 var READY_MS = 1e4;
 var FOLLOW_MS = 1000;
 var programs = new WeakMap;
@@ -9261,7 +9533,7 @@ async function askProgram(mod, path, body) {
   return read;
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-1gIhXH/release/src/agents.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-VlJX0P/release/src/agents.ts
 var AGENT = { type: "string", description: "The agent id, or its first 8 characters." };
 var WAKES = "An idle agent takes the message at once, works, and rests again on its own.";
 function agentTools(mod) {
@@ -9354,9 +9626,12 @@ function agentTools(mod) {
     }),
     tool({
       name: "tell_agent",
-      description: `Send an agent a message wherever it runs: anyhost types it into its terminal and presses Enter, then answers its status and screen once its turn started. The message names this agent as its sender, so the other agent answers with tell_agent when it is done or stuck. A message that starts with / runs that slash command in it, as /exit. An agent waiting at a permission prompt refuses messages until press_keys answers it. ${WAKES}`,
+      description: `Send an agent a message wherever it runs, through cmod's mail between sessions: it reads it as a message from this agent at its next tool call, or as its next prompt once idle, and answers with tell_agent when it is done or stuck. An agent that ended wakes under the same id with its whole conversation, in its own terminal. Answers the mail's id and state. press_keys answers a permission prompt. ${WAKES}`,
       inputSchema: { type: "object", properties: { agent: AGENT, text: { type: "string" } }, required: ["agent", "text"] },
-      execute: ({ agent, text }) => tell(agent, { text, sender: sessions.current.id })
+      execute: async ({ agent, text }) => {
+        const { id } = found(await agentsNow(), agent);
+        return { agent: id, ...await (await sessions.get(id)).send({ type: Prompt, text, as: Session }) };
+      }
     }),
     tool({
       name: "read_agent",
@@ -9475,7 +9750,7 @@ function agentTools(mod) {
   ];
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-1gIhXH/release/src/connect.tsx
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-VlJX0P/release/src/connect.tsx
 var CONNECT_WAIT_MS = 15000;
 var pause = (mod, ms) => new Promise((resolve) => void mod.after(ms, resolve));
 function follow(mod) {
@@ -9625,12 +9900,12 @@ function ConnectingView({ mod, connecting }) {
   }, connecting.error));
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-1gIhXH/release/src/state.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-VlJX0P/release/src/state.ts
 var initialState = {
   memory: { connecting: null, isFollowing: false, joined: null, joining: null, relayState: null, machines: null, isAdding: false, removing: null, problem: null }
 };
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-1gIhXH/release/src/views/machines.tsx
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-VlJX0P/release/src/views/machines.tsx
 function momentOf(iso) {
   const at = new Date(iso);
   const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -9764,7 +10039,7 @@ function MachineList({ mod, machines, removing }) {
   }, "[Cancel]"))))));
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-1gIhXH/release/src/mod.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-VlJX0P/release/src/mod.ts
 var MACHINES_EVERY_MS = 1e4;
 var PROMPT_ASK_MS = 1500;
 var PROMPT_MS = 3000;
@@ -9854,11 +10129,10 @@ var anyhost = defineMod({
         return;
       }, (error) => error instanceof NoAnswer ? undefined : mod.log(`anyhost could not hear this session's change: ${messageOf(error)}`, { level: "warning" }));
     };
-    const adopt = (tasks) => {
-      const changes = tasks.filter((task) => task.isBackground === true).map((task) => ({ op: "parentSession", session: task.id, parent: sessions.current.id }));
-      if (changes.length === 0)
+    const adopt = (task) => {
+      if (task.isBackground !== true)
         return Promise.resolve();
-      return askProgram(mod, "/organize", { changes }).then(() => {
+      return askProgram(mod, "/organize", { changes: [{ op: "parentSession", session: task.id, parent: sessions.current.id }] }).then(() => {
         return;
       }, (error) => error instanceof NoAnswer ? undefined : mod.log(`anyhost could not list this session's background agents as its subagents: ${messageOf(error)}`, { level: "warning" }));
     };
@@ -9867,9 +10141,8 @@ var anyhost = defineMod({
         clearedFrom.set(started.session, ended);
       await check();
       await changed("started");
-      await adopt(await sessions.current.goal.tasks());
     });
-    sessions.current.onTaskStart((task) => adopt([task]));
+    sessions.current.onTaskStart(adopt);
     sessions.current.onSessionEnd((end) => {
       ended = end.session;
       return changed(end.reason === "exit" ? "quit" : "ended");
@@ -9962,7 +10235,7 @@ var anyhost = defineMod({
   }
 });
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-1gIhXH/release/hooks/register.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-VlJX0P/release/hooks/register.ts
 function register(addHook, options) {
   registerMod(addHook, anyhost, options);
 }

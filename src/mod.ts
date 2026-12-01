@@ -99,10 +99,9 @@ export const anyhost = defineMod({
         (error: unknown) => (error instanceof NoAnswer ? undefined : mod.log(`anyhost could not hear this session's change: ${messageOf(error)}`, { level: 'warning' })),
       )
     }
-    const adopt = (tasks: readonly { readonly id: string; readonly isBackground?: true }[]): Promise<void> => {
-      const changes = tasks.filter((task) => task.isBackground === true).map((task) => ({ op: 'parentSession', session: task.id, parent: sessions.current.id }))
-      if (changes.length === 0) return Promise.resolve()
-      return askProgram(mod, '/organize', { changes }).then(
+    const adopt = (task: { readonly id: string; readonly isBackground?: true }): Promise<void> => {
+      if (task.isBackground !== true) return Promise.resolve()
+      return askProgram(mod, '/organize', { changes: [{ op: 'parentSession', session: task.id, parent: sessions.current.id }] }).then(
         () => undefined,
         (error: unknown) => (error instanceof NoAnswer ? undefined : mod.log(`anyhost could not list this session's background agents as its subagents: ${messageOf(error)}`, { level: 'warning' })),
       )
@@ -111,9 +110,8 @@ export const anyhost = defineMod({
       if (started.source === 'clear' && ended !== '' && ended !== started.session) clearedFrom.set(started.session, ended)
       await check()
       await changed('started')
-      await adopt(await sessions.current.goal.tasks())
     })
-    sessions.current.onTaskStart((task) => adopt([task]))
+    sessions.current.onTaskStart(adopt)
     sessions.current.onSessionEnd((end) => {
       ended = end.session
       return changed(end.reason === 'exit' ? 'quit' : 'ended')

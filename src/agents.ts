@@ -1,5 +1,5 @@
 import { tool } from '../node_modules/@cmodjs/core/jobs/tool.js'
-import { sessions, type Mod } from '../node_modules/@cmodjs/core/mod.js'
+import { Prompt, Session, sessions, type Mod } from '../node_modules/@cmodjs/core/mod.js'
 import { askProgram } from './program.js'
 import type { AnyhostState, Machines } from './state.js'
 
@@ -25,7 +25,7 @@ const AGENT = { type: 'string', description: 'The agent id, or its first 8 chara
 const WAKES = 'An idle agent takes the message at once, works, and rests again on its own.'
 
 export function agentTools(mod: Mod<AnyhostState>) {
-  const tell = (agent: string, told: { readonly text?: string; readonly keys?: readonly string[]; readonly lines?: number; readonly messages?: number; readonly skip?: number; readonly sleep?: boolean; readonly sender?: string }): Promise<Told> =>
+  const tell = (agent: string, told: { readonly text?: string; readonly keys?: readonly string[]; readonly lines?: number; readonly messages?: number; readonly skip?: number; readonly sleep?: boolean }): Promise<Told> =>
     askProgram<Told>(mod, '/agents/tell', { session: agent, ...told })
   const agentsNow = async (): Promise<readonly Agent[]> => (await askProgram<{ readonly agents: readonly Agent[] }>(mod, '/agents')).agents
   const found = (agents: readonly Agent[], agent: string): Agent => {
@@ -118,9 +118,12 @@ export function agentTools(mod: Mod<AnyhostState>) {
     }),
     tool({
       name: 'tell_agent',
-      description: `Send an agent a message wherever it runs: anyhost types it into its terminal and presses Enter, then answers its status and screen once its turn started. The message names this agent as its sender, so the other agent answers with tell_agent when it is done or stuck. A message that starts with / runs that slash command in it, as /exit. An agent waiting at a permission prompt refuses messages until press_keys answers it. ${WAKES}`,
+      description: `Send an agent a message wherever it runs, through cmod's mail between sessions: it reads it as a message from this agent at its next tool call, or as its next prompt once idle, and answers with tell_agent when it is done or stuck. An agent that ended wakes under the same id with its whole conversation, in its own terminal. Answers the mail's id and state. press_keys answers a permission prompt. ${WAKES}`,
       inputSchema: { type: 'object', properties: { agent: AGENT, text: { type: 'string' } }, required: ['agent', 'text'] },
-      execute: ({ agent, text }) => tell(agent, { text, sender: sessions.current.id }),
+      execute: async ({ agent, text }) => {
+        const { id } = found(await agentsNow(), agent)
+        return { agent: id, ...(await (await sessions.get(id)).send({ type: Prompt, text, as: Session })) }
+      },
     }),
     tool({
       name: 'read_agent',
