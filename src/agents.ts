@@ -24,10 +24,21 @@ type Told = { readonly machine: string; readonly session: string; readonly statu
 const AGENT = { type: 'string', description: 'The agent id, or its first 8 characters.' } as const
 const WAKES = 'An idle agent takes the message at once, works, and rests again on its own.'
 
+const STARTS_TURN = new Set(['', 'idle'])
+
+const projectOf = ({ repo }: Agent, names: Readonly<Record<string, string>>): string | null => {
+  if (repo === '') return null
+  const path = repo.replace(/\.git$/, '').split(/[/:]/)
+  return names[path.slice(-2).join('/').toLowerCase()] ?? path.at(-1) ?? null
+}
+
+const GONE = new Set(['archived', 'deleted', 'purged'])
+
 export function agentTools(mod: Mod<AnyhostState>) {
   const tell = (agent: string, told: { readonly text?: string; readonly keys?: readonly string[]; readonly lines?: number; readonly messages?: number; readonly skip?: number; readonly sleep?: boolean }): Promise<Told> =>
     askProgram<Told>(mod, '/agents/tell', { session: agent, ...told })
-  const agentsNow = async (): Promise<readonly Agent[]> => (await askProgram<{ readonly agents: readonly Agent[] }>(mod, '/agents')).agents
+  const listNow = (): Promise<{ readonly agents: readonly Agent[]; readonly projectNames: Readonly<Record<string, string>> }> => askProgram(mod, '/agents')
+  const agentsNow = async (): Promise<readonly Agent[]> => (await listNow()).agents
   const found = (agents: readonly Agent[], agent: string): Agent => {
     const matches = agents.filter(({ id }) => id.startsWith(agent))
     if (matches[0] === undefined) throw new Error(`No agent's id begins with ${agent}. list_agents lists them.`)
@@ -70,7 +81,7 @@ export function agentTools(mod: Mod<AnyhostState>) {
         type: 'object',
         properties: {
           limit: { type: 'integer', minimum: 1, description: 'How many to list, 30 by default.' },
-          archived: { type: 'boolean', description: 'List archived agents too.' },
+          archived: { type: 'boolean', description: 'List archived, deleted and purged agents too.' },
           children_of: { type: 'string', description: 'An agent id, its first 8 characters, or `me`: list only the agents it started.' },
         },
       },
@@ -83,7 +94,7 @@ export function agentTools(mod: Mod<AnyhostState>) {
           return agent === '' ? null : { id: agent, title: known?.title ?? '', machine: known === undefined ? '' : known.holder || known.machine }
         }
         return agents
-          .filter((agent) => (archived || agent.state !== 'archived') && (parent === undefined || agent.parent === parent))
+          .filter((agent) => (archived || !GONE.has(agent.state)) && (parent === undefined || agent.parent === parent))
           .slice(0, limit)
           .map(({ id, tool: kind, title, firstPrompt, machine, holder, status, lastActivity, repo, cwd, state, parent: startedBy, source }) => ({
             id,
@@ -118,11 +129,14 @@ export function agentTools(mod: Mod<AnyhostState>) {
     }),
     tool({
       name: 'tell_agent',
-      description: `Send an agent a message wherever it runs, through cmod's mail between sessions: it reads it as a message from this agent at its next tool call, or as its next prompt once idle, and answers with tell_agent when it is done or stuck. An agent that ended wakes under the same id with its whole conversation, in its own terminal. Answers the mail's id and state. press_keys answers a permission prompt. ${WAKES}`,
+      description: `Send an agent a message wherever it runs, through cmod's mail between sessions: it reads it as a message from this agent at its next tool call, or as its next prompt once idle, and answers with tell_agent when it is done or stuck. An agent that ended wakes under the same id with its whole conversation, in its own terminal. Answers whom it reached, by title, project, machine, state and status, the mail id, and startsTurn: true when the agent rests or idles, so the message starts a turn now, and false while it works or waits for the person, so it takes the message within that turn or once it ends. press_keys answers a permission prompt. ${WAKES}`,
       inputSchema: { type: 'object', properties: { agent: AGENT, text: { type: 'string' } }, required: ['agent', 'text'] },
       execute: async ({ agent, text }) => {
-        const { id } = found(await agentsNow(), agent)
-        return { agent: id, ...(await (await sessions.get(id)).send({ type: Prompt, text, as: Session })) }
+        const { agents, projectNames } = await listNow()
+        const reached = found(agents, agent)
+        const { id: mail } = await (await sessions.get(reached.id)).send({ type: Prompt, text, as: Session })
+        const { id, title, machine, holder, state, status } = reached
+        return { agent: id, title, project: projectOf(reached, projectNames ?? {}), machine: holder || machine, state, status, startsTurn: STARTS_TURN.has(status), mail }
       },
     }),
     tool({
@@ -218,7 +232,7 @@ export function agentTools(mod: Mod<AnyhostState>) {
     tool({
       name: 'delete_agent',
       description:
-        'Delete an agent wherever it is held: the machine that holds it stops it, working or not, and deletes its conversation and files there and in R2, so every machine lists it under Deleted. Opening a deleted agent with open_agent brings it back. An agent cannot delete itself.',
+        'Delete an agent on every machine, which stops it, working or not. An agent moves to Deleted, and R2 keeps its whole history, so open_agent brings it back. A subagent is purged instead: its turn-by-turn history leaves R2 and every machine, and its row stays under its parent. An agent cannot delete itself.',
       inputSchema: { type: 'object', properties: { agent: AGENT }, required: ['agent'] },
       execute: async ({ agent }) => {
         const { id } = found(await agentsNow(), agent)

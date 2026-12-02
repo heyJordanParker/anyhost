@@ -9493,7 +9493,7 @@ function resultOf2(value) {
   return JSON.stringify(value);
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-zcfUCL/release/src/program.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-k7FL9W/release/src/program.ts
 var READY_MS = 1e4;
 var FOLLOW_MS = 1000;
 var programs = new WeakMap;
@@ -9533,12 +9533,21 @@ async function askProgram(mod, path, body) {
   return read;
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-zcfUCL/release/src/agents.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-k7FL9W/release/src/agents.ts
 var AGENT = { type: "string", description: "The agent id, or its first 8 characters." };
 var WAKES = "An idle agent takes the message at once, works, and rests again on its own.";
+var STARTS_TURN = new Set(["", "idle"]);
+var projectOf = ({ repo }, names) => {
+  if (repo === "")
+    return null;
+  const path = repo.replace(/\.git$/, "").split(/[/:]/);
+  return names[path.slice(-2).join("/").toLowerCase()] ?? path.at(-1) ?? null;
+};
+var GONE = new Set(["archived", "deleted", "purged"]);
 function agentTools(mod) {
   const tell = (agent, told) => askProgram(mod, "/agents/tell", { session: agent, ...told });
-  const agentsNow = async () => (await askProgram(mod, "/agents")).agents;
+  const listNow = () => askProgram(mod, "/agents");
+  const agentsNow = async () => (await listNow()).agents;
   const found = (agents, agent) => {
     const matches = agents.filter(({ id }) => id.startsWith(agent));
     if (matches[0] === undefined)
@@ -9581,7 +9590,7 @@ function agentTools(mod) {
         type: "object",
         properties: {
           limit: { type: "integer", minimum: 1, description: "How many to list, 30 by default." },
-          archived: { type: "boolean", description: "List archived agents too." },
+          archived: { type: "boolean", description: "List archived, deleted and purged agents too." },
           children_of: { type: "string", description: "An agent id, its first 8 characters, or `me`: list only the agents it started." }
         }
       },
@@ -9593,7 +9602,7 @@ function agentTools(mod) {
           const known = byId.get(agent);
           return agent === "" ? null : { id: agent, title: known?.title ?? "", machine: known === undefined ? "" : known.holder || known.machine };
         };
-        return agents.filter((agent) => (archived || agent.state !== "archived") && (parent === undefined || agent.parent === parent)).slice(0, limit).map(({ id, tool: kind, title, firstPrompt, machine, holder, status, lastActivity, repo, cwd, state, parent: startedBy, source }) => ({
+        return agents.filter((agent) => (archived || !GONE.has(agent.state)) && (parent === undefined || agent.parent === parent)).slice(0, limit).map(({ id, tool: kind, title, firstPrompt, machine, holder, status, lastActivity, repo, cwd, state, parent: startedBy, source }) => ({
           id,
           tool: kind,
           title,
@@ -9626,11 +9635,14 @@ function agentTools(mod) {
     }),
     tool({
       name: "tell_agent",
-      description: `Send an agent a message wherever it runs, through cmod's mail between sessions: it reads it as a message from this agent at its next tool call, or as its next prompt once idle, and answers with tell_agent when it is done or stuck. An agent that ended wakes under the same id with its whole conversation, in its own terminal. Answers the mail's id and state. press_keys answers a permission prompt. ${WAKES}`,
+      description: `Send an agent a message wherever it runs, through cmod's mail between sessions: it reads it as a message from this agent at its next tool call, or as its next prompt once idle, and answers with tell_agent when it is done or stuck. An agent that ended wakes under the same id with its whole conversation, in its own terminal. Answers whom it reached, by title, project, machine, state and status, the mail id, and startsTurn: true when the agent rests or idles, so the message starts a turn now, and false while it works or waits for the person, so it takes the message within that turn or once it ends. press_keys answers a permission prompt. ${WAKES}`,
       inputSchema: { type: "object", properties: { agent: AGENT, text: { type: "string" } }, required: ["agent", "text"] },
       execute: async ({ agent, text }) => {
-        const { id } = found(await agentsNow(), agent);
-        return { agent: id, ...await (await sessions.get(id)).send({ type: Prompt, text, as: Session }) };
+        const { agents, projectNames } = await listNow();
+        const reached = found(agents, agent);
+        const { id: mail } = await (await sessions.get(reached.id)).send({ type: Prompt, text, as: Session });
+        const { id, title, machine, holder, state, status } = reached;
+        return { agent: id, title, project: projectOf(reached, projectNames ?? {}), machine: holder || machine, state, status, startsTurn: STARTS_TURN.has(status), mail };
       }
     }),
     tool({
@@ -9721,7 +9733,7 @@ function agentTools(mod) {
     }),
     tool({
       name: "delete_agent",
-      description: "Delete an agent wherever it is held: the machine that holds it stops it, working or not, and deletes its conversation and files there and in R2, so every machine lists it under Deleted. Opening a deleted agent with open_agent brings it back. An agent cannot delete itself.",
+      description: "Delete an agent on every machine, which stops it, working or not. An agent moves to Deleted, and R2 keeps its whole history, so open_agent brings it back. A subagent is purged instead: its turn-by-turn history leaves R2 and every machine, and its row stays under its parent. An agent cannot delete itself.",
       inputSchema: { type: "object", properties: { agent: AGENT }, required: ["agent"] },
       execute: async ({ agent }) => {
         const { id } = found(await agentsNow(), agent);
@@ -9750,7 +9762,7 @@ function agentTools(mod) {
   ];
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-zcfUCL/release/src/connect.tsx
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-k7FL9W/release/src/connect.tsx
 var CONNECT_WAIT_MS = 15000;
 var pause = (mod, ms) => new Promise((resolve) => void mod.after(ms, resolve));
 function follow(mod) {
@@ -9900,12 +9912,12 @@ function ConnectingView({ mod, connecting }) {
   }, connecting.error));
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-zcfUCL/release/src/state.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-k7FL9W/release/src/state.ts
 var initialState = {
   memory: { connecting: null, isFollowing: false, joined: null, joining: null, relayState: null, machines: null, isAdding: false, removing: null, problem: null }
 };
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-zcfUCL/release/src/views/machines.tsx
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-k7FL9W/release/src/views/machines.tsx
 function momentOf(iso) {
   const at = new Date(iso);
   const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -10039,7 +10051,7 @@ function MachineList({ mod, machines, removing }) {
   }, "[Cancel]"))))));
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-zcfUCL/release/src/mod.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-k7FL9W/release/src/mod.ts
 var MACHINES_EVERY_MS = 1e4;
 var PROMPT_ASK_MS = 1500;
 var PROMPT_MS = 3000;
@@ -10235,7 +10247,7 @@ var anyhost = defineMod({
   }
 });
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-zcfUCL/release/hooks/register.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-k7FL9W/release/hooks/register.ts
 function register(addHook, options) {
   registerMod(addHook, anyhost, options);
 }

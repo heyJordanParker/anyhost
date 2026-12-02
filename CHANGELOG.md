@@ -2,6 +2,19 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.22] - 2026-12-02
+
+### Changed
+- Deleting an agent moves it to Deleted and stops it. Its files stay, R2 keeps its whole history, and Restore or opening it brings it back. Deleted lists only when the filter includes Deleted.
+- Deleting a subagent purges it: its turn-by-turn history leaves R2 and every machine, and its row stays under its parent, with its title, times and last reply.
+- A settled or archived subagent purges by itself 30 days after its last turn. Settings sets 7, 30 or 90 days, or off, and anyhost purge --after does the same. An agent is never purged.
+- Deleting an agent leaves its subagents as they are.
+- anyhost purges prints, without changing anything, the agents the old Delete removed and what the next purge would take.
+- tell_agent answers whom it reached: the agent's title, project, machine, state and status, and whether the message starts a turn there now.
+- The sidebar gets only the agents that changed with each new list, and rebuilds its rows in a step of its own, so a busy day no longer stalls it. It reads Herdr once per redraw, and keeps the list for its next start when it closes.
+- A subagent fold grows and shrinks with the rows below it, so its rows reveal as the card opens and never draw over the next card.
+- An agent stays in its split when it changes folders. Its card lists in the workspace its terminal sits in, and under its folder's project once its terminal ends.
+
 ## [0.11.21] - 2026-12-02
 
 ### Changed
