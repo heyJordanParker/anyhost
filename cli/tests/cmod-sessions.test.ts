@@ -2,7 +2,7 @@ import { expect } from 'bun:test'
 import { test } from './test.ts'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { memoryRelay, type MemoryRelay } from './memory.ts'
+import { memoryRelay } from './memory.ts'
 import { cmodServeOf, hookOn, isUploaded, LAPTOP, logOf, machineFor, OTHER_SESSION, runningOn, runsOn, sentOn, serveOn, SESSION, transcriptsReadOn, withCmod, WORKER } from './program.ts'
 
 type Listed = { readonly id: string; readonly title: string; readonly cwd: string; readonly isRunning: boolean; readonly visitedAt?: string; readonly device?: { readonly id: string; readonly name: string } }
@@ -15,7 +15,7 @@ const MESSAGES = [{ id: 'm1', role: 'user', text: 'Plan the trip' }]
 const USAGE = { model: 'claude-opus-5-5', contextWindow: { tokenCount: 1200 } }
 const transcriptsOf = (line: string): string => line.split(' ')[line.split(' ').indexOf('--transcripts') + 1] ?? ''
 
-type Agents = { readonly agents: readonly { readonly id: string; readonly deleted: boolean }[]; readonly version: string }
+type Agents = { readonly agents: readonly { readonly id: string; readonly deleted: boolean; readonly holder: string }[]; readonly version: string }
 
 async function watchList(socket: string, isDone: (agents: Agents['agents']) => boolean | Promise<boolean>): Promise<void> {
   for (let version = ''; ; ) {
@@ -25,14 +25,14 @@ async function watchList(socket: string, isDone: (agents: Agents['agents']) => b
   }
 }
 
-async function ownSessionOn(relay: MemoryRelay, worker: { readonly env: Record<string, string>; readonly socket: string }): Promise<string> {
+async function ownSessionOn(worker: { readonly env: Record<string, string>; readonly socket: string }): Promise<string> {
   const cwd = join(worker.env['HOME'] ?? '', 'notes')
   mkdirSync(cwd, { recursive: true })
   const transcript = join(worker.env['HOME'] ?? '', '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${OTHER_SESSION}.jsonl`)
   mkdirSync(join(transcript, '..'), { recursive: true })
   writeFileSync(transcript, `{"type":"user","cwd":"${cwd}","sessionId":"${OTHER_SESSION}","message":{"role":"user","content":"Write the notes"}}\n`)
   await hookOn(worker.socket, 'started', cwd, OTHER_SESSION)
-  await watchList(worker.socket, async () => (await relay.claims()).get(OTHER_SESSION) === WORKER.id)
+  await watchList(worker.socket, (agents) => agents.some(({ id, holder }) => id === OTHER_SESSION && holder === WORKER.name))
   return transcript
 }
 
@@ -42,7 +42,7 @@ test("cmod's wake of an ended session anyhost lists here resumes that same sessi
   const cmod = cmodServeOf(worker)
   await serveOn(withCmod(worker.env))
   await cmod.provides('cmod/Sessions')
-  const transcript = await ownSessionOn(relay, worker)
+  const transcript = await ownSessionOn(worker)
   const conversation = readFileSync(transcript, 'utf8')
   const mail = `<cmod-message from="${SESSION}" title="Plan">Go on</cmod-message>`
 
@@ -62,7 +62,7 @@ async function laptopOff() {
   const cmod = cmodServeOf(worker)
   await serveOn(withCmod(worker.env))
   await cmod.provides('cmod/Sessions')
-  await ownSessionOn(relay, worker)
+  await ownSessionOn(worker)
   await hookOn(laptop.socket, 'renamed', laptop.cwd, SESSION, '', 'Plan the trip')
   await watchList(worker.socket, (agents) => agents.some(({ id, deleted }) => id === SESSION && !deleted) && isUploaded(relay, SESSION, 'Plan the trip'))
   await cmod.listen('cmod/Sessions', 'Change')
