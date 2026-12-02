@@ -2,6 +2,15 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.21] - 2026-12-02
+
+### Changed
+- A subagent settles an hour after it came back to the Inbox, whatever the settle setting says.
+- The subagent fold under an agent lists its Working and Inbox subagents. Its last row, Show N more, adds the snoozed, settled and archived ones to every fold, and Show fewer hides them again.
+
+### Fixed
+- One click opens or closes a subagent fold, and it stays that way while the list refreshes. Before, the fold opened, closed again at once and reopened a second later, and opening or closing a shelf did the same.
+
 ## [0.11.20] - 2026-12-02
 
 ### Changed
