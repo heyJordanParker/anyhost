@@ -2,6 +2,19 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.20] - 2026-12-02
+
+### Changed
+- Every agent is in one state: Working, Inbox, Snoozed, Settled or Archived, the newest of its events. The list, the pane and the program read it from one place, so a machine and the sidebar never disagree.
+- Every list sorts by when the agent entered its state, newest first. Needs you sorts with the rest of the Inbox and shows a question icon.
+- Working agents wait on the Working shelf at the bottom of the sidebar at 70% strength, back to full on hover or while shown. Settings has a Working shelf switch that keeps them in the Inbox instead.
+- An agent you showed in the last 5 minutes does not settle by itself.
+- Archiving, settling or snoozing an agent no longer closes its pane. Its Claude Code ends once no screen shows it, and its pane stays as a slot that says Snoozed, Settled or Archived.
+- Archiving an agent leaves its subagents in their own states.
+
+### Fixed
+- Leaving Claude Code with Ctrl+C or Ctrl+D archives the agent, as /exit and closing its pane do.
+
 ## [0.11.19] - 2026-12-01
 
 ### Changed

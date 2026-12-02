@@ -114,7 +114,7 @@ export const anyhost = defineMod({
     sessions.current.onTaskStart(adopt)
     sessions.current.onSessionEnd((end) => {
       ended = end.session
-      return changed(end.reason === 'exit' ? 'quit' : 'ended')
+      return changed(end.reason === 'exit' ? 'quit' : end.reason === 'other' ? 'interrupted' : 'ended')
     })
     sessions.current.onTurnStart((turn) => {
       if (!turn.prompt.text.startsWith('/')) return changed('turnStart', turn.openedAt)

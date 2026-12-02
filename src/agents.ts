@@ -14,7 +14,7 @@ type Agent = {
   readonly lastActivity: string
   readonly repo: string
   readonly cwd: string
-  readonly archived: boolean
+  readonly state: string
   readonly parent: string
   readonly source: string
 }
@@ -65,7 +65,7 @@ export function agentTools(mod: Mod<AnyhostState>) {
     tool({
       name: 'list_agents',
       description:
-        "List the Claude Code and Codex agents of every machine, newest first: id, title, first prompt, the machine that last ran it, the machine that holds it, its status, last activity, repository, folder, whether it is archived, its parent: the agent that started it with start_agent and manages it, and its source: the agent whose conversation it was forked from, each with that agent's title and the machine that holds it, or null. A fork has a source and no parent. The status is working, idle, waiting (at a permission prompt, which press_keys answers), or empty when it runs on no connected machine. tell_agent, read_agent's screen, press_keys and show_agent reach a Codex agent only while it runs in a terminal of herdr-core, and sleep_agent, read_agent's messages, move_agent and open_agent reach Claude Code agents alone. Archived agents are left out unless archived is true. children_of lists only the agents one agent started, `me` the ones this agent started.",
+        "List the Claude Code and Codex agents of every machine, newest first: id, title, first prompt, the machine that last ran it, the machine that holds it, its status, last activity, repository, folder, its state (working, inbox, snoozed, settled or archived), its parent: the agent that started it with start_agent and manages it, and its source: the agent whose conversation it was forked from, each with that agent's title and the machine that holds it, or null. A fork has a source and no parent. The status is working, idle, waiting (at a permission prompt, which press_keys answers), or empty when it runs on no connected machine. tell_agent, read_agent's screen, press_keys and show_agent reach a Codex agent only while it runs in a terminal of herdr-core, and sleep_agent, read_agent's messages, move_agent and open_agent reach Claude Code agents alone. Archived agents are left out unless archived is true. children_of lists only the agents one agent started, `me` the ones this agent started.",
       inputSchema: {
         type: 'object',
         properties: {
@@ -83,9 +83,9 @@ export function agentTools(mod: Mod<AnyhostState>) {
           return agent === '' ? null : { id: agent, title: known?.title ?? '', machine: known === undefined ? '' : known.holder || known.machine }
         }
         return agents
-          .filter((agent) => (archived || !agent.archived) && (parent === undefined || agent.parent === parent))
+          .filter((agent) => (archived || agent.state !== 'archived') && (parent === undefined || agent.parent === parent))
           .slice(0, limit)
-          .map(({ id, tool: kind, title, firstPrompt, machine, holder, status, lastActivity, repo, cwd, archived: isArchived, parent: startedBy, source }) => ({
+          .map(({ id, tool: kind, title, firstPrompt, machine, holder, status, lastActivity, repo, cwd, state, parent: startedBy, source }) => ({
             id,
             tool: kind,
             title,
@@ -96,7 +96,7 @@ export function agentTools(mod: Mod<AnyhostState>) {
             lastActivity,
             repo,
             cwd,
-            archived: isArchived,
+            state,
             parent: named(startedBy),
             source: named(source),
           }))
