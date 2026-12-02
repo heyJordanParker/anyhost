@@ -2358,7 +2358,6 @@ export default class Anyhost extends View {
     this.reported = null;
     this.reportedAt = 0;
     this.moves = new Map(saved("moves", []));
-    this.spacesSeen = new Map();
     this.pulsed = "";
     this.reconciledKey = "";
     this.arrived = 0;
@@ -2417,7 +2416,6 @@ export default class Anyhost extends View {
     if (shared(STICKY) && shownRow?.key !== shared(STICKY)) setShared(STICKY, null);
     this.reportShown(live);
     this.readBranches(cx, model);
-    this.followProjects(model, live);
     this.moveIntoWorkspaces(model, live);
     this.fillShownWorkspace(live);
     this.nameTabs(model);
@@ -2638,25 +2636,6 @@ export default class Anyhost extends View {
       if (!space) continue;
       if (spaceOfTerminal(x.address) === live.activeSpace) shownFrom.push({ terminal: x.address, space: placedSpace(this.onOf(machine) ?? "", space), title: x.title || "a terminal" });
       this.moveTerminal(x.address, { space, tab });
-    }
-    const shown = shownFrom.find((moved) => moved.terminal === live.focusedTerminal) ?? shownFrom[0];
-    if (shown) want(shown);
-  }
-
-  followProjects(model, live) {
-    const placedAt = new Map(live.all.map((x) => [x.address, x.labels?.["herdr.space"]]));
-    const shownFrom = [];
-    for (const c of this.cardsNow().list) {
-      const was = this.spacesSeen.get(c.key);
-      this.spacesSeen.set(c.key, c.space);
-      const r = model.byKey.get(c.key);
-      if (!r?.address || r.isChild || this.moves.has(r.address)) continue;
-      const placed = placedAt.get(r.address);
-      if (!placed || placed === c.space || placed !== (was ?? spaceOf(NONE, ""))) continue;
-      const on = this.onOf(r.machine);
-      if (on === null) continue;
-      if (spaceOfTerminal(r.address) === live.activeSpace) shownFrom.push({ terminal: r.address, space: placedSpace(on, c.space), title: r.title });
-      this.moveTerminal(r.address, { space: c.space, tab: idOf() });
     }
     const shown = shownFrom.find((moved) => moved.terminal === live.focusedTerminal) ?? shownFrom[0];
     if (shown) want(shown);
