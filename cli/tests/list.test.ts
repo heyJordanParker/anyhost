@@ -3,6 +3,8 @@ import { test } from './test.ts'
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { statusOf } from '../src/claude.ts'
+import { changesSince, listingOf, type Agent } from '../src/sessions.ts'
+import { patchedSessions } from '../../herdr/anyhost/lists.js'
 import { memoryRelay, until } from './memory.ts'
 import { anyhostOn, hookOn, isUploaded, LAPTOP, machineFor, OTHER_SESSION, postTo, runningOn, serveOn, SESSION, spawnForTest, temporaryFolder, WORKER, workerOn } from './program.ts'
 
@@ -220,7 +222,7 @@ test('an archive shows in the next list read from what the program wrote, waitin
   expect(tookMs).toBeLessThan(500)
 }, 60_000)
 
-test("a restarted program answers its first list read from the list it gave before, while the relay answers nothing, then moves the version once it read the relay again", async () => {
+test("a restarted program answers its first list read from the list it gave before, while the relay answers nothing, then moves the version once it read the relay again, answering what changed since", async () => {
   const relay = await memoryRelay()
   await runningOn(relay)
   const worker = await workerOn(relay)
@@ -237,9 +239,10 @@ test("a restarted program answers its first list read from the list it gave befo
   expect(kept.agents.map(({ id }) => id)).toContain(SESSION)
   expect(tookMs).toBeLessThan(1000)
   relay.stalled = false
-  const fresh = (await (await fetch(`http://localhost/agents?after=${encodeURIComponent(kept.version)}`, { unix: worker.socket })).json()) as Listed
-  expect(fresh.version).not.toBe(kept.version)
-  expect(fresh.agents.map(({ id }) => id)).toContain(SESSION)
+  const fresh = (await (await fetch(`http://localhost/agents?after=${encodeURIComponent(kept.version)}`, { unix: worker.socket })).json()) as Listed & { readonly since: string; readonly removed: readonly string[] }
+  const changed = new Set([...fresh.agents.map(({ id }) => id), ...fresh.removed])
+  expect([fresh.since, fresh.version === kept.version]).toEqual([kept.version, false])
+  expect([...fresh.agents, ...kept.agents.filter(({ id }) => !changed.has(id))].map(({ id }) => id)).toContain(SESSION)
 }, 60_000)
 
 test('a list read that waits with the version of a program since restarted answers at once, so the sidebar follows the new program without waiting out each read', async () => {
@@ -258,4 +261,41 @@ test('a list read that waits with the version of a program since restarted answe
   await versionOf(before)
 
   expect(Date.now() - started).toBeLessThan(5000)
+}, 60_000)
+
+test('the changes since a listing are the agents added or changed since it, and the ids of the ones gone', () => {
+  const agent = (id: string, title: string): Agent => ({ id, title }) as unknown as Agent
+  const before = [agent('a', 'Plan the trip'), agent('b', 'Book the train'), agent('c', 'Pack')]
+  const now = [agent('a', 'Plan the trip'), agent('b', 'Book the night train'), agent('d', 'Fly home')]
+
+  expect(changesSince(now, listingOf(now), listingOf(before))).toEqual({ agents: [agent('b', 'Book the night train'), agent('d', 'Fly home')], removed: ['c'] })
+})
+
+test('a list read that waits answers what changed since its version, which the pane patches into the newer list, and the whole list to a version this program never gave', async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay)
+  type Patch = { readonly version: string; readonly since?: string; readonly agents: readonly { readonly id: string; readonly title: string }[]; readonly removed?: readonly string[] }
+  const read = async (after?: string): Promise<Patch> => (await (await fetch(`http://localhost/agents${after === undefined ? '' : `?after=${encodeURIComponent(after)}`}`, { unix: laptop.socket })).json()) as Patch
+  const patched = (held: Patch, patch: Patch): Patch => ({ ...patch, agents: patchedSessions(held.agents, patch.agents, patch.removed ?? []) })
+  const byId = ({ agents }: Patch) => [...agents].sort((a, b) => a.id.localeCompare(b.id))
+  const titleOf = ({ agents }: Patch) => agents.find(({ id }) => id === SESSION)?.title
+
+  const before = await read()
+  const unknown = await read('elsewhere.1')
+  appendFileSync(laptop.transcript, `{"type":"custom-title","customTitle":"Trip to Lisbon","sessionId":"${SESSION}"}\n`)
+  await hookOn(laptop.socket, 'renamed', laptop.cwd)
+  const patches: Patch[] = []
+  let held = before
+  let full = await read()
+  while (full.version !== held.version || titleOf(held) !== 'Trip to Lisbon') {
+    const patch = await read(held.version)
+    patches.push(patch)
+    held = patched(held, patch)
+    full = await read()
+  }
+
+  expect([before.since, unknown.since, unknown.agents.map(({ id }) => id)]).toEqual([undefined, undefined, [SESSION]])
+  expect(patches[0]?.since).toBe(before.version)
+  expect(patches.map(({ since }) => since)).toEqual([before.version, ...patches.slice(0, -1).map(({ version }) => version)])
+  expect(byId(held)).toEqual(byId(full))
 }, 60_000)

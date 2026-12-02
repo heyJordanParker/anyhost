@@ -11,7 +11,7 @@ What changed in each version of anyhost, for the people who use it. cmod publish
 - Deleting an agent leaves its subagents as they are.
 - anyhost purges prints, without changing anything, the agents the old Delete removed and what the next purge would take.
 - tell_agent answers whom it reached: the agent's title, project, machine, state and status, and whether the message starts a turn there now.
-- The sidebar spends 39% less time on each new list: it reads Herdr once per redraw while it builds rows, and saves the list for its next start at most every 5 seconds.
+- The sidebar gets only the agents that changed with each new list, and rebuilds its rows in a step of its own, so a busy day no longer stalls it. It reads Herdr once per redraw, and keeps the list for its next start when it closes.
 
 ## [0.11.21] - 2026-12-02
 
