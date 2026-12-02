@@ -36,7 +36,7 @@ export function purgeRefusal(shared: Shared, agent: Agent | undefined, onScreen:
 export const purgesDue = (shared: Shared, agents: readonly Agent[], onScreen: ReadonlySet<string>, now: number): Purge[] =>
   agents
     .filter((agent) => purgeRefusal(shared, agent, onScreen, now) === '')
-    .map(({ id, title, parent, state, lastActivity, machine }) => ({ id, title, parent, state, lastActivity, machine, reason: shared.purgeAsked[id] === undefined ? 'aged' : 'deleted' }))
+    .map(({ id, title, parent, state, lastActivity, machine, holder }) => ({ id, title, parent, state, lastActivity, machine: holder || machine, reason: shared.purgeAsked[id] === undefined ? 'aged' : 'deleted' }))
 
 async function deleteUnder(relay: Relay, session: string, prefix: string): Promise<void> {
   const keys = (await relay.list(prefix)).map(({ key }) => key)

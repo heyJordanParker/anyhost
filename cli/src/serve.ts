@@ -20,9 +20,9 @@ import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiv
 import { connectRelay, isRowsLimit, ROWS_LIMIT, waitAfter, type Login, type Relay, type RelayState, type Written } from './relay.ts'
 import { readSession } from './resume.ts'
 import { HOOK_EVENTS, type AgentStatus, type DeviceRef, type HookEvent, type Routed } from '../../relay/protocol.ts'
-import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listingOf, type Agent, type Agents, type Listing, type ListRead } from './sessions.ts'
-import { purgesDue, type Purge } from './purges.ts'
-import { archive, askPurge, markDeleted, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, stateOf, LEFT_SCREEN_MS, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize } from './shared.ts'
+import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listingOf, listSessions, type Agent, type Agents, type Listing, type ListRead } from './sessions.ts'
+import { hasCopyHere, markOldDeletesOnce, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
+import { archive, askPurge, markDeleted, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, stateOf, LEFT_SCREEN_MS, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
 import { copyT3Marks } from './t3.ts'
 import { codexSessionOf, codexState, familyOf, filesUnder, isCodexRun, transcriptOf, watchedFolders, type Tool } from './transcript.ts'
 
@@ -1061,6 +1061,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     }
   }
   let nextPurges: readonly Purge[] = []
+  let isDeletesMarked = false
   const endUnseen = async (): Promise<void> => {
     const unseen = []
     const terminalOf = sessionTerminals()
@@ -1278,9 +1279,21 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       return before === undefined ? listed : { ...listed, since: after, ...changesSince(listed.agents, listing, before) }
     }
   }
+  const purgeRead = async (): Promise<{ readonly shared: Shared; readonly agents: readonly Agent[]; readonly onScreen: ReadonlySet<string> }> => {
+    const [listed, shared] = await Promise.all([agentsEverywhere(), sharedOf(relay)])
+    return { shared, agents: listed.agents, onScreen: new Set(Object.values(listed.slots)) }
+  }
   const purgesNext = async (): Promise<void> => {
-    const listed = await agentsEverywhere()
-    nextPurges = purgesDue(await sharedOf(relay), listed.agents, new Set(Object.values(listed.slots)), Date.now())
+    if (!isDeletesMarked) {
+      await markOldDeletesOnce(relay, await listSessions(capture))
+      isDeletesMarked = true
+    }
+    const { shared, agents, onScreen } = await purgeRead()
+    const due = purgesDue(shared, agents, onScreen, Date.now())
+    nextPurges = due
+    for (const { id } of due.filter(({ machine }) => machine === device.name)) await purgeSession(capture, id, purgeRead)
+    for (const session of Object.keys(shared.purged)) if (hasCopyHere(capture.db, session)) await purgeHere(capture, session)
+    nextPurges = due.filter(({ machine }) => machine !== device.name)
   }
   const throughRelay = async (work: () => Promise<unknown>): Promise<Response> => {
     const { state } = relay
