@@ -6,7 +6,11 @@ export type Shared = {
   readonly archived: Readonly<Record<string, { readonly archived: boolean; readonly at: string }>>
   readonly settled: Readonly<Record<string, { readonly settled: boolean; readonly at: string }>>
   readonly snoozed: Readonly<Record<string, { readonly until: string; readonly at: string }>>
+  readonly deleted: Readonly<Record<string, { readonly deleted: boolean; readonly at: string }>>
+  readonly purgeAsked: Readonly<Record<string, string>>
+  readonly purged: Readonly<Record<string, string>>
   readonly settleAfterDays: number | null
+  readonly purgeAfterDays: number | null
   readonly projectNames: Readonly<Record<string, string>>
   readonly projectOrder: readonly string[]
   readonly visited: Readonly<Record<string, string>>
@@ -47,7 +51,8 @@ export const windowsKeyOf = (device: string): string => `windows/${device}.json`
 const DAY_MS = 86_400_000
 const SUBAGENT_SETTLE_MS = 3_600_000
 export const SETTLE_MOST_DAYS = 90
-const EMPTY: Shared = { archived: {}, settled: {}, snoozed: {}, settleAfterDays: 7, projectNames: {}, projectOrder: [], visited: {}, lastMachine: '', reach: {}, parents: {}, pinned: {}, pinOrder: [], tags: {}, tagged: {}, stages: [], staged: {}, worktreeOrder: {}, preferences: {} }
+export const PURGE_AFTER_DAYS = [7, 30, 90]
+const EMPTY: Shared = { archived: {}, settled: {}, snoozed: {}, deleted: {}, purgeAsked: {}, purged: {}, settleAfterDays: 7, purgeAfterDays: 30, projectNames: {}, projectOrder: [], visited: {}, lastMachine: '', reach: {}, parents: {}, pinned: {}, pinOrder: [], tags: {}, tagged: {}, stages: [], staged: {}, worktreeOrder: {}, preferences: {} }
 
 const decodedOnce = new WeakMap<Read, Shared>()
 const LISTED_PREFERENCES = ['shelves', 'unfolded', 'closed']
@@ -73,7 +78,9 @@ export const sharedOf = async (relay: Relay): Promise<Shared> => sharedIn((await
 export async function updateObject<T>(relay: Relay, key: string, decode: (answer: Read | undefined) => T, change: (value: T) => T): Promise<T> {
   for (;;) {
     const [answer] = await relay.read([key])
-    const changed = change(decode(answer))
+    const was = decode(answer)
+    const changed = change(was)
+    if (JSON.stringify(changed) === JSON.stringify(was)) return changed
     const put = await relay.runOne({ op: 'put', key, bytes: new TextEncoder().encode(JSON.stringify(changed)), if: answer !== undefined && 'etag' in answer ? { match: answer.etag } : { none: '*' } })
     if (put.status === 200) return changed
   }
@@ -81,7 +88,7 @@ export async function updateObject<T>(relay: Relay, key: string, decode: (answer
 
 export const updateShared = (relay: Relay, change: (shared: Shared) => Shared): Promise<Shared> => updateObject(relay, SHARED_KEY, sharedIn, change)
 
-export type AgentState = 'working' | 'inbox' | 'snoozed' | 'settled' | 'archived'
+export type AgentState = 'working' | 'inbox' | 'snoozed' | 'settled' | 'archived' | 'deleted' | 'purged'
 export type AgentFacts = Pick<IndexedSession, 'id' | 'lastActivity'> & {
   readonly status: AgentStatus | ''
   readonly statusSince: string
@@ -96,8 +103,12 @@ export const LEFT_SCREEN_MS = Number(process.env['ANYHOST_LEFT_SCREEN_MS'] ?? 5 
 const iso = (ms: number): string => new Date(ms).toISOString()
 
 export function stateOf(shared: Shared, agent: AgentFacts, now = Date.now()): Placed {
-  const { archived, settled, snoozed } = { archived: shared.archived[agent.id], settled: shared.settled[agent.id], snoozed: shared.snoozed[agent.id] }
+  const { archived, settled, snoozed, deleted } = { archived: shared.archived[agent.id], settled: shared.settled[agent.id], snoozed: shared.snoozed[agent.id], deleted: shared.deleted[agent.id] }
+  const purgedAt = shared.purged[agent.id] ?? shared.purgeAsked[agent.id]
+  if (purgedAt !== undefined) return { state: 'purged', since: purgedAt, isAsking: false, changesAt: '' }
+  if (deleted?.deleted === true) return { state: 'deleted', since: deleted.at, isAsking: false, changesAt: '' }
   const marks: { readonly state: AgentState; readonly at: string }[] = [
+    ...(deleted === undefined ? [] : [{ state: 'inbox' as const, at: deleted.at }]),
     ...(archived === undefined ? [] : [{ state: archived.archived ? ('archived' as const) : ('inbox' as const), at: archived.at }]),
     ...(settled === undefined ? [] : [{ state: settled.settled ? ('settled' as const) : ('inbox' as const), at: settled.at }]),
     ...(snoozed === undefined ? [] : [{ state: 'snoozed' as const, at: snoozed.at }]),
@@ -121,6 +132,12 @@ const markedNow = (): string => new Date().toISOString()
 
 export const archive = (relay: Relay, session: string, archived: boolean): Promise<Shared> =>
   updateShared(relay, (shared) => ({ ...shared, archived: { ...shared.archived, [session]: { archived, at: markedNow() } } }))
+
+export const markDeleted = (relay: Relay, session: string, deleted: boolean): Promise<Shared> =>
+  updateShared(relay, (shared) => ({ ...shared, deleted: { ...shared.deleted, [session]: { deleted, at: markedNow() } }, ...(deleted ? unpinned(shared, session) : {}) }))
+
+export const askPurge = (relay: Relay, session: string): Promise<Shared> =>
+  updateShared(relay, (shared) => (shared.purgeAsked[session] !== undefined || shared.purged[session] !== undefined ? shared : { ...shared, purgeAsked: { ...shared.purgeAsked, [session]: markedNow() } }))
 
 export const settle = (relay: Relay, session: string, settled: boolean): Promise<Shared> =>
   updateShared(relay, (shared) => ({

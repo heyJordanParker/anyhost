@@ -5,21 +5,24 @@ import { dirname, join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
 import { hookOn, killMachine, LAPTOP, OTHER_SESSION, postTo, runningOn, SESSION, spawnForTest, workerOn } from './program.ts'
 
-test('a delete stops the session and removes its files, every machine lists it as deleted, and opening it brings its conversation back', async () => {
+test('deleting an agent stops it and lists it as Deleted, while its files and its journal in R2 stay, and opening it restores it', async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
-  const listed = async (): Promise<{ readonly deleted: boolean } | undefined> =>
-    ((await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as { agents: { id: string; deleted: boolean }[] }).agents.find(({ id }) => id === SESSION)
+  const listed = async (): Promise<{ readonly deleted: boolean; readonly state: string } | undefined> =>
+    ((await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as { agents: { id: string; deleted: boolean; state: string }[] }).agents.find(({ id }) => id === SESSION)
+  const journal = await relay.keys(`journals/${SESSION}/`)
 
   const deleted = await postTo(laptop.socket, '/agents/delete', { session: SESSION.slice(0, 8) })
-  const whileDeleted = { transcript: existsSync(laptop.transcript), stopped: laptop.claude.signalCode, listed: await listed() }
+  const whileDeleted = { transcript: existsSync(laptop.transcript), stopped: laptop.claude.signalCode, journal: await relay.keys(`journals/${SESSION}/`), listed: await listed() }
   const opened = await postTo(laptop.socket, '/agents/open', { session: SESSION.slice(0, 8) })
+  const restored = await listed()
 
+  expect(journal.length).toBeGreaterThan(0)
   expect(deleted).toEqual({ status: 200, body: { session: SESSION } })
-  expect(whileDeleted).toMatchObject({ transcript: false, stopped: 'SIGTERM', listed: { deleted: true } })
+  expect(whileDeleted).toEqual({ transcript: true, stopped: 'SIGTERM', journal, listed: { ...whileDeleted.listed, deleted: true, state: 'deleted' } })
   expect(opened.status).toBe(200)
   expect(readFileSync(laptop.transcript, 'utf8')).toContain('Plan the trip')
-  expect(await listed()).toMatchObject({ deleted: false })
+  expect([restored?.deleted, restored?.state === 'deleted']).toEqual([false, false])
 }, 60_000)
 
 test('a session whose machine is gone, or that no machine here ever held, is deleted from any machine, and every machine lists it as deleted', async () => {
@@ -38,7 +41,7 @@ test('a session whose machine is gone, or that no machine here ever held, is del
   expect(listed).toMatchObject({ deleted: true })
 }, 120_000)
 
-test("deleting a session deletes its subagents too, so none outlives it on its own in the list", async () => {
+test('deleting a subagent stops it and asks to purge it, while deleting its parent leaves it in a state of its own', async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
   const subagentTranscript = join(dirname(laptop.transcript), `${OTHER_SESSION}.jsonl`)
@@ -48,10 +51,17 @@ test("deleting a session deletes its subagents too, so none outlives it on its o
   await hookOn(laptop.socket, 'started', laptop.cwd, OTHER_SESSION)
   await postTo(laptop.socket, '/organize', { changes: [{ op: 'parentSession', session: OTHER_SESSION, parent: SESSION }] })
 
-  const deleted = await postTo(laptop.socket, '/agents/delete', { session: SESSION })
-  const listed = ((await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as { agents: { id: string; deleted: boolean }[] }).agents.filter(({ id }) => id === SESSION || id === OTHER_SESSION)
+  const statesOf = async (): Promise<readonly string[]> => {
+    const { agents } = (await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as { agents: { id: string; state: string }[] }
+    return [SESSION, OTHER_SESSION].map((session) => agents.find(({ id }) => id === session)?.state ?? '')
+  }
 
-  expect(deleted).toEqual({ status: 200, body: { session: SESSION } })
-  expect({ transcript: existsSync(subagentTranscript), stopped: subagent.signalCode }).toEqual({ transcript: false, stopped: 'SIGTERM' })
-  expect(listed.map(({ id, deleted }) => ({ id, deleted })).sort((a, b) => a.id.localeCompare(b.id))).toEqual([{ id: SESSION, deleted: true }, { id: OTHER_SESSION, deleted: true }])
+  const parentDeleted = await postTo(laptop.socket, '/agents/delete', { session: SESSION })
+  const afterParent = await statesOf()
+  const childDeleted = await postTo(laptop.socket, '/agents/delete', { session: OTHER_SESSION })
+
+  expect([parentDeleted.status, childDeleted.status]).toEqual([200, 200])
+  expect(afterParent[0]).toBe('deleted')
+  expect(afterParent[1] === 'deleted' || afterParent[1] === 'purged').toBe(false)
+  expect({ transcript: existsSync(subagentTranscript), stopped: subagent.signalCode, states: await statesOf() }).toEqual({ transcript: true, stopped: 'SIGTERM', states: ['deleted', 'purged'] })
 }, 60_000)

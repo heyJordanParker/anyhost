@@ -6,7 +6,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { basename, dirname, join } from 'node:path'
 import { MAX_MESSAGE_BYTES } from '../../relay/protocol.ts'
 import {
-  chainOf, changedFiles, CHUNKED_FROM, CODE_PIECE_BYTES, CODE_PIECES, compressHot, continueJournal, decompress, encodeRecord, framesOf, hotKey, isCodePart, isDeleted, journalOf, markUntold, openCapture, openDatabase, QUIET_MS, seal,
+  chainOf, changedFiles, CHUNKED_FROM, CODE_PIECE_BYTES, CODE_PIECES, compressHot, continueJournal, decompress, encodeRecord, framesOf, hotKey, isCodePart, journalOf, markUntold, openCapture, openDatabase, ownIndex, QUIET_MS, seal,
   sealJournal, sealQuiet, sessionsOf, spoolOf, startLineOffsets, untoldOf, uploadSessions, type Problems, type RecordHeader,
 } from '../src/capture.ts'
 import type { Device, MachineRoots } from '../src/device.ts'
@@ -785,7 +785,7 @@ test('a Codex rollout that Codex compresses starts no session when anyhost never
   const replayed = await downloadJournal(capture.relay, SESSION, temporaryFolder(), ({ path }) => path)
   expect([...replayed.files.keys()].filter((path) => path.includes('rollout-'))).toEqual([`${rollout}.zst`])
   expect([...replayed.deleted]).toEqual([rollout])
-  expect(isDeleted(capture.db, SESSION)).toBe(false)
+  expect((await ownIndex(capture)).find(({ id }) => id === SESSION)?.deleted).toBe(false)
 })
 
 test('a Codex session whose rollout Codex already compressed goes up with that rollout, and lists its folder, prompt and last reply from it', async () => {

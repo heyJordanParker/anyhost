@@ -3,7 +3,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { AgentStatus, Delivered, DeviceRef, Message, Offline, Routed } from '../../relay/protocol.ts'
 import type { Activity, Shown } from './activity.ts'
-import { captureAgainFrom, chainOf, changedFiles, checkoutOf, checkoutOfEntry, dropSlot, framesOf, holdHere, slotOf, isDeleted, journalOf, journalPrefix, sealJournal, startCode, stopJournal, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
+import { captureAgainFrom, chainOf, changedFiles, checkoutOf, checkoutOfEntry, dropSlot, framesOf, holdHere, slotOf, journalOf, journalPrefix, sealJournal, startCode, stopJournal, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim, type Placement } from './claims.ts'
 import { claudeStart, pauseCopy, pausedSessions, recordedSessions, resumeArgv, resumedOf, resumeCopy, run, statusOf, statusOfRecord, stopCopy, whenSessions, type OnRecordsChange, type RunningSession } from './claude.ts'
 import { devicesOf, otherMachine } from './device.ts'
@@ -11,9 +11,9 @@ import { askToSleep, hcPath, labelledTerminals, openTerminal, pressKeys, readTer
 import { showTerminal, type Place } from './herdr.ts'
 import type { Relay } from './relay.ts'
 import { cloneMissing, localFolder, restore } from './resume.ts'
-import { agentsOf, titleOfPrompt, type Agent } from './sessions.ts'
+import { agentsOf, titleOfPrompt } from './sessions.ts'
 import { organize, SHARED_KEY, sharedIn, sharedOf } from './shared.ts'
-import { FORK_VERSION, forkedTranscript, lastFolderOf, lastMessageIn, lastTurnOf, messagesOf, ownerOf, transcriptOf, transcriptTailOf, type Tool } from './transcript.ts'
+import { FORK_VERSION, forkedTranscript, lastFolderOf, lastMessageIn, lastTurnOf, messagesOf, transcriptOf, transcriptTailOf, type Tool } from './transcript.ts'
 
 const RUNNING_MS = 60_000
 const IDLE_SETTLES_MS = 2000
@@ -43,8 +43,8 @@ export type MoveHere = {
   readonly terminalNow: (session: string) => string | undefined
 }
 
-type Reply = Extract<Routed, { readonly t: 'told' | 'listed' | 'deleted' | 'forked' }>
-const ANSWER = { tell: 'told', list: 'listed', delete: 'deleted', fork: 'forked' } as const
+type Reply = Extract<Routed, { readonly t: 'told' | 'listed' | 'forked' }>
+const ANSWER = { tell: 'told', list: 'listed', fork: 'forked' } as const
 type Asked = Extract<Routed, { readonly t: keyof typeof ANSWER }>
 type AnswerTo<A extends Asked> = Extract<Delivered, { readonly t: (typeof ANSWER)[A['t']] }> | Offline
 
@@ -764,70 +764,6 @@ export async function statusesElsewhere(capture: Capture): Promise<Map<string, S
 export async function openHere(capture: Capture, asked: string, here: MoveHere): Promise<{ readonly session: string; readonly terminal: string }> {
   const session = await sessionOf(capture, asked)
   return { session, terminal: await terminalOf(capture, session, here, { movesCopy: true }) }
-}
-
-export async function deleteAgent(capture: Capture, asked: string, here: MoveHere): Promise<string> {
-  const { relay, device } = capture
-  const { session, holder } = await heldOf(capture, asked)
-  if (holder === undefined || holder.id === device.id) return await deleteHere(capture, session, here)
-  const answer = await ask(relay, { t: 'delete', id: crypto.randomUUID(), to: holder.id, session }, AbortSignal.timeout(TELL_MS)).catch((error: unknown) => {
-    if (error instanceof DOMException && error.name === 'TimeoutError') throw new Error(`${holder.name}, which holds ${session.slice(0, 8)}, did not answer within ${TELL_MS / 1000} s. An anyhost older than 0.7.3 there does not answer at all.`)
-    throw error
-  })
-  if (answer.t === 'offline') return await deleteHere(capture, session, here)
-  if ('error' in answer) throw new Error(`${holder.name}: ${answer.error}`)
-  return answer.session
-}
-
-export const receiveDelete = async (capture: Capture, asked: Extract<Delivered, { readonly t: 'delete' }>, here: MoveHere): Promise<void> =>
-  replyTo(
-    capture.relay,
-    asked,
-    await deleteHere(capture, asked.session, here).then(
-      (session): Reply => ({ t: 'deleted', id: asked.id, to: asked.from.id, session }),
-      (error: unknown): Reply => ({ t: 'deleted', id: asked.id, to: asked.from.id, error: messageOf(error) }),
-    ),
-  )
-
-async function deleteHere(capture: Capture, asked: string, here: MoveHere): Promise<string> {
-  const { db, device, roots } = capture
-  const session = await sessionOf(capture, asked)
-  if (journalOf(db, session)?.holder !== '') {
-    await restore(capture, session, { take: true, if: { gone: true }, checkouts: here.checkouts }).catch((error: unknown) => {
-      throw error instanceof HeldElsewhere ? new Error(`${error.holder.name} runs ${session.slice(0, 8)} and is connected, so delete it there.`) : error
-    })
-  }
-  const journal = journalOf(db, session)
-  if (journal === undefined) throw new Error(`${session.slice(0, 8)} has no files on ${device.name}.`)
-  await stopCopy(capture, session, 'close')
-  const owned = db.query<{ path: string }, [string]>("select path from files where session = ? and sha256 != ''").all(session).map(({ path }) => path).filter((path) => {
-    const owner = ownerOf(path, roots)
-    return owner !== undefined && 'session' in owner && owner.session === session
-  })
-  for (const path of owned) {
-    await rm(path, { force: true })
-    here.queue(session, journal.tool, path)
-  }
-  await here.flush(session, new AbortController().signal, () => undefined)
-  await writeIndex(capture)
-  return session
-}
-
-export async function deleteOrphans(capture: Capture, agents: readonly Agent[], here: MoveHere): Promise<void> {
-  const { db } = capture
-  const byId = new Map(agents.map((agent) => [agent.id, agent]))
-  const isOrphaned = (agent: Agent): boolean => {
-    const seen = new Set([agent.id])
-    for (let parent = byId.get(agent.parent); parent !== undefined && !seen.has(parent.id); parent = byId.get(parent.parent)) {
-      if (parent.deleted || isDeleted(db, parent.id)) return true
-      seen.add(parent.id)
-    }
-    return false
-  }
-  for (const agent of agents) {
-    if (journalOf(db, agent.id)?.holder !== '' || isDeleted(db, agent.id) || !isOrphaned(agent)) continue
-    await deleteHere(capture, agent.id, here).catch((error: unknown) => console.error(`${stamp()} anyhost could not delete ${agent.id}, whose session was deleted: ${messageOf(error)}`))
-  }
 }
 
 export async function forkAgent(capture: Capture, asked: string, message: string, here: MoveHere): Promise<{ readonly session: string; readonly machine: string }> {

@@ -118,7 +118,7 @@ test("cmod/Sessions reads the messages and usage of a session of a machine that 
   expect(usage).toEqual(USAGE)
 }, 120_000)
 
-test("cmod/Sessions answers each action on a session of a machine that is off as anyhost's own routes do: running it is refused with why, a visit marks it, a delete takes it over and deletes it, and a task on that machine is refused while a task on a machine that is on is not held", async () => {
+test("cmod/Sessions answers each action on a session of a machine that is off as anyhost's own routes do: running it is refused with why, a visit marks it, a delete marks it Deleted where it is, and a task on that machine is refused while a task on a machine that is on is not held", async () => {
   const { relay, worker, cmod, listed, changes, refusal } = await laptopOff()
   const offline = `${LAPTOP.name}, which holds ${SESSION.slice(0, 8)}, is offline. open_agent continues it on another machine.`
   const visitedAt = '2026-11-20T10:00:00.000Z'
@@ -158,5 +158,5 @@ test("cmod/Sessions answers each action on a session of a machine that is off as
   expect(Object.entries(refused).flatMap(([method, { code }]) => (code === NOT_HELD ? [method] : []))).toEqual(['startTaskHere'])
   expect(surfaces).toEqual([])
   expect(visited).toBe(visitedAt)
-  expect(claims.get(SESSION)).toBe(WORKER.id)
+  expect(claims.get(SESSION)).toBe(LAPTOP.id)
 }, 120_000)

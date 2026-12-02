@@ -9,15 +9,17 @@ import { openCapture, type Capture } from './capture.ts'
 import { copySets, movedToKept } from './copies.ts'
 import { forgetClaudeMarkers } from './claude.ts'
 import { connectCloudflare, join, type Connecting, type Progress } from './connect.ts'
-import { cmodDevice, deviceFromEnvironment, forgetRelayLogin, inviteMachine, machinesOf, otherMachine, personOptions, relayLogin, removeMachine, rootsHere, stateFolder } from './device.ts'
+import { cmodDevice, deviceFromEnvironment, devicesOf, forgetRelayLogin, inviteMachine, machinesOf, otherMachine, personOptions, relayLogin, removeMachine, rootsHere, stateFolder } from './device.ts'
 import { doctor } from './doctor.ts'
 import { installHerdr, uninstallHerdr } from './herdr.ts'
 import type { Moving, Told } from './move.ts'
 import { connectRelay } from './relay.ts'
 import { openSession, repoSlug, restoreData, resumeHere } from './resume.ts'
 import { askProgram, PROGRAM_RESTART_MS, serve, serveSocket, work, type JoinedRelay, type Status } from './serve.ts'
-import { agentsOf, type Agents, type ListedSession } from './sessions.ts'
-import { SETTLE_MOST_DAYS, sharedOf } from './shared.ts'
+import { agentsOf, indexesOf, latestSessions, type Agents, type ListedSession } from './sessions.ts'
+import { oldDeletes, purgesDue, withOldDeletes } from './purges.ts'
+import { claimsOf } from './claims.ts'
+import { PURGE_AFTER_DAYS, SETTLE_MOST_DAYS, sharedOf } from './shared.ts'
 
 const USAGE = `anyhost ${plugin.version} keeps every Claude Code and Codex session of every machine in your own Cloudflare account.
 
@@ -293,6 +295,12 @@ async function main(argv: string[]): Promise<number> {
     if ((await askProgram('/settings', { settleAfterDays: days }, PROGRAM_RESTART_MS)) === undefined) throw noProgram()
     return 0
   }
+  if (command === 'purge' && rest.length === 0 && values.after !== undefined) {
+    const days = values.after === 'never' ? null : Number(values.after)
+    if (days !== null && !PURGE_AFTER_DAYS.includes(days)) throw new Error(`anyhost purge --after takes ${PURGE_AFTER_DAYS.join(', ')} days, or never, not ${values.after}.`)
+    if ((await askProgram('/settings', { purgeAfterDays: days }, PROGRAM_RESTART_MS)) === undefined) throw noProgram()
+    return 0
+  }
   if (command === 'snooze' && rest[0] !== undefined && (values.undo === true ? rest.length === 1 : rest.length === 2)) {
     const until = values.undo === true ? null : (rest[1] ?? '')
     if (until !== null && Number.isNaN(Date.parse(until))) throw new Error(`anyhost snooze takes the ISO time the session wakes, such as 2026-11-16T09:00:00.000Z, or --undo, not ${until}.`)
@@ -397,6 +405,26 @@ async function main(argv: string[]): Promise<number> {
     } finally {
       relay.close()
       db.close()
+    }
+    return 0
+  }
+  if (command === 'purges' && rest.length === 0) {
+    const listed = await askProgram<Agents>('/agents')
+    if (listed === undefined) throw noProgram()
+    const device = await cmodDevice()
+    const relay = connectRelay({ login: relayLogin, forget: forgetRelayLogin, device, roots: rootsHere(), isPatient: false })
+    try {
+      const devices = await devicesOf(relay)
+      const [indexes, claims, shared] = await Promise.all([indexesOf(relay, devices.keys()), claimsOf(relay, ''), sharedOf(relay)])
+      const sessions = latestSessions(devices, indexes, new Map([...claims].map(([session, holder]) => [session, holder.id])))
+      const now = Date.now()
+      const deletes = oldDeletes(shared, sessions)
+      const titleOf = (id: string): string => listed.agents.find((agent) => agent.id === id)?.title ?? ''
+      const describe = ({ id, machine, lastActivity }: ListedSession): object => ({ id, title: titleOf(id), parent: shared.parents[id] ?? '', parentTitle: titleOf(shared.parents[id] ?? ''), machine, lastActivity })
+      const purges = purgesDue(withOldDeletes(shared, deletes, new Date(now).toISOString()), listed.agents, new Set(Object.values(listed.slots)), now).map((purge) => ({ ...purge, parentTitle: titleOf(purge.parent) }))
+      console.log(JSON.stringify({ purgeAfterDays: shared.purgeAfterDays, deletes: { agents: deletes.agents.map(describe), subagents: deletes.subagents.map(describe) }, purges }, null, 2))
+    } finally {
+      relay.close()
     }
     return 0
   }

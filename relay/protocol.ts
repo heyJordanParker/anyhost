@@ -108,9 +108,6 @@ export type Routed =
   | { readonly t: 'tell'; readonly id: string; readonly to: string; readonly session: string; readonly text: string; readonly keys: readonly string[]; readonly lines: number; readonly sender: string; readonly messages?: number; readonly skip?: number; readonly sleep?: boolean }
   | { readonly t: 'told'; readonly id: string; readonly to: string; readonly status: AgentStatus; readonly screen: string; readonly messages?: readonly Message[]; readonly terminal?: string }
   | { readonly t: 'told'; readonly id: string; readonly to: string; readonly error: string }
-  | { readonly t: 'delete'; readonly id: string; readonly to: string; readonly session: string }
-  | { readonly t: 'deleted'; readonly id: string; readonly to: string; readonly session: string }
-  | { readonly t: 'deleted'; readonly id: string; readonly to: string; readonly error: string }
   | { readonly t: 'fork'; readonly id: string; readonly to: string; readonly session: string; readonly message: string }
   | { readonly t: 'forked'; readonly id: string; readonly to: string; readonly session: string }
   | { readonly t: 'forked'; readonly id: string; readonly to: string; readonly error: string }

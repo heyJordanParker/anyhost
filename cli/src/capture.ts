@@ -2161,7 +2161,6 @@ function transcriptsIn(db: Database, session?: string): Map<string, TranscriptRo
 const isGone = (transcripts: readonly TranscriptRow[] | undefined): boolean =>
   transcripts !== undefined && transcripts.every(({ kept }) => kept === 0) && !transcripts.some(({ path }) => existsSync(path))
 
-export const isDeleted = (db: Database, session: string): boolean => isGone(transcriptsIn(db, session).get(session))
 
 function indexOf(db: Database): IndexedSession[] {
   const transcripts = transcriptsIn(db)
