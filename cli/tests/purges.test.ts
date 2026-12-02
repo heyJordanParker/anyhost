@@ -1,10 +1,10 @@
 import { expect } from 'bun:test'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { writeIndex, type Capture } from '../src/capture.ts'
 import type { Device, MachineRoots } from '../src/device.ts'
-import { oldDeletes, purgeSession, purgesDue } from '../src/purges.ts'
-import { agentsOf } from '../src/sessions.ts'
+import { markOldDeletesOnce, oldDeletes, purgeSession, purgesDue } from '../src/purges.ts'
+import { agentsOf, listSessions } from '../src/sessions.ts'
 import { askPurge, organize, sharedIn, sharedOf } from '../src/shared.ts'
 import { memoryRelay, type MemoryRelay } from './memory.ts'
 import { captureOn, OTHER_SESSION, SESSION, uploadFiles } from './program.ts'
@@ -91,4 +91,25 @@ test('the sessions the old Delete removed become Deleted agents and subagents to
   const { agents, subagents } = oldDeletes(shared, [removed('a'), removed('b'), removed('d'), { ...removed('c'), deleted: false }])
 
   expect([agents.map(({ id }) => id), subagents.map(({ id }) => id)]).toEqual([['a'], ['b']])
+})
+
+test("the one-time pass marks an agent the old Delete removed as Deleted and its subagent as one to purge, saves shared.json first, and runs once", async () => {
+  const relay = await memoryRelay()
+  const { capture, parent, child } = await family(relay)
+  rmSync(parent)
+  rmSync(child)
+  await uploadFiles(capture, PARENT, parent)
+  await uploadFiles(capture, CHILD, child)
+  await writeIndex(capture)
+  const before = await sharedOf(capture.relay)
+
+  const marked = await markOldDeletesOnce(capture.relay, await listSessions(capture))
+  const states = Object.fromEntries((await agentsOf(capture)).agents.map(({ id, state }) => [id, state]))
+  const saved = sharedIn((await capture.relay.read(['shared.before-deletes.json']))[0])
+  const markedAgain = await markOldDeletesOnce(capture.relay, await listSessions(capture))
+
+  expect([marked.agents.map(({ id }) => id), marked.subagents.map(({ id }) => id)]).toEqual([[PARENT], [CHILD]])
+  expect(states).toEqual({ [PARENT]: 'deleted', [CHILD]: 'purged' })
+  expect(saved).toEqual(before)
+  expect(markedAgain).toEqual({ agents: [], subagents: [] })
 })
