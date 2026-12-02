@@ -3104,7 +3104,19 @@ export default class Anyhost extends View {
               .child(div().flex_1().min_w(0).truncate().text_size(UI.text.caption).text_color(t.dim).child(r.lastSaid || "No reply yet")),
           ),
       )
-      .when(subs.isOpen, (el) => el.pb(UI.space.xs).children(this.subRows(ctx, subs)));
+      .when(subs.isFolded, (el) => el.child(this.foldArea(ctx, r.key, subs, 0)));
+  }
+
+  foldArea(ctx, key, subs, depth) {
+    const padding = depth === 0 ? UI.space.xs : 0;
+    return v_flex()
+      .id(`ah-fold-area-${key}`)
+      .flex_none()
+      .overflow_hidden()
+      .h(subs.isOpen ? subs.height + padding : 0)
+      .transition("height", UI.motion)
+      .children(this.subRows(ctx, subs, depth))
+      .child(div().flex_none().h(padding));
   }
 
   chip(t, name, color, { isOutlined = false, icon = null, remove = null } = {}) {
@@ -3366,7 +3378,7 @@ export default class Anyhost extends View {
               .when(s.subs.isFolded, (row) => row.child(this.subagentFold(t, r, s.subs))),
           ),
         );
-      return s.subs?.isOpen ? [entry, ...this.subRows(ctx, s.subs, depth + 1)] : [entry];
+      return s.subs?.isFolded ? [entry, this.foldArea(ctx, r.key, s.subs, depth + 1)] : [entry];
     });
   }
 
