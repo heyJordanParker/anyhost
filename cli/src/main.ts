@@ -57,7 +57,11 @@ const USAGE = `anyhost ${plugin.version} keeps every Claude Code and Codex sessi
   anyhost organize '<json list>'     change the tags, stages, subagents, project, pin and worktree order and preferences every machine shows: defineTag, dropTag, tagSession, defineStages, stageSession, parentSession (an agent's subagent, or an empty parent to make it an agent of its own), moveProjects, movePins, moveWorktrees (items before an anchor, null for the end), prefer (a key, or one entry of it)
   anyhost visit <session> [--at <time>]
                                      mark a session read on every machine up to now or that ISO time, earlier than its last turn marks it unread
-  anyhost delete <session>           stop a session and delete its files on the machine that holds it; Deleted lists it, and opening it brings it back
+  anyhost delete <session>           stop a session on every machine and list it in Deleted, with R2 keeping its whole history, so opening it brings it back;
+                                     a subagent is purged instead: its turn-by-turn history leaves R2 and every machine
+  anyhost purge --after <days|never>
+                                     purge a subagent by itself once it rests Settled or Archived that many days after its last turn, 7, 30 or 90, or never
+  anyhost purges                     list, changing nothing, the subagents due a purge and the machine that purges each
   anyhost fork <session> [--at <message>] [--open]
                                      copy a Claude Code session's conversation up to a message's uuid, by default its end, into a new session
                                      on the machine that holds it, which uploads only what the copy adds; --open runs the copy here
