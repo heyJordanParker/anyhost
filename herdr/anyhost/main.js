@@ -6,6 +6,7 @@ import { preferenceChange, withPreference } from "./preferences.js";
 
 const REFRESH_MS = 30_000;
 const FOLLOW_MS = 1000;
+const LIST_SAVE_MS = 5000;
 const FINISHED_KEPT_MS = 60_000;
 const TICK_MS = 30_000;
 const LONG_MS = 600_000;
@@ -239,7 +240,6 @@ const anyhost = async (args, timeout = COMMAND_MS, on = null) => {
 };
 const anyhostArgv = (...args) => ["sh", "-c", ANYHOST, "anyhost", ...args];
 const messageOf = (error) => String(error?.message ?? error);
-const nextTask = (cx) => new Promise((resolve) => cx.timer.after(0, () => resolve()));
 const isOlderVersion = (version, than) => {
   const [run, changes] = String(version ?? "").split(".");
   const [thanRun, thanChanges] = String(than ?? "").split(".");
@@ -989,6 +989,7 @@ export default class Anyhost extends View {
     const view = this.kind;
     const t = theme();
     this.isDark = cx.theme().is_dark;
+    this.isLiveStale = true;
     if (SYNCED.has(view)) this.syncSoon(cx);
     this.isDrawing = true;
     const drawn = this.draw(view, t, cx);
@@ -1151,7 +1152,11 @@ export default class Anyhost extends View {
       this.syncSoon(cx);
       if (this.building.next().done) this.building = null;
     }
-    const live = this.liveInputs();
+    if (this.isLiveStale || this.lastLive === undefined) {
+      this.lastLive = this.liveInputs();
+      this.isLiveStale = false;
+    }
+    const live = this.lastLive;
     const opening = JSON.stringify(openingOf());
     const inputs = this.inputsOf(live, this.modelInputsOf(live), opening);
     if (inputs === this.inputs) return;
@@ -1449,18 +1454,27 @@ export default class Anyhost extends View {
       const received = this.received;
       if (received === null) return;
       this.received = null;
-      void this.take(cx, received.listed, received.askedAt, received.readAt);
+      this.take(cx, received.listed, received.askedAt, received.readAt);
       cx.notify();
     });
   }
 
-  async take(cx, listed, askedAt, readAt = Date.now()) {
+  take(cx, listed, askedAt, readAt = Date.now()) {
     const isNew = this.apply(listed, askedAt, readAt);
     if (isNew) this.building = this.cardSteps();
     this.adoptOutbox(cx);
-    if (!isNew) return;
-    await nextTask(cx);
-    save("listed", { listed, readAt, askedAt });
+    if (isNew) this.saveListedSoon(cx, { listed, readAt, askedAt });
+  }
+
+  saveListedSoon(cx, listed) {
+    const isWaiting = this.unsaved !== undefined;
+    this.unsaved = listed;
+    if (isWaiting) return;
+    cx.timer.after(LIST_SAVE_MS, () => {
+      const unsaved = this.unsaved;
+      this.unsaved = undefined;
+      save("listed", unsaved);
+    });
   }
 
   apply(listed, askedAt, readAt) {
