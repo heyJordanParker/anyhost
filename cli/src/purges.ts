@@ -92,11 +92,13 @@ export function withOldDeletes(shared: Shared, { agents, subagents }: OldDeletes
   }
 }
 
-export async function markOldDeletesOnce(relay: Relay, sessions: readonly IndexedSession[]): Promise<OldDeletes> {
-  const [backup, current] = await relay.read([BACKUP_KEY, SHARED_KEY])
+export async function markOldDeletesOnce(relay: Relay, listed: () => Promise<readonly IndexedSession[]>): Promise<OldDeletes> {
+  const [backup] = await relay.read([BACKUP_KEY])
   if (backup !== undefined && backup.status !== 404) return { agents: [], subagents: [] }
+  const [current] = await relay.read([SHARED_KEY])
   const saved = await relay.runOne({ op: 'put', key: BACKUP_KEY, bytes: current !== undefined && 'bytes' in current ? current.bytes : new TextEncoder().encode(JSON.stringify(sharedIn(current))), if: { none: '*' } })
   if (saved.status !== 200) return { agents: [], subagents: [] }
+  const sessions = await listed()
   let marked: OldDeletes = { agents: [], subagents: [] }
   await updateShared(relay, (shared) => {
     marked = oldDeletes(shared, sessions)

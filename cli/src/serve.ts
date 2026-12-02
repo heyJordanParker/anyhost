@@ -17,7 +17,7 @@ import { coreEnvironment, followTerminals, hcPath, isKeptShell, isShown, shownAt
 import { endTerminal, PLACES, type Place } from './herdr.ts'
 import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machines.ts'
 import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiveFork, receiveList, receiveReleased, receiveTell, openHere, resumeInPlace, showAgent, startNew, statusesElsewhere, statusesHere, tell, type MoveHere, type Moving } from './move.ts'
-import { connectRelay, isRowsLimit, ROWS_LIMIT, waitAfter, type Login, type Relay, type RelayState, type Written } from './relay.ts'
+import { connectRelay, isRowsLimit, ROWS_LIMIT, waitAfter, type Login, type Read, type Relay, type RelayState, type Written } from './relay.ts'
 import { readSession } from './resume.ts'
 import { HOOK_EVENTS, type AgentStatus, type DeviceRef, type HookEvent, type Routed } from '../../relay/protocol.ts'
 import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listingOf, listSessions, type Agent, type Agents, type Listing, type ListRead } from './sessions.ts'
@@ -1194,6 +1194,8 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   let listReadAt = 0
   let listReading: Promise<void> | undefined
   let isListReadAgain = false
+  const listedEtags = new Map<string, string>()
+  const etagOf = (read: Read | undefined): string => (read !== undefined && 'etag' in read ? read.etag : '')
   const readList = (keys: readonly string[]): Promise<void> => {
     if (listReading !== undefined) {
       isListReadAgain = true
@@ -1202,10 +1204,14 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     listReading = (async () => {
       do {
         isListReadAgain = false
-        const before = relay.cached(keys)
-        await relay.read(keys)
+        const reads = await relay.read(keys)
         listReadAt = Date.now()
-        if (relay.cached(keys).some((read, at) => before[at] !== undefined && read !== before[at])) sessionsChanged()
+        const changed = keys.filter((key, at) => {
+          const was = listedEtags.get(key)
+          listedEtags.set(key, etagOf(reads[at]))
+          return was !== undefined && was !== etagOf(reads[at])
+        })
+        if (changed.length > 0) sessionsChanged()
       } while (isListReadAgain)
     })().finally(() => (listReading = undefined))
     return listReading
@@ -1248,8 +1254,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   relay.on('written', (written) => announceWrite(written))
   relay.on('stored', ({ key, etag }) => {
-    const kept = relay.cached([key])[0]
-    if ((kept !== undefined && 'etag' in kept && kept.etag === etag) || !listKeys.includes(key)) return
+    if (listedEtags.get(key) === etag || !listKeys.includes(key)) return
     readList(listKeys).catch(readFailed('the session lists'))
   })
   relay.on('statuses', ({ from, statuses, since, background }) => {
@@ -1285,11 +1290,12 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   const purgesNext = async (): Promise<void> => {
     if (!isDeletesMarked) {
-      await markOldDeletesOnce(relay, await listSessions(capture))
+      await markOldDeletesOnce(relay, () => listSessions(capture))
       isDeletesMarked = true
     }
-    const { shared, agents, onScreen } = await purgeRead()
-    const due = purgesDue(shared, agents, onScreen, Date.now())
+    const listed = await agentsEverywhere()
+    const shared = sharedIn(relay.cached([SHARED_KEY])[0])
+    const due = purgesDue(shared, listed.agents, new Set(Object.values(listed.slots)), Date.now())
     nextPurges = due
     for (const { id } of due.filter(({ machine }) => machine === device.name)) await purgeSession(capture, id, purgeRead)
     for (const session of Object.keys(shared.purged)) if (hasCopyHere(capture.db, session)) await purgeHere(capture, session)

@@ -103,10 +103,10 @@ test("the one-time pass marks an agent the old Delete removed as Deleted and its
   await writeIndex(capture)
   const before = await sharedOf(capture.relay)
 
-  const marked = await markOldDeletesOnce(capture.relay, await listSessions(capture))
+  const marked = await markOldDeletesOnce(capture.relay, () => listSessions(capture))
   const states = Object.fromEntries((await agentsOf(capture)).agents.map(({ id, state }) => [id, state]))
   const saved = sharedIn((await capture.relay.read(['shared.before-deletes.json']))[0])
-  const markedAgain = await markOldDeletesOnce(capture.relay, await listSessions(capture))
+  const markedAgain = await markOldDeletesOnce(capture.relay, () => listSessions(capture))
 
   expect([marked.agents.map(({ id }) => id), marked.subagents.map(({ id }) => id)]).toEqual([[PARENT], [CHILD]])
   expect(states).toEqual({ [PARENT]: 'deleted', [CHILD]: 'purged' })

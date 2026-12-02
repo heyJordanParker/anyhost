@@ -5,6 +5,7 @@ What changed in each version of anyhost, for the people who use it. cmod publish
 ## [0.11.23] - 2026-12-02
 
 ### Fixed
+- A mark made on another machine reaches the sidebar at once, even when this machine's backup pass read the shared list first. It no longer waits for the sidebar's next full read.
 - anyhost --help says Delete keeps an agent's history and purges a subagent, and lists anyhost purge --after and anyhost purges.
 
 ## [0.11.22] - 2026-12-02
