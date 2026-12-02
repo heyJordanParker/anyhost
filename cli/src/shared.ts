@@ -45,6 +45,7 @@ export type Organize =
 export const SHARED_KEY = 'shared.json'
 export const windowsKeyOf = (device: string): string => `windows/${device}.json`
 const DAY_MS = 86_400_000
+const SUBAGENT_SETTLE_MS = 3_600_000
 export const SETTLE_MOST_DAYS = 90
 const EMPTY: Shared = { archived: {}, settled: {}, snoozed: {}, settleAfterDays: 7, projectNames: {}, projectOrder: [], visited: {}, lastMachine: '', reach: {}, parents: {}, pinned: {}, pinOrder: [], tags: {}, tagged: {}, stages: [], staged: {}, worktreeOrder: {}, preferences: {} }
 
@@ -108,7 +109,8 @@ export function stateOf(shared: Shared, agent: AgentFacts, now = Date.now()): Pl
   if (agent.status === 'working') return { state: 'working', since: agent.statusSince || agent.turnStartedAt || agent.lastActivity, isAsking: false, changesAt: '' }
   const isAsking = agent.askedAt !== ''
   const returned = [mark?.at ?? '', isAsking ? agent.askedAt : agent.statusSince || agent.lastActivity].reduce((most, each) => (each > most ? each : most))
-  const settleAfter = shared.settleAfterDays === null ? null : shared.settleAfterDays * DAY_MS
+  const parent = shared.parents[agent.id] ?? ''
+  const settleAfter = parent !== '' && parent !== agent.id ? SUBAGENT_SETTLE_MS : shared.settleAfterDays === null ? null : shared.settleAfterDays * DAY_MS
   if (settleAfter === null || agent.isFamilyBusy || shared.pinned[agent.id] !== undefined) return { state: 'inbox', since: returned, isAsking, changesAt: '' }
   const settlesAt = Math.max(Date.parse(returned) + settleAfter, agent.shownAt + LEFT_SCREEN_MS)
   if (settlesAt <= now) return { state: 'settled', since: iso(settlesAt), isAsking: false, changesAt: '' }

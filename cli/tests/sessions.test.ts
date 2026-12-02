@@ -373,6 +373,19 @@ test('an agent a screen showed less than 5 minutes ago stays in the Inbox past i
   expect([snoozed.state, snoozed.changesAt]).toEqual(['snoozed', hoursAgo(-2)])
 })
 
+test('a subagent settles an hour after it came back to the Inbox, whatever settleAfterDays says, while an agent waits its days', () => {
+  const facts = { lastActivity: hoursAgo(2), status: '' as const, statusSince: '', turnStartedAt: '', askedAt: '', isFamilyBusy: false, shownAt: 0 }
+  const shared = { ...sharedIn(undefined), parents: { [idOf(2)]: idOf(1), [idOf(3)]: idOf(1) }, settleAfterDays: null }
+
+  const agent = stateOf(shared, { ...facts, id: idOf(1) }, NOW)
+  const settled = stateOf(shared, { ...facts, id: idOf(2) }, NOW)
+  const fresh = stateOf(shared, { ...facts, id: idOf(3), lastActivity: hoursAgo(0.5) }, NOW)
+
+  expect([agent.state, agent.changesAt]).toEqual(['inbox', ''])
+  expect([settled.state, settled.since]).toEqual(['settled', hoursAgo(1)])
+  expect([fresh.state, fresh.changesAt]).toEqual(['inbox', hoursAgo(-0.5)])
+})
+
 test('a session settles settleAfterDays after the later of its last message and the end of a snooze, and the list says when', async () => {
   const quiet = { lastActivity: hoursAgo(20 * 24) }
 

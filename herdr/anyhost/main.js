@@ -2,6 +2,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { agents, appHome, closeOverlay, exec, focused, hc, home, keys, layout, machines, nextCommand, notify, openOverlay, panes, pickFolder, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window, writeTextFile } from "herdr";
 import { createHash } from "crypto";
+import { preferenceChange, withPreference } from "./preferences.js";
 
 const REFRESH_MS = 30_000;
 const FOLLOW_MS = 1000;
@@ -180,6 +181,8 @@ const MOTION_MOST = 40;
 const FILTER_BODY_MOST = 460;
 const CARD_HEIGHT = UI.space.xs * 2 + UI.height.inline * 3;
 const SUBAGENT_HEIGHT = UI.space.xs * 2 + UI.height.inline * 2;
+const ALL_SUBAGENTS = "allSubagents";
+const LISTED_SUBAGENTS = new Set(["working", "inbox"]);
 const byStateSince = (a, b) => b.stateSinceMs - a.stateSinceMs || byKey(a, b);
 const WORKING_SHELF = "sidebarWorkingShelfEnabled";
 const RESTING_WORDS = { snoozed: "Snoozed", settled: "Settled", archived: "Archived" };
@@ -518,14 +521,6 @@ const entriesOf = (key) => {
   const value = preference(key, {});
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
 };
-const withPreference = (preferences, change, value) => {
-  const [key, entry] = change.slice("pref:".length).split("\0");
-  if (entry === undefined) return value === null ? Object.fromEntries(Object.entries(preferences).filter(([each]) => each !== key)) : { ...preferences, [key]: value };
-  const was = preferences[key];
-  const entries = typeof was === "object" && was !== null && !Array.isArray(was) ? was : {};
-  const next = value === null ? Object.fromEntries(Object.entries(entries).filter(([each]) => each !== entry)) : { ...entries, [entry]: value };
-  return Object.keys(next).length === 0 ? withPreference(preferences, `pref:${key}`, null) : { ...preferences, [key]: next };
-};
 const sendPreference = (change, op, hold = null) => {
   const preferences = withPreference(preferencesOf(), change, op.value);
   if (JSON.stringify(preferences) === JSON.stringify(preferencesOf())) return;
@@ -535,8 +530,8 @@ const sendPreference = (change, op, hold = null) => {
   if (unsent.length > 0) setShared(OUTBOX, Object.fromEntries(Object.entries(outbox).filter(([id]) => !unsent.includes(id))));
   enqueue({ changes: { [change]: { value: op.value } }, run: [{ args: ["organize", JSON.stringify([{ op: "prefer", ...op }])] }], hold });
 };
-const prefer = (key, value) => sendPreference(`pref:${key}`, { key, value });
-const preferEntry = (key, entry, value, hold = null) => sendPreference(`pref:${key}\0${entry}`, { key, entry, value }, hold);
+const prefer = (key, value) => sendPreference(preferenceChange(key), { key, value });
+const preferEntry = (key, entry, value, hold = null) => sendPreference(preferenceChange(key, entry), { key, entry, value }, hold);
 const closedKeys = () =>
   Object.entries(entriesOf("closed"))
     .sort(([, a], [, b]) => b - a)
@@ -1303,7 +1298,7 @@ export default class Anyhost extends View {
   cardDrawnOf(shown, r) {
     const { model, terminal } = shown;
     const subs = this.subsOf(r, model);
-    const drawnSubs = ({ isOpen, rows }) => [isOpen, rows.map(({ id, row, subs, kid }) => (row ? [id, row.title, row.state, row.label, row.since, row.at, row.section, row.isAsleep, row.isOffline, row.isUnread, row.lastSaid, row.address === terminal || row.views.includes(terminal), drawnSubs(subs)] : [id, kid.title, kid.state]))];
+    const drawnSubs = ({ isOpen, rows }) => [isOpen, rows.map(({ id, row, subs, kid, reveal }) => (row ? [id, row.title, row.state, row.label, row.since, row.at, row.section, row.isAsleep, row.isOffline, row.isUnread, row.lastSaid, row.address === terminal || row.views.includes(terminal), drawnSubs(subs)] : kid ? [id, kid.title, kid.state] : [id, reveal]))];
     const tags = r.tags.map((id) => this.data.tags[id]?.name ?? "");
     const extra = JSON.stringify([
       Boolean(r.address) && (r.address === terminal || r.views.includes(terminal)),
@@ -1677,7 +1672,7 @@ export default class Anyhost extends View {
   }
 
   readPreferences() {
-    const seen = JSON.stringify(this.kind === "board" ? [preference("groupBy", "stage")] : [entriesOf("shelves"), entriesOf("unfolded")]);
+    const seen = JSON.stringify(this.kind === "board" ? [preference("groupBy", "stage")] : [entriesOf("shelves"), entriesOf("unfolded"), preference(ALL_SUBAGENTS, false)]);
     if (seen === this.preferencesSeen) return false;
     const isFirst = this.preferencesSeen === undefined;
     this.preferencesSeen = seen;
@@ -3059,7 +3054,7 @@ export default class Anyhost extends View {
               .child(this.harnessIcon(t, r))
               .child(div().min_w(0).truncate().text_size(UI.text.body).when(r.isUnread, (el) => el.font_semibold()).when(!isFaded && !r.isUnread, (el) => el.font_medium()).text_color(isFaded ? t.muted : t.foreground).child(r.title))
               .child(div().flex_1())
-              .when(subs.rows.length > 0, (line) => line.child(this.subagentFold(t, r, subs))),
+              .when(subs.count > 0, (line) => line.child(this.subagentFold(t, r, subs))),
           )
           .child(
             h_flex()
@@ -3216,8 +3211,11 @@ export default class Anyhost extends View {
   }
 
   subsOf(r, model, root = r) {
-    const children = (model.childrenOf.get(r.key) ?? [])
-      .filter((c) => (!c.archived || r.archived) && (!c.deleted || r.deleted))
+    const isAll = preference(ALL_SUBAGENTS, false) === true;
+    const family = (model.childrenOf.get(r.key) ?? []).filter((c) => !c.deleted || r.deleted);
+    const resting = family.filter((c) => !LISTED_SUBAGENTS.has(c.placed)).length;
+    const children = family
+      .filter((c) => isAll || LISTED_SUBAGENTS.has(c.placed))
       .sort(byStateSince)
       .map((c) => {
         const subs = this.subsOf(c, model, root);
@@ -3231,9 +3229,11 @@ export default class Anyhost extends View {
           open: () => run(model.statusOf.has(k.address) ? "pane.focus" : "terminal.peek", { terminal: k.address }),
         }))
       : [];
-    const rows = [...children, ...kids];
-    const isOpen = rows.length > 0 && this.unfolded.has(r.key);
-    return { rows, isOpen, height: isOpen ? rows.reduce((sum, row) => sum + row.height, 0) : 0 };
+    const reveal = resting === 0 ? [] : [{ id: `ah-reveal-${r.key}`, reveal: isAll ? "Show fewer" : `Show ${resting} more`, isAll, height: UI.height.row }];
+    const rows = [...children, ...kids, ...reveal];
+    const count = family.length + kids.length;
+    const isOpen = count > 0 && this.unfolded.has(r.key);
+    return { rows, count, isOpen, height: isOpen ? rows.reduce((sum, row) => sum + row.height, 0) : 0 };
   }
 
   showSubagent(cx, parent, r) {
@@ -3255,7 +3255,7 @@ export default class Anyhost extends View {
   }
 
   subagentFold(t, r, subs) {
-    const count = subs.rows.length;
+    const { count } = subs;
     return h_flex()
       .id(`ah-fold-${r.key}`)
       .h(UI.height.inline)
@@ -3282,6 +3282,7 @@ export default class Anyhost extends View {
   subRows(ctx, subs, depth = 0) {
     const { t, shown } = ctx;
     return subs.rows.flatMap((s) => {
+      if (s.reveal) return [this.reveal(t, s.id, s.isAll ? `${OWN}/chevron-up` : "chevron-down", s.reveal, () => prefer(ALL_SUBAGENTS, s.isAll ? null : true)).pl(UI.space.sm + depth * UI.space.lg)];
       const r = s.row;
       const isFaded = r !== undefined && recedes(r, Boolean(r.address) && (r.address === shown || r.views.includes(shown)));
       const lead = r !== undefined ? this.harnessIcon(t, r) : (this.programIcon(s.kid.program, t.dim) ?? div().size(UI.icon.body).flex_none());
@@ -3324,7 +3325,7 @@ export default class Anyhost extends View {
               .gap(UI.space.sm)
               .items_center()
               .child(div().flex_1().min_w(0).truncate().text_size(UI.text.caption).text_color(t.dim).child(r.lastSaid || "No reply yet"))
-              .when(s.subs.rows.length > 0, (row) => row.child(this.subagentFold(t, r, s.subs))),
+              .when(s.subs.count > 0, (row) => row.child(this.subagentFold(t, r, s.subs))),
           ),
         );
       return s.subs?.isOpen ? [entry, ...this.subRows(ctx, s.subs, depth + 1)] : [entry];

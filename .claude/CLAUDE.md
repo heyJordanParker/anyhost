@@ -19,9 +19,9 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
   - `bun run --cwd relay check` type-checks the Worker against Cloudflare's types.
   - `bun run --cwd cli test` runs `cli/tests/`, each file in its own worker, slowest first per `cli/tests/timings.json`. CI splits it into 3 shards per system with `--shard`, balanced by the same file.
   - `cmod check .` type-checks, lints with oxlint and runs the mod's and the relay's tests.
-- `bun run --cwd cli check` and `bun run --cwd cli test` build `relay/dist/relay.js` first, which the program embeds as text. `bun install --cwd relay` comes before the program's tests, which load Miniflare from there.
+- `bun run --cwd cli check` and `bun run --cwd cli test` first build `relay/dist/relay.js`, which the program embeds. The program's tests need `bun install --cwd relay` for Miniflare.
 - `herdr-app check herdr/anyhost` loads the pane once.
-- `bun test --timings tests/timings.json --update-timings ./tests` in `cli/` records each file's time again after big changes.
+- `bun test --timings tests/timings.json --update-timings ./tests` in `cli/` records each file's time after big changes.
 - A release raises only `.claude-plugin/plugin.json`'s `version`. A push to `main` publishes `v<version>` once CI passes on both systems. `docs/releasing.md` holds the steps.
 
 ## Code
@@ -50,13 +50,14 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 - R2's free tier allows 1,000,000 Class A requests a month, so the option `uploadEvery` defaults to 5 seconds.
 - The Pool counts a socket alive only while it heard from it within `LIVE_MS`, because Cloudflare keeps a sleeping machine's half-open socket listed.
 - A ping the Pool answers with `setWebSocketAutoResponse` never wakes it, so only its alarm, every `LIVE_MS` while two or more machines connect (at most 1,920 a day), notices a silent socket and tells the others as `presence`.
-- Bun 1.4.4's `fs.watch` on macOS registers its FSEventStream on the calling thread, which freezes while fseventsd stops answering (Bun issue #43870). So every watch runs in a separate watcher process (`WATCHER` in `serve.ts`).
+- Bun 1.4.4's `fs.watch` on macOS registers its FSEventStream on the calling thread, which freezes while fseventsd stops answering (Bun issue #43870). So every watch runs in its own process (`WATCHER` in `serve.ts`).
 - macOS refuses a unix socket path over 104 bytes, so a test's `XDG_STATE_HOME` stays short.
 - Claude Code's record `sessions/<pid>.json` is the program's source of a session's status (`busy`, `shell`, `waiting`, `idle`, `parkedJobId`), read only through `recordedSessions` and `recordAt` in `claude.ts`. Claude Code can leave bytes after a record's JSON and stop rewriting it, so `jsonOf` reads the first value.
 - Claude Code saves no transcript under a parent Claude Code's `CLAUDE_CODE_CHILD_SESSION`, so every anyhost process drops `CLAUDE_MARKERS` as it starts.
 - herdr-core gives new terminals the environment its core started with, which `hc server restart` keeps and a stop and start replaces.
 - workerd delivers the Pool's own close of a hibernated socket that never sent a frame only once the Pool is evicted (workerd issue #7566), so sockets ping as they open, a test reads a silent machine from the `devices` op, and the relay's tests bind `LIVE_MS` to 3 s.
 - The Herdr app interrupts a render after 50 ms and an event after 500 ms (`Budgets` in gpui-kit's `sandbox.rs`), running no `catch` and no `finally`. So a render only draws a model built in a task (`computeModel` in `main.js`), the pane holds no flag across an `await`, builds cards one step per `sync` (`building`), and reads each list in a timer of its own (`receive`).
+- Herdr's shared state cuts object keys at a NUL, so pane keys carry none.
 - anyhost changes the Herdr app's layout only with its commands. Herdr gives a closed pane's space to the pane before it.
 
 ## Tests
@@ -66,4 +67,4 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 - Every process a test starts goes through `spawnForTest` and every folder comes from `temporaryFolder`, both in `cli/tests/program.ts`. A file fails when it leaves a process behind (`processesLeftBehind`).
 - Tests run against `memoryRelay` in `cli/tests/memory.ts`, the real Worker and Pool in Miniflare, and a fake herdr-core (`fakeHc`, `coreSays`), so no test reaches a real relay or the machine's herdr-core. `connect.test.ts` answers every Cloudflare call with a stand-in, and every test bucket is `anyhost-test`, never `anyhost`.
 - Bun 1.4.4's `mock.module` leaks into the other test files of a run, so no test uses it. Its `toMatchObject` writes each `expect.any(…)` into the received value, so a test reads a value before it matches it.
-- A look at the pane runs in its own Herdr app: `env HERDR_APP_HOME=/tmp/<short> HC_SESSION=test-<name> XDG_STATE_HOME=/tmp/<short> HOME=/tmp/<short>/home herdr-app`, with the pane and the anyhost layout copied in and a stand-in at `<home>/.local/share/cmod/programs/anyhost`. `hc server stop` with the same `HC_SESSION` and `XDG_STATE_HOME` ends its herdr-core.
+- A look at the pane runs in its own Herdr app: `env HERDR_APP_HOME=/tmp/<short> HC_SESSION=test-<name> XDG_STATE_HOME=/tmp/<short> HOME=/tmp/<short>/home herdr-app`, with the pane and the anyhost layout copied in and a stand-in at `<home>/.local/share/cmod/programs/anyhost`. `hc server stop` in the same environment ends its herdr-core.
