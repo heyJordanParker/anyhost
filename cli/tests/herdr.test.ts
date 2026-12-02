@@ -142,6 +142,33 @@ test('every icon of its own the pane draws reaches the Herdr app with it', async
   expect([...drawn].filter((icon) => !existsSync(join(herdr, 'mods', 'anyhost', 'icons', `${icon}.svg`)))).toEqual([])
 })
 
+test("a fold, a shelf or a closed pane the pane changes keeps its entry through the Herdr app's shared state, which cuts every object key at a NUL", async () => {
+  const herdr = join(temporaryFolder(), 'herdr-app')
+  mkdirSync(herdr, { recursive: true })
+  await installHerdr(join(herdr, 'herdr.json'), herdr)
+  type Preferences = Record<string, unknown>
+  const { preferenceChange, withPreference } = (await import(join(herdr, 'mods', 'anyhost', 'preferences.js'))) as {
+    preferenceChange: (key: string, entry: string) => string
+    withPreference: (preferences: Preferences, change: string, value: unknown) => Preferences
+  }
+  const throughSharedState = (value: unknown): unknown =>
+    typeof value === 'object' && value !== null && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).map(([key, each]) => [key.split('\0')[0], throughSharedState(each)])) : value
+  const changed: readonly (readonly [string, string, unknown])[] = [
+    ['unfolded', 'e5f360ae-0000-4000-8000-000000000000', true],
+    ['shelves', 'settled', true],
+    ['closed', 'e5f360ae-0000-4000-8000-000000000000', 1_796_203_913_434],
+  ]
+  const outbox = throughSharedState({ changes: Object.fromEntries(changed.map(([key, entry, value]) => [preferenceChange(key, entry), { value }])) }) as { changes: Record<string, { value: unknown }> }
+
+  const replayed = Object.entries(outbox.changes).reduce((preferences, [change, { value }]) => withPreference(preferences, change, value), { unfolded: { '2f115ce2-0000-4000-8000-000000000000': true }, shelves: { working: true } } as Preferences)
+
+  expect(replayed).toEqual({
+    unfolded: { '2f115ce2-0000-4000-8000-000000000000': true, 'e5f360ae-0000-4000-8000-000000000000': true },
+    shelves: { working: true, settled: true },
+    closed: { 'e5f360ae-0000-4000-8000-000000000000': 1_796_203_913_434 },
+  })
+})
+
 test("in the anyhost layout the new-tab key starts a session as the sidebar's New session does, with alt it opens an empty terminal, the tab and pane keys act on the shown window, ctrl-tab walks the windows by recency while the other next-tab keys stay positional, the pane keys' modifier with enter, m, =, -, comma and period promote, cycle the layout, size the master and scroll, and a key the person bound there stays theirs, as the picker key does here", async () => {
   const herdr = join(temporaryFolder(), 'herdr-app')
   mkdirSync(herdr, { recursive: true })

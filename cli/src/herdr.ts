@@ -40,6 +40,7 @@ import tag from '../../herdr/anyhost/icons/tag.svg' with { type: 'text' }
 import trash from '../../herdr/anyhost/icons/trash.svg' with { type: 'text' }
 import undo from '../../herdr/anyhost/icons/undo-2.svg' with { type: 'text' }
 import pane from '../../herdr/anyhost/main.js' with { type: 'text' }
+import panePreferences from '../../herdr/anyhost/preferences.js' with { type: 'text' }
 import placement from '../../herdr/anyhost/mod.json'
 import type { Database } from 'bun:sqlite'
 import { dropSlot, keepSlot, slotOf, type Slot } from './capture.ts'
@@ -107,6 +108,7 @@ const textOf = async (path: string): Promise<string | undefined> => (existsSync(
 
 const shippedFiles = (): Readonly<Record<string, string>> => ({
   'main.js': pane,
+  'preferences.js': panePreferences,
   'mod.json': `${JSON.stringify(placement)}\n`,
   ...Object.fromEntries(Object.entries(ICONS).map(([name, icon]) => [`icons/${name}`, icon])),
 })
