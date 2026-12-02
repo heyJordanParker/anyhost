@@ -10,6 +10,7 @@ What changed in each version of anyhost, for the people who use it. cmod publish
 - A settled or archived subagent purges by itself 30 days after its last turn. Settings sets 7, 30 or 90 days, or off, and anyhost purge --after does the same. An agent is never purged.
 - Deleting an agent leaves its subagents as they are.
 - anyhost purges prints, without changing anything, the agents the old Delete removed and what the next purge would take.
+- tell_agent answers whom it reached: the agent's title, project, machine, state and status, and whether the message starts a turn there now.
 
 ## [0.11.21] - 2026-12-02
 
