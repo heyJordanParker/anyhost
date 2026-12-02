@@ -593,6 +593,23 @@ test('Claude lists every agent of every machine with what it does, starts one on
   ])
 })
 
+test("tell_agent answers whom it reached, by title, project, machine and state, and whether the message starts a turn there", async () => {
+  const resting = { ...AGENT, id: 'a1000000-0000-0000-0000-000000000000', status: '', repo: 'https://github.com/acme/cart.git', state: 'settled' }
+  const working = { ...AGENT, id: 'a2000000-0000-0000-0000-000000000000', status: 'working', repo: '', machine: 'laptop', holder: '' }
+  const waiting = { ...AGENT, id: 'a3000000-0000-0000-0000-000000000000', status: 'waiting' }
+  const listed = { body: { agents: [AGENT, resting, working, waiting], projectNames: { 'acme/shop': 'Shop front' } } }
+  const { tested } = withProgram({ 'GET /agents': [listed, listed, listed, listed] }, [AGENT, resting, working, waiting].map(({ id, title }) => ({ id, title, isRunning: true })))
+  const reached = async (agent: string) => {
+    const { mail, ...answer }: Record<string, unknown> = JSON.parse(((await tested.callTool('tell_agent', { agent, text: 'Book the train' })) as { readonly result: string }).result)
+    return { ...answer, hasMail: typeof mail === 'number' } as Record<string, unknown>
+  }
+
+  expect(await reached('3f9c2b1e')).toEqual({ agent: AGENT.id, title: 'Checkout retry', project: 'Shop front', machine: 'devbox', state: 'inbox', status: 'idle', startsTurn: true, hasMail: true })
+  expect(await reached('a1000000')).toMatchObject({ project: 'cart', state: 'settled', status: '', startsTurn: true })
+  expect(await reached('a2000000')).toMatchObject({ project: null, machine: 'laptop', status: 'working', startsTurn: false })
+  expect(await reached('a3000000')).toMatchObject({ status: 'waiting', startsTurn: false })
+})
+
 test("Claude puts an agent to sleep and shows its terminal on this machine's screen, each through the program", async () => {
   const { tested, asked } = withProgram({
     'POST /agents/tell': [{ body: { machine: 'devbox', session: AGENT.id, status: 'working', screen: '' } }],
