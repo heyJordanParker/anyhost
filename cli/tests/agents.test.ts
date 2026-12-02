@@ -1,11 +1,11 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
-import { copiesOn, CTO, isIndexed, isUploaded, LAPTOP, machineFor, PASS_MS, postTo, runningOn, runsOn, sentOn, serveOn, SESSION, tripOn, WORKER, workerOn } from './program.ts'
+import { CTO, isIndexed, isUploaded, LAPTOP, machineFor, PASS_MS, postTo, runningOn, runsOn, sentOn, serveOn, SESSION, tripOn, WORKER, workerOn } from './program.ts'
 
-test('an agent started on another machine for an agent gets its first message from that agent and its machine, lists it as its parent, answers its last messages from there, and is deleted there', async () => {
+test('an agent started on another machine for an agent gets its first message from that agent and its machine, lists it as its parent, answers its last messages from there, and is purged once deleted', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   const worker = await workerOn(relay)
@@ -37,14 +37,14 @@ test('an agent started on another machine for an agent gets its first message fr
   await until(async () => (await parentOf()) !== undefined, 'the laptop listing the session')
   const parent = await parentOf()
   const deleted = await postTo(laptop.socket, '/agents/delete', { session: session.slice(0, 8) })
+  const state = ((await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as { agents: { id: string; state: string }[] }).agents.find(({ id }) => id === session)?.state
 
   expect(sentOn(worker.folder)).toEqual(['t0 <anyhost from="c7000000 on anyhost-b" reach="tell_agent c7000000 when done or stuck">Book the train</anyhost>'])
   expect(read).toMatchObject({ status: 200, body: { machine: WORKER.name, messages: [{ role: 'assistant', at: '2026-11-12T10:00:01.000Z', text: 'Looking at the trains.' }, { role: 'assistant', at: '2026-11-12T10:00:04.000Z', text: 'Booked the 9:15 train.' }] } })
   expect(earlier).toMatchObject({ status: 200, body: { messages: [{ role: 'assistant', at: '2026-11-12T10:00:01.000Z', text: 'Looking at the trains.' }] } })
   expect(parent).toBe(CTO)
   expect(deleted).toEqual({ status: 200, body: { session } })
-  expect(existsSync(transcript)).toBe(false)
-  expect(copiesOn(worker.folder).filter(({ isRunning }) => isRunning)).toEqual([])
+  expect(state).toBe('purged')
 }, 90_000)
 
 test('a subagent an agent starts runs in a terminal with no tab of its own, while a session started for no agent gets its tab', async () => {

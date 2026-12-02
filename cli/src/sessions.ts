@@ -49,6 +49,10 @@ export async function listSessions(
   const { relay } = capture
   const known = read?.devices ?? (await devicesOf(relay))
   const [indexes, holders] = await Promise.all([read?.indexes ?? indexesOf(relay, known.keys()), read?.holders ?? capture.holders.current()])
+  return latestSessions(known, indexes, holders)
+}
+
+export function latestSessions(known: ReadonlyMap<string, Protocol.Device>, indexes: ReadonlyMap<string, readonly IndexedSession[]>, holders: ReadonlyMap<string, string>): ListedSession[] {
   const latest = new Map<string, ListedSession>()
   for (const [device, index] of indexes) {
     for (const session of index) {
@@ -81,6 +85,7 @@ export type Agents = {
   readonly agents: readonly Agent[]
   readonly changesAt: string
   readonly settleAfterDays: number | null
+  readonly purgeAfterDays: number | null
   readonly projectNames: Readonly<Record<string, string>>
   readonly projectOrder: readonly string[]
   readonly pinOrder: readonly string[]
@@ -160,6 +165,7 @@ export async function agentsOf(
       status: shown.statuses[session.id] ?? '',
       statusSince: sinceOf(session.id),
       background: background.has(session.id),
+      deleted: placed.state === 'deleted',
       state: placed.state,
       stateSince: placed.since,
       isAsking: placed.isAsking,
@@ -172,7 +178,7 @@ export async function agentsOf(
       stage: shared.staged[session.id] ?? '',
     }
   })
-  return { agents, changesAt, settleAfterDays: shared.settleAfterDays, projectNames: shared.projectNames, projectOrder: shared.projectOrder, pinOrder: shared.pinOrder, lastMachine: shared.lastMachine, tags: shared.tags, stages: shared.stages, worktreeOrder: shared.worktreeOrder, preferences: shared.preferences, windows, slots: slotsHere(capture.db) }
+  return { agents, changesAt, settleAfterDays: shared.settleAfterDays, purgeAfterDays: shared.purgeAfterDays, projectNames: shared.projectNames, projectOrder: shared.projectOrder, pinOrder: shared.pinOrder, lastMachine: shared.lastMachine, tags: shared.tags, stages: shared.stages, worktreeOrder: shared.worktreeOrder, preferences: shared.preferences, windows, slots: slotsHere(capture.db) }
 }
 
 export class Replay {

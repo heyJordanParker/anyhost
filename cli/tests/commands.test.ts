@@ -94,7 +94,7 @@ test('anyhost doctor beside a program that answers unjoined prints one ✘ line 
   const { env, socket } = await machineFor(await memoryRelay(), HOST)
   rmSync(join(env['XDG_STATE_HOME'] ?? '', 'anyhost', 'relay.json'))
   const message = 'This machine is not joined to your relay, so anyhost keeps what its sessions write and uploads nothing.'
-  const status: Status = { device: HOST, relay: { url: '', state: 'unjoined', message, bucket: '' }, pending: 0, uploadEvery: 5, capturedAt: '', problems: [], journalGaps: [] }
+  const status: Status = { device: HOST, relay: { url: '', state: 'unjoined', message, bucket: '' }, pending: 0, uploadEvery: 5, capturedAt: '', problems: [], journalGaps: [], purges: [] }
   const program = Bun.serve({ unix: socket, fetch: () => Response.json(status) })
   try {
     const { code, out } = await anyhostOn(env, ['doctor'])
@@ -172,6 +172,7 @@ test('anyhost doctor beside a program whose option join failed prints why and th
     capturedAt: '',
     problems: [],
     journalGaps: [],
+    purges: [],
     updateProblem: update,
     joining: { is: 'failed', error: refusal },
   }
@@ -216,6 +217,7 @@ test.each([
     capturedAt: '',
     problems: [],
     journalGaps: [],
+    purges: [],
     ...(updateProblem === undefined ? {} : { updateProblem }),
   }
   const program = Bun.serve({ unix: socket, fetch: () => Response.json(status) })

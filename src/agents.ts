@@ -24,6 +24,8 @@ type Told = { readonly machine: string; readonly session: string; readonly statu
 const AGENT = { type: 'string', description: 'The agent id, or its first 8 characters.' } as const
 const WAKES = 'An idle agent takes the message at once, works, and rests again on its own.'
 
+const GONE = new Set(['archived', 'deleted', 'purged'])
+
 export function agentTools(mod: Mod<AnyhostState>) {
   const tell = (agent: string, told: { readonly text?: string; readonly keys?: readonly string[]; readonly lines?: number; readonly messages?: number; readonly skip?: number; readonly sleep?: boolean }): Promise<Told> =>
     askProgram<Told>(mod, '/agents/tell', { session: agent, ...told })
@@ -70,7 +72,7 @@ export function agentTools(mod: Mod<AnyhostState>) {
         type: 'object',
         properties: {
           limit: { type: 'integer', minimum: 1, description: 'How many to list, 30 by default.' },
-          archived: { type: 'boolean', description: 'List archived agents too.' },
+          archived: { type: 'boolean', description: 'List archived, deleted and purged agents too.' },
           children_of: { type: 'string', description: 'An agent id, its first 8 characters, or `me`: list only the agents it started.' },
         },
       },
@@ -83,7 +85,7 @@ export function agentTools(mod: Mod<AnyhostState>) {
           return agent === '' ? null : { id: agent, title: known?.title ?? '', machine: known === undefined ? '' : known.holder || known.machine }
         }
         return agents
-          .filter((agent) => (archived || agent.state !== 'archived') && (parent === undefined || agent.parent === parent))
+          .filter((agent) => (archived || !GONE.has(agent.state)) && (parent === undefined || agent.parent === parent))
           .slice(0, limit)
           .map(({ id, tool: kind, title, firstPrompt, machine, holder, status, lastActivity, repo, cwd, state, parent: startedBy, source }) => ({
             id,
@@ -218,7 +220,7 @@ export function agentTools(mod: Mod<AnyhostState>) {
     tool({
       name: 'delete_agent',
       description:
-        'Delete an agent wherever it is held: the machine that holds it stops it, working or not, and deletes its conversation and files there and in R2, so every machine lists it under Deleted. Opening a deleted agent with open_agent brings it back. An agent cannot delete itself.',
+        'Delete an agent on every machine, which stops it, working or not. An agent moves to Deleted, and R2 keeps its whole history, so open_agent brings it back. A subagent is purged instead: its turn-by-turn history leaves R2 and every machine, and its row stays under its parent. An agent cannot delete itself.',
       inputSchema: { type: 'object', properties: { agent: AGENT }, required: ['agent'] },
       execute: async ({ agent }) => {
         const { id } = found(await agentsNow(), agent)

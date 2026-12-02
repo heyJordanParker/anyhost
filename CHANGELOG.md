@@ -2,6 +2,15 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [Unreleased]
+
+### Changed
+- Deleting an agent moves it to Deleted and stops it. Its files stay, R2 keeps its whole history, and Restore or opening it brings it back. Deleted lists only when the filter includes Deleted.
+- Deleting a subagent purges it: its turn-by-turn history leaves R2 and every machine, and its row stays under its parent, with its title, times and last reply.
+- A settled or archived subagent purges by itself 30 days after its last turn. Settings sets 7, 30 or 90 days, or off, and anyhost purge --after does the same. An agent is never purged.
+- Deleting an agent leaves its subagents as they are.
+- anyhost purges prints, without changing anything, the agents the old Delete removed and what the next purge would take.
+
 ## [0.11.21] - 2026-12-02
 
 ### Changed

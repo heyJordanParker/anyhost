@@ -155,6 +155,7 @@ const ASKS = { permission: "Approval", question: "Input", auth: "Login" };
 const APPS = { "claude-vscode": "VS Code", codex_vscode: "VS Code", "claude-desktop": "Claude app" };
 const HARNESS = { claude: { icon: "icons/claude.svg", name: "Claude Code", tint: "#d97757" }, codex: { icon: "icons/codex.svg", name: "Codex", tint: null } };
 const SETTLE_AFTER = [1, 3, 7, 14, 30, null];
+const PURGE_AFTER = [7, 30, 90, null];
 const SNOOZE_PRESETS = [{ after: 60 }, { after: 180 }, { day: "today", time: "18:00" }, { day: "tomorrow", time: "09:00" }, { day: "monday", time: "09:00" }];
 const SNOOZE_UNITS = [
   ["minutes", "Minutes", 60_000],
@@ -194,7 +195,7 @@ const placedOf = (state, change) => {
   const isUndone = (state === "archived" && change.archived === false) || (state === "settled" && (change.settled === false || isPinned)) || (state === "snoozed" && (change.snoozedUntil === "" || isPinned));
   return isUndone ? "inbox" : state;
 };
-const recedes = (r, isShown) => !isShown && (r.archived || r.deleted || r.isOffline || r.isAsleep || r.section === "settled" || r.section === "snoozed");
+const recedes = (r, isShown) => !isShown && (r.archived || r.deleted || r.placed === "purged" || r.isOffline || r.isAsleep || r.section === "settled" || r.section === "snoozed");
 const PICKER_HEIGHT = UI.height.row * 10 + UI.space.lg;
 const MENU_WIDTH = 220;
 const MENU_SEPARATOR = UI.space.xs * 2 + 1;
@@ -1469,10 +1470,10 @@ export default class Anyhost extends View {
     this.readAt = readAt;
     this.snapshotAt = Math.max(this.snapshotAt, askedAt);
     if (isSame) return false;
-    const { here = "", machines: devices = [], agents: sessions, settleAfterDays = null, projectNames = {}, projectOrder = [], pinOrder = [], lastMachine, tags = {}, stages = [], worktreeOrder = {}, preferences = {}, windows = {}, slots = {}, version } = read;
+    const { here = "", machines: devices = [], agents: sessions, settleAfterDays = null, purgeAfterDays = null, projectNames = {}, projectOrder = [], pinOrder = [], lastMachine, tags = {}, stages = [], worktreeOrder = {}, preferences = {}, windows = {}, slots = {}, version } = read;
     this.version = version;
     this.listed = listed;
-    this.snapshot = { here, devices, sessions, settleAfterDays, projectNames, projectOrder, pinOrder, lastMachine, tags, stages, worktreeOrder, preferences, windows, slots };
+    this.snapshot = { here, devices, sessions, settleAfterDays, purgeAfterDays, projectNames, projectOrder, pinOrder, lastMachine, tags, stages, worktreeOrder, preferences, windows, slots };
     this.data = this.snapshot;
     this.outboxSeen = "";
     this.devices = new Map(devices.map((d) => [d.name, d]));
@@ -1901,7 +1902,7 @@ export default class Anyhost extends View {
   }
 
   sectionOf(r, isShownKind, filter) {
-    if (r.isChild) return null;
+    if (r.isChild || r.placed === "purged") return null;
     if (r.deleted) return filter.include.includes("deleted") ? "deleted" : null;
     if (r.archived) return null;
     if (r.kind !== "own") return r.state === "blocked" && !r.isOffline ? "active" : isShownKind ? r.kind : null;
@@ -1988,7 +1989,7 @@ export default class Anyhost extends View {
     const order = this.orderNow();
     const slotted = new Set(Object.values(this.data.slots));
     listed.sort((a, b) => placeIn(order, a.key) - placeIn(order, b.key) || b.newest - a.newest);
-    return { here, device: this.data.here, adopted: this.adopted, projectOrder: order, pinOrder: this.pinOrderNow(), all: { ...this.countsOf(counted), machines: machinesListed }, projects: listed, workspaces: this.workspacesOf(rows), slots: this.data.slots, sessions: Object.fromEntries(rows.filter((r) => r.address || slotted.has(r.key) || (!r.isChild && OPEN_SECTIONS.has(r.section))).map((r) => [r.key, this.factsOf(r)])), closed: closedKeys().map((key) => rows.find((r) => r.key === key)).filter((r) => r?.archived && !r.deleted).map((r) => this.factsOf(r)), tags: this.data.tags, stages: this.data.stages, tagUses: Object.fromEntries(Object.keys(this.data.tags).map((id) => [id, rows.filter((r) => r.tags.includes(id)).map((r) => r.key)])), targets: this.data.devices.filter((d) => d.id !== this.data.here && d.connected).map((d) => d.name), settleAfterDays: this.data.settleAfterDays, pinned: this.pinnedOf(rows.filter((r) => r.section === "pinned")).map((r) => ({ key: r.key, title: r.title, harness: r.harness, state: r.state, space: this.onOf(r.machine) === null ? null : placedSpace(this.onOf(r.machine), r.space) })), known: [...new Map(rows.filter((r) => !r.deleted && r.projectKey !== TEMPORARY).map((r) => [r.projectKey, { key: r.projectKey, name: r.projectName }])).values()] };
+    return { here, device: this.data.here, adopted: this.adopted, projectOrder: order, pinOrder: this.pinOrderNow(), all: { ...this.countsOf(counted), machines: machinesListed }, projects: listed, workspaces: this.workspacesOf(rows), slots: this.data.slots, sessions: Object.fromEntries(rows.filter((r) => r.address || slotted.has(r.key) || (!r.isChild && OPEN_SECTIONS.has(r.section))).map((r) => [r.key, this.factsOf(r)])), closed: closedKeys().map((key) => rows.find((r) => r.key === key)).filter((r) => r?.archived && !r.deleted).map((r) => this.factsOf(r)), tags: this.data.tags, stages: this.data.stages, tagUses: Object.fromEntries(Object.keys(this.data.tags).map((id) => [id, rows.filter((r) => r.tags.includes(id)).map((r) => r.key)])), targets: this.data.devices.filter((d) => d.id !== this.data.here && d.connected).map((d) => d.name), settleAfterDays: this.data.settleAfterDays, purgeAfterDays: this.data.purgeAfterDays, pinned: this.pinnedOf(rows.filter((r) => r.section === "pinned")).map((r) => ({ key: r.key, title: r.title, harness: r.harness, state: r.state, space: this.onOf(r.machine) === null ? null : placedSpace(this.onOf(r.machine), r.space) })), known: [...new Map(rows.filter((r) => !r.deleted && r.projectKey !== TEMPORARY).map((r) => [r.projectKey, { key: r.projectKey, name: r.projectName }])).values()] };
   }
 
 
@@ -2140,7 +2141,7 @@ export default class Anyhost extends View {
   }
 
   openSettings() {
-    openOverlay({ mod: "anyhost", kind: "dialog", width: 460, props: { view: "settings", settleAfterDays: shared(PULSE)?.settleAfterDays ?? null } });
+    openOverlay({ mod: "anyhost", kind: "dialog", width: 460, props: { view: "settings", settleAfterDays: shared(PULSE)?.settleAfterDays ?? null, purgeAfterDays: shared(PULSE)?.purgeAfterDays ?? null } });
   }
 
   organize(cx, changes, optimistic = []) {
@@ -2168,7 +2169,8 @@ export default class Anyhost extends View {
   confirmDelete(r) {
     const on = this.deleteOn(r);
     if (on === undefined) return;
-    this.confirm({ title: `Delete ${r.title}?`, go: "Delete", delete: { row: targetOf(r), on } });
+    const body = r.isChild ? "Deleting a subagent purges it: its turn-by-turn history leaves R2 and every machine, and its row stays." : "It moves to Deleted. R2 keeps its history, and Restore brings it back.";
+    this.confirm({ title: `Delete ${r.title}?`, body, go: "Delete", delete: { row: targetOf(r), on } });
   }
 
 
@@ -3122,6 +3124,7 @@ export default class Anyhost extends View {
 
   status(t, r) {
     if (r.isOffline) return div().flex_none().text_size(UI.text.caption).text_color(t.dim).child(r.seenAt ? `Offline ${ago(r.seenAt)}` : "Offline");
+    if (r.placed === "purged") return div().flex_none().text_size(UI.text.caption).text_color(t.dim).child("Purged");
     if (r.section === "snoozed") return this.wakeLabel(r);
     if (r.section === "settled") return div().flex_none().text_size(UI.text.caption).text_color(t.dim).child(ago(r.stateSinceMs));
     if (r.state === "idle") return div().flex_none().text_size(UI.text.caption).text_color(t.dim).child(ago(r.at));
@@ -4802,19 +4805,22 @@ export default class Anyhost extends View {
   renderSettings(t) {
     const p = props();
     const chosen = this.chosenDays === undefined ? p.settleAfterDays : this.chosenDays;
-    const choose = (days, cx) => {
-      this.chosenDays = days;
+    const purgeChosen = this.chosenPurge === undefined ? p.purgeAfterDays : this.chosenPurge;
+    const chooseFor = (field, command, failed) => (days, cx) => {
+      this[field] = days;
       cx.spawn(async (cx) => {
         try {
-          await anyhost(["settle", "--after", days === null ? "never" : String(days)]);
+          await anyhost([command, "--after", days === null ? "never" : String(days)]);
           setShared(CHANGED, Date.now());
         } catch (error) {
-          this.chosenDays = undefined;
-          notify({ title: "anyhost could not change when sessions settle", body: messageOf(error), level: "error" });
+          this[field] = undefined;
+          notify({ title: failed, body: messageOf(error), level: "error" });
           cx.notify();
         }
       });
     };
+    const choose = chooseFor("chosenDays", "settle", "anyhost could not change when sessions settle");
+    const choosePurge = chooseFor("chosenPurge", "purge", "anyhost could not change when subagents purge");
     return v_flex()
       .id("ah-settings")
       .track_focus(this.handle)
@@ -4833,6 +4839,13 @@ export default class Anyhost extends View {
           .child(div().text_size(UI.text.body).font_medium().child("Settle an idle session after"))
           .child(h_flex().gap(UI.space.xs).flex_wrap().children(SETTLE_AFTER.map((days) => this.choice(t, `ah-after-${days}`, days === null ? "Off" : plural(days, "day"), days === chosen, (cx) => choose(days, cx)))))
           .child(div().text_size(UI.text.caption).text_color(t.dim).child("A settled session moves to the Settled shelf. Pinned, snoozed, working and waiting sessions never settle by themselves.")),
+      )
+      .child(
+        v_flex()
+          .gap(UI.space.sm)
+          .child(div().text_size(UI.text.body).font_medium().child("Purge a resting subagent after"))
+          .child(h_flex().gap(UI.space.xs).flex_wrap().children(PURGE_AFTER.map((days) => this.choice(t, `ah-purge-${days}`, days === null ? "Off" : plural(days, "day"), days === purgeChosen, (cx) => choosePurge(days, cx)))))
+          .child(div().text_size(UI.text.caption).text_color(t.dim).child("Purging deletes the turn-by-turn history of a settled or archived subagent from R2 and every machine, counted from its last turn. Its row stays under its parent. An agent is never purged.")),
       )
       .child(
         v_flex()
