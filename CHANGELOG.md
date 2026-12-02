@@ -2,7 +2,7 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
-## [Unreleased]
+## [0.11.22] - 2026-12-02
 
 ### Changed
 - Deleting an agent moves it to Deleted and stops it. Its files stay, R2 keeps its whole history, and Restore or opening it brings it back. Deleted lists only when the filter includes Deleted.
