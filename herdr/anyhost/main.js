@@ -1184,11 +1184,19 @@ export default class Anyhost extends View {
       const { live, isOpeningMoved } = this.toRebuild;
       this.toRebuild = undefined;
       const isRebuilt = this.rebuild(live, this.modelInputsOf(live));
-      const isPlaced = this.placeParts(cx);
-      if (isRebuilt || isPlaced || isOpeningMoved) this.redrawChanged(cx, isPlaced);
-      if (this.kind === "board") return this.boardReconcile(cx);
-      cx.timer.after(0, (cx) => this.reconcileWhenDue(cx, live));
+      if (this.boardInputs === undefined) return this.redrawRebuilt(cx, live, isRebuilt, isOpeningMoved);
+      cx.timer.after(0, (cx) => {
+        this.buildBoard();
+        this.redrawRebuilt(cx, live, isRebuilt, isOpeningMoved);
+      });
     });
+  }
+
+  redrawRebuilt(cx, live, isRebuilt, isOpeningMoved) {
+    const isPlaced = this.placeParts(cx);
+    if (isRebuilt || isPlaced || isOpeningMoved) this.redrawChanged(cx, isPlaced);
+    if (this.kind === "board") return this.boardReconcile(cx);
+    cx.timer.after(0, (cx) => this.reconcileWhenDue(cx, live));
   }
 
   partsOf() {
@@ -1558,9 +1566,16 @@ export default class Anyhost extends View {
     this.signature = signature;
     this.live = live;
     this.model = this.computeModel(live, filter);
-    if (this.kind === "board") this.board = { ...this.boardOf(this.model, filter), isStart, loading };
+    if (this.kind === "board") this.boardInputs = { filter, isStart, loading };
     else this.shown = this.shownOf(this.model, live, filter);
     return true;
+  }
+
+  buildBoard() {
+    if (this.boardInputs === undefined) return;
+    const { filter, isStart, loading } = this.boardInputs;
+    this.boardInputs = undefined;
+    this.board = { ...this.boardOf(this.model, filter), isStart, loading };
   }
 
   cardOf(s, here, names) {
@@ -2025,12 +2040,14 @@ export default class Anyhost extends View {
 
   redraw(cx) {
     this.rebuild();
+    this.buildBoard();
     this.placeParts(cx);
     this.redrawAll(cx);
   }
 
   redrawCard(cx, key) {
     this.rebuild();
+    this.buildBoard();
     this.redrawChanged(cx, this.placeParts(cx));
     const view = key === null ? undefined : this.partViews.get(key);
     if (view) cx.notify(view);
