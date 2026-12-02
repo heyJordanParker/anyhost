@@ -3054,7 +3054,7 @@ export default class Anyhost extends View {
               .child(this.harnessIcon(t, r))
               .child(div().min_w(0).truncate().text_size(UI.text.body).when(r.isUnread, (el) => el.font_semibold()).when(!isFaded && !r.isUnread, (el) => el.font_medium()).text_color(isFaded ? t.muted : t.foreground).child(r.title))
               .child(div().flex_1())
-              .when(subs.count > 0, (line) => line.child(this.subagentFold(t, r, subs))),
+              .when(subs.isFolded, (line) => line.child(this.subagentFold(t, r, subs))),
           )
           .child(
             h_flex()
@@ -3231,9 +3231,9 @@ export default class Anyhost extends View {
       : [];
     const reveal = resting === 0 ? [] : [{ id: `ah-reveal-${r.key}`, reveal: isAll ? "Show fewer" : `Show ${resting} more`, isAll, height: UI.height.row }];
     const rows = [...children, ...kids, ...reveal];
-    const count = family.length + kids.length;
-    const isOpen = count > 0 && this.unfolded.has(r.key);
-    return { rows, count, isOpen, height: isOpen ? rows.reduce((sum, row) => sum + row.height, 0) : 0 };
+    const isFolded = family.length + kids.length > 0;
+    const isOpen = isFolded && this.unfolded.has(r.key);
+    return { rows, count: children.length + kids.length, isFolded, isOpen, height: isOpen ? rows.reduce((sum, row) => sum + row.height, 0) : 0 };
   }
 
   showSubagent(cx, parent, r) {
@@ -3325,7 +3325,7 @@ export default class Anyhost extends View {
               .gap(UI.space.sm)
               .items_center()
               .child(div().flex_1().min_w(0).truncate().text_size(UI.text.caption).text_color(t.dim).child(r.lastSaid || "No reply yet"))
-              .when(s.subs.count > 0, (row) => row.child(this.subagentFold(t, r, s.subs))),
+              .when(s.subs.isFolded, (row) => row.child(this.subagentFold(t, r, s.subs))),
           ),
         );
       return s.subs?.isOpen ? [entry, ...this.subRows(ctx, s.subs, depth + 1)] : [entry];
