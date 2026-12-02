@@ -2,7 +2,7 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
-## [Unreleased]
+## [0.11.20] - 2026-12-02
 
 ### Changed
 - Every agent is in one state: Working, Inbox, Snoozed, Settled or Archived, the newest of its events. The list, the pane and the program read it from one place, so a machine and the sidebar never disagree.
