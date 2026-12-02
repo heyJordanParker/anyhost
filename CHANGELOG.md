@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.23] - 2026-12-02
+
+### Fixed
+- anyhost --help says Delete keeps an agent's history and purges a subagent, and lists anyhost purge --after and anyhost purges.
+
 ## [0.11.22] - 2026-12-02
 
 ### Changed
