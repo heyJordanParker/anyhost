@@ -2,11 +2,11 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { agents, appHome, closeOverlay, exec, focused, hc, home, keys, layout, machines, nextCommand, notify, openOverlay, panes, pickFolder, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window, writeTextFile } from "herdr";
 import { createHash } from "crypto";
+import { patchedSessions } from "./lists.js";
 import { preferenceChange, withPreference } from "./preferences.js";
 
 const REFRESH_MS = 30_000;
 const FOLLOW_MS = 1000;
-const LIST_SAVE_MS = 5000;
 const FINISHED_KEPT_MS = 60_000;
 const TICK_MS = 30_000;
 const LONG_MS = 600_000;
@@ -1173,11 +1173,22 @@ export default class Anyhost extends View {
       this.placeParts(cx);
       this.redrawAll(cx);
     }
-    const isRebuilt = this.rebuild(live, this.modelInputsOf(live));
-    const isPlaced = this.placeParts(cx);
-    if (isRebuilt || isPlaced || isOpeningMoved) this.redrawChanged(cx, isPlaced);
-    if (this.kind === "board") return this.boardReconcile(cx);
-    cx.timer.after(0, (cx) => this.reconcileWhenDue(cx, live));
+    this.rebuildSoon(cx, live, isOpeningMoved);
+  }
+
+  rebuildSoon(cx, live, isOpeningMoved) {
+    const isWaiting = this.toRebuild !== undefined;
+    this.toRebuild = { live, isOpeningMoved: isOpeningMoved || this.toRebuild?.isOpeningMoved === true };
+    if (isWaiting) return;
+    cx.timer.after(0, (cx) => {
+      const { live, isOpeningMoved } = this.toRebuild;
+      this.toRebuild = undefined;
+      const isRebuilt = this.rebuild(live, this.modelInputsOf(live));
+      const isPlaced = this.placeParts(cx);
+      if (isRebuilt || isPlaced || isOpeningMoved) this.redrawChanged(cx, isPlaced);
+      if (this.kind === "board") return this.boardReconcile(cx);
+      cx.timer.after(0, (cx) => this.reconcileWhenDue(cx, live));
+    });
   }
 
   partsOf() {
@@ -1403,12 +1414,11 @@ export default class Anyhost extends View {
     this.received = null;
     this.isFollowing = false;
     this.changedAt = shared(CHANGED) ?? 0;
-    this.listed = "";
     this.branches = new Map(saved("branches", []));
     this.branchesVersion = 0;
     this.branchesReading = false;
     const cached = saved("listed", null);
-    if (cached?.listed) this.receive(cx, cached.listed, cached.askedAt ?? 0, cached.readAt ?? null);
+    if (cached?.read) this.receive(cx, cached.read, cached.askedAt ?? 0, cached.readAt ?? null);
     this.runActs(cx, (cx) => this.redrawCard(cx, null));
     cx.timer.every(TICK_MS, (cx) => this.redrawAll(cx));
     this.follow(cx, isPolled);
@@ -1421,7 +1431,7 @@ export default class Anyhost extends View {
     const wait = this.isFollowing && this.version !== undefined ? ["--wait", String(this.version)] : [];
     cx.spawn(async (cx) => {
       try {
-        const listed = await anyhost(["list", "--json", "--brief", ...wait]);
+        const listed = JSON.parse(await anyhost(["list", "--json", "--brief", ...wait]));
         this.isFollowing = true;
         this.retryWait = 0;
         this.receive(cx, listed, askedAt, Date.now());
@@ -1439,7 +1449,7 @@ export default class Anyhost extends View {
     const askedAt = Date.now();
     cx.spawn(async (cx) => {
       try {
-        const listed = await anyhost(["list", "--json", "--brief"]);
+        const listed = JSON.parse(await anyhost(["list", "--json", "--brief"]));
         this.receive(cx, listed, askedAt, Date.now());
       } catch (error) {
         console.error(`anyhost could not read the sessions: ${messageOf(error)}`);
@@ -1463,30 +1473,22 @@ export default class Anyhost extends View {
     const isNew = this.apply(listed, askedAt, readAt);
     if (isNew) this.building = this.cardSteps();
     this.adoptOutbox(cx);
-    if (isNew) this.saveListedSoon(cx, { listed, readAt, askedAt });
   }
 
-  saveListedSoon(cx, listed) {
-    const isWaiting = this.unsaved !== undefined;
-    this.unsaved = listed;
-    if (isWaiting) return;
-    cx.timer.after(LIST_SAVE_MS, () => {
-      const unsaved = this.unsaved;
-      this.unsaved = undefined;
-      save("listed", unsaved);
-    });
+  async close() {
+    if (this.read !== undefined) save("listed", { read: this.read, readAt: this.readAt, askedAt: this.snapshotAt });
   }
 
-  apply(listed, askedAt, readAt) {
-    const isSame = listed === this.listed && this.data !== null;
-    const read = isSame ? null : JSON.parse(listed);
-    if (read !== null && isOlderVersion(read.version, this.version)) return false;
+  apply(read, askedAt, readAt) {
+    if (isOlderVersion(read.version, this.version) || (read.since !== undefined && read.since !== this.version)) return false;
     this.readAt = readAt;
     this.snapshotAt = Math.max(this.snapshotAt, askedAt);
-    if (isSame) return false;
-    const { here = "", machines: devices = [], agents: sessions, settleAfterDays = null, purgeAfterDays = null, projectNames = {}, projectOrder = [], pinOrder = [], lastMachine, tags = {}, stages = [], worktreeOrder = {}, preferences = {}, windows = {}, slots = {}, version } = read;
+    if (read.version === this.version && this.data !== null) return false;
+    const { since, removed = [], ...full } = read;
+    const sessions = since === undefined ? read.agents : patchedSessions(this.snapshot.sessions, read.agents, removed);
+    this.read = { ...full, agents: sessions };
+    const { here = "", machines: devices = [], settleAfterDays = null, purgeAfterDays = null, projectNames = {}, projectOrder = [], pinOrder = [], lastMachine, tags = {}, stages = [], worktreeOrder = {}, preferences = {}, windows = {}, slots = {}, version } = read;
     this.version = version;
-    this.listed = listed;
     this.snapshot = { here, devices, sessions, settleAfterDays, purgeAfterDays, projectNames, projectOrder, pinOrder, lastMachine, tags, stages, worktreeOrder, preferences, windows, slots };
     this.data = this.snapshot;
     this.outboxSeen = "";
@@ -1791,13 +1793,15 @@ export default class Anyhost extends View {
     const kept = this.cardBySession ?? new Map();
     const bySession = new Map();
     const cards = [];
+    let built = 0;
     for (const s of sessions) {
       const change = this.pending.get(s.id);
       const old = kept.get(s.id);
-      const card = old && old.change === change && old.context === context && (old.s === s || isSameSession(old.s, s)) ? old.card : this.cardOf(s, here, names);
+      const isKept = old && old.change === change && old.context === context && (old.s === s || isSameSession(old.s, s));
+      const card = isKept ? old.card : this.cardOf(s, here, names);
       bySession.set(s.id, { s, change, context, card });
       cards.push(card);
-      if (cards.length % CARDS_PER_STEP === 0) {
+      if (!isKept && ++built % CARDS_PER_STEP === 0) {
         yield;
         if (`${this.dataVersion}|${this.pendingVersion}` !== key) return;
       }
@@ -4803,7 +4807,7 @@ export default class Anyhost extends View {
     this.pendingVersion = 0;
     cx.spawn(async (cx) => {
       try {
-        this.apply(await anyhost(["list", "--json", "--brief"]), Date.now(), Date.now());
+        this.apply(JSON.parse(await anyhost(["list", "--json", "--brief"])), Date.now(), Date.now());
         const { list } = this.cardsNow();
         const byKey = new Map(list.map((c) => [c.key, c]));
         const isChild = (c) => byKey.has(c.parent);

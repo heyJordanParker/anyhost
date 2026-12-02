@@ -20,7 +20,7 @@ import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiv
 import { connectRelay, isRowsLimit, ROWS_LIMIT, waitAfter, type Login, type Relay, type RelayState, type Written } from './relay.ts'
 import { readSession } from './resume.ts'
 import { HOOK_EVENTS, type AgentStatus, type DeviceRef, type HookEvent, type Routed } from '../../relay/protocol.ts'
-import { agentsOf, indexesIn, indexKeyOf, type Agent, type Agents, type ListRead } from './sessions.ts'
+import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listingOf, type Agent, type Agents, type Listing, type ListRead } from './sessions.ts'
 import { purgesDue, type Purge } from './purges.ts'
 import { archive, askPurge, markDeleted, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, stateOf, LEFT_SCREEN_MS, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize } from './shared.ts'
 import { copyT3Marks } from './t3.ts'
@@ -81,6 +81,7 @@ const RUNNING_MS = 2000
 const STATUSES_FRESH_MS = 10_000
 const LIST_FRESH_MS = 5000
 const LIST_WAIT_MS = 25_000
+const LISTINGS_KEPT = 32
 const STOP_MS = Number(process.env['ANYHOST_STOP_MS'] ?? 24 * 60 * 60_000)
 const RESTING: ReadonlySet<AgentState> = new Set(['snoozed', 'settled', 'archived'])
 const GONE: ReadonlySet<AgentState> = new Set(['deleted', 'purged'])
@@ -1260,11 +1261,22 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     const known = new Map(devices.map((machine) => [machine.id, machine]))
     return { ...(await agentsOf(capture, { statuses: { ...elsewhere.statuses, ...here.statuses }, since: { ...elsewhere.since, ...here.since }, background: [...elsewhere.background, ...here.background] }, sessionTerminals(), shownSessionsAt(), await listOf(known))), machines }
   }
-  const listNow = async (): Promise<object> => {
-    const version = sessionsVersion()
-    const listed = await agentsEverywhere()
-    changeAt(listed.changesAt)
-    return { ...listed, here: device.id, version }
+  const listings = new Map<string, Listing>()
+  const listNow = async (after?: string): Promise<object> => {
+    for (;;) {
+      const version = sessionsVersion()
+      const agents = await agentsEverywhere()
+      if (version !== sessionsVersion()) continue
+      changeAt(agents.changesAt)
+      const listing = listingOf(agents.agents)
+      const named = listings.get(version)
+      if (named !== undefined && !isSameListing(named, listing)) sessionsChanged()
+      listings.set(sessionsVersion(), listing)
+      for (const old of [...listings.keys()].slice(0, -LISTINGS_KEPT)) listings.delete(old)
+      const listed = { ...agents, here: device.id, version: sessionsVersion() }
+      const before = after === undefined ? undefined : listings.get(after)
+      return before === undefined ? listed : { ...listed, since: after, ...changesSince(listed.agents, listing, before) }
+    }
   }
   const purgesNext = async (): Promise<void> => {
     const listed = await agentsEverywhere()
@@ -1654,7 +1666,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       if (request.method === 'GET' && pathname === '/agents') {
         const after = new URL(request.url).searchParams.get('after')
         if (after !== null) await changedAfter(after)
-        return await throughRelay(listNow)
+        return await throughRelay(() => listNow(after ?? undefined))
       }
       const claim = /^\/claims\/([\w-]+)$/.exec(pathname)?.[1]
       if (request.method === 'GET' && claim !== undefined) return Response.json(await holderOf(claim))

@@ -39,7 +39,7 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 - Placement is Kubernetes' desired state. The Pool's claims row holds the holder (`device`), the machine the session should run on (`wanted`), a start's `spec` and the last `error`, and each program reconciles every session against it (`placeSession` in `move.ts`). Only the holder writes a session's journal: every frame carries `holder`, and the Pool refuses another machine's with 409.
 - Marks, pins, tags, parents, project names and preferences live in `shared.json` in R2. Every change is an intent applied to the newest copy with an etag (`updateObject` in `shared.ts`), as Kubernetes' Server-Side Apply. A mark holds until the person prompts the session or it waits for them, but only Restore clears Deleted.
 - A subagent is a key of `parents`, written once at its task's start and cleared only by "Make it an agent". cmod hands an ended session's mail to anyhost's `cmod/Sessions` `send`.
-- The pane's changes go through one queue, `anyhost.outbox`, as Replicache's pending mutations, and it follows the list with `anyhost list --wait <version>`, as a Kubernetes watch.
+- The pane's changes go through one queue, `anyhost.outbox`, as Replicache's pending mutations, and `anyhost list --wait <version>` answers the agents changed since, as a Kubernetes watch.
 - Undo follows Gmail's Undo Send: an action with an undo toast waits in `anyhost.outbox` while the toast shows, and undo drops it unsent (`undoHeld`).
 - `relocate` rewrites the writer's paths into this machine's, so a moved session reads as if it ran here.
 

@@ -97,6 +97,16 @@ export type Agents = {
   readonly windows: Windows
   readonly slots: Readonly<Record<string, string>>
 }
+export type Listing = ReadonlyMap<string, number | bigint>
+
+export const listingOf = (agents: readonly Agent[]): Listing => new Map(agents.map((agent) => [agent.id, Bun.hash(JSON.stringify(agent))]))
+
+export const isSameListing = (a: Listing, b: Listing): boolean => a.size === b.size && [...a].every(([id, hash]) => b.get(id) === hash)
+
+export const changesSince =(agents: readonly Agent[], listing: Listing, before: Listing): { readonly agents: Agent[]; readonly removed: string[] } => ({
+  agents: agents.filter(({ id }) => before.get(id) !== listing.get(id)),
+  removed: [...before.keys()].filter((id) => !listing.has(id)),
+})
 
 const NEW_SESSION = 'New session'
 
