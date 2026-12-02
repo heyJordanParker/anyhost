@@ -2,7 +2,7 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
-## [Unreleased]
+## [0.11.21] - 2026-12-02
 
 ### Changed
 - A subagent settles an hour after it came back to the Inbox, whatever the settle setting says.
