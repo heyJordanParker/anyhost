@@ -230,7 +230,7 @@ const CWD_LINE_LENGTH = 64 * 1024
 export const NAMED_RANK = 3
 export const RENAMED_RANK = 4
 const TITLES: Record<string, readonly [string, number]> = { 'custom-title': ['customTitle', RENAMED_RANK], 'agent-name': ['agentName', NAMED_RANK], 'ai-title': ['aiTitle', 2], summary: ['summary', 1], 'agent-setting': ['agentSetting', 0.5] }
-export const TITLE_RULES = 2
+export const TITLE_RULES = 3
 
 export const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim().slice(0, PROMPT_LENGTH)
 
@@ -287,10 +287,33 @@ function toolSaid(name: string, input: Record<string, unknown>): string {
   return detail === undefined ? name : `${name}: ${Array.isArray(detail) ? detail.join(' ') : String(detail)}`
 }
 
-const SAID_NOISE = /```[\w-]*|\*\*|__|`|^#+\s|[─━│┃▏▕▐▌█░▒▓┌┐└┘├┤┬┴┼═║╔╗╚╝]+/gm
+const HTML_TAG = /<\/?[A-Za-z][\w-]*(?:\s(?:"[^"]*"|'[^']*'|[^'"<>])*)?\/?>|<!--[\s\S]*?-->/g
+const RAW_HTML = '\u0000'
+const RAW_HTML_SPAN = /\u0000[^\u0000]*\u0000/g
+const CALLOUT = /^\[![^\]\n]*\][+-]?[ \t]*/
+const DRAWING = /[─━│┃▏▕▐▌█░▒▓┌┐└┘├┤┬┴┼═║╔╗╚╝]+/g
+
+const lineOf = (children: string): string => `${children}\n`
+const asWritten = (children: string): string => children.replaceAll(RAW_HTML, '')
+const cellOf = (children: string): string => `${children} `
+
+const READ_AS_RENDERED: Bun.markdown.RenderCallbacks = {
+  text: (text) => (text.replace(HTML_TAG, '') === '' ? `${RAW_HTML}${text}${RAW_HTML}` : text),
+  html: (children) => lineOf(asWritten(children).replace(HTML_TAG, '')),
+  codespan: asWritten,
+  code: (children) => lineOf(asWritten(children)),
+  heading: lineOf,
+  paragraph: lineOf,
+  listItem: lineOf,
+  tr: lineOf,
+  th: cellOf,
+  td: cellOf,
+  blockquote: (children) => children.replace(CALLOUT, ''),
+}
 
 const plainOf = (text: string): string => {
-  const lines = text.split('\n').map((line) => line.replace(SAID_NOISE, '').replace(/\[\s*\]|\(\s*\)/g, '').replace(/\s{2,}/g, ' ').trim())
+  const rendered = Bun.markdown.render(text, READ_AS_RENDERED).replace(RAW_HTML_SPAN, '')
+  const lines = rendered.split('\n').map((line) => line.replace(DRAWING, '').replace(/\[\s*\]|\(\s*\)/g, '').replace(/\s{2,}/g, ' ').trim())
   return lines.filter((line) => /\p{L}{2}/u.test(line)).join(' ')
 }
 

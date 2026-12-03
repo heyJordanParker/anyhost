@@ -1190,6 +1190,26 @@ test('a session says last what its agent last said, asked, or ran, so its row sh
   expect([replied.lastSaid, asking.lastSaid, running.lastSaid, subagent.lastSaid, codex.lastSaid, progress.lastSaid]).toEqual(['The login works now. I changed two files.', 'Ship it to staging?', 'Bash: bun test', 'Bash: bun test', 'Done in Codex.', 'PHP# 46% of the files'])
 })
 
+test("a session's last reply reads as its words once rendered, with no HTML tag, callout marker or markdown mark, from Claude Code and Codex alike", () => {
+  const reply = [
+    '<header style="background: darkolivegreen">Release 0.11.25</header>',
+    '',
+    'The pane is <mark>Shipped</mark>. Press <kbd>ctrl+o</kbd> to open it, and **read** the `<mark>` tag in `anyhost list`.',
+    '',
+    '> [!warning] Deletes the index',
+    '> Run it **once**.',
+    '',
+    '```diff lang="ts" title="src/messages.ts"',
+    '- const limit = 1',
+    '+ const limit = 2',
+    '```',
+  ].join('\n')
+  const claude = summarize(UNSUMMARIZED, `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: reply }] } })}\n`, 'claude')
+  const codex = summarize(UNSUMMARIZED, `${JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: reply }] } })}\n`, 'codex')
+  const plain = 'Release 0.11.25 The pane is Shipped. Press ctrl+o to open it, and read the <mark> tag in anyhost list. Deletes the index Run it once. - const limit = 1 + const limit = 2'
+  expect([claude.lastSaid, codex.lastSaid]).toEqual([plain, plain])
+})
+
 test("a session's last prompt time is its person's last message, never a tool result, a background task's note or its agent's answer", () => {
   const line = (value: object): string => `${JSON.stringify(value)}\n`
   const asked = line({ type: 'user', timestamp: '2026-11-15T09:00:00.000Z', message: { role: 'user', content: 'Plan the trip' } })
