@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.26] - 2026-12-03
+
+### Fixed
+- An agent's card shows its last reply as you read it, with no HTML tags, callout markers or markdown marks, for Claude Code and Codex alike. Cards that already showed markup read clean once the update starts.
+
 ## [0.11.25] - 2026-12-03
 
 ### Fixed
