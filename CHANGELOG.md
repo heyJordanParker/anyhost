@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.29] - 2026-12-04
+
+### Fixed
+- The sidebar's agent list no longer stays blank or stuck on "Reading your sessions" after your computer is too busy to finish drawing it once. The list draws itself again within a second, where it used to stay broken until the Herdr app reloaded anyhost.
+- The sidebar's agent list draws only the agents you can see, so it stays fast with a thousand agents.
+
 ## [0.11.28] - 2026-12-03
 
 ### Fixed

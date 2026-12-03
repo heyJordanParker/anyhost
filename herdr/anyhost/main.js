@@ -178,6 +178,7 @@ const UI = {
 };
 const MOTION_TRAVEL = 40;
 const FRAME_MS = 16;
+const RECOVER_MS = 1000;
 const INSTANT = { duration: 0 };
 const MOTION_MOST = 40;
 const FILTER_BODY_MOST = 460;
@@ -931,10 +932,14 @@ class Part extends View {
   init(props) {
     this.owner = props.owner;
     this.key = props.key;
+    this.owner.unborn.delete(this.key);
   }
 
   render(cx) {
-    return this.owner.renderPart(this.key, cx);
+    this.owner.unfinished.add(this.key);
+    const drawn = this.owner.renderPart(this.key, cx);
+    this.owner.unfinished.delete(this.key);
+    return drawn;
   }
 }
 
@@ -943,11 +948,13 @@ export default class Anyhost extends View {
     const given = props() ?? {};
     const view = given.view ?? (given.tab === "pane" ? "terminal-menu" : given.overlay && typeof given.title === "string" ? "toast" : "inbox");
     this.kind = view;
+    this.unfinished = new Set();
+    this.unborn = new Map();
     if (view === "terminal-menu") return this.handOffTerminalMenu(given);
     if (view === "toast") return this.takeToast(given);
     if (view === "toasts") return this.initToasts(cx);
     this.isSyncing = false;
-    this.isDrawing = false;
+    cx.timer.every(RECOVER_MS, (cx) => this.recover(cx));
     this.partViews = new Map();
     this.wanted = new Set();
     this.mounted = new Set();
@@ -979,9 +986,9 @@ export default class Anyhost extends View {
     this.isDark = cx.theme().is_dark;
     this.isLiveStale = true;
     if (SYNCED.has(view)) this.syncSoon(cx);
-    this.isDrawing = true;
+    this.unfinished.add(view);
     const drawn = this.draw(view, t, cx);
-    this.isDrawing = false;
+    this.unfinished.delete(view);
     return drawn;
   }
 
@@ -1088,7 +1095,9 @@ export default class Anyhost extends View {
     const was = this.cursor;
     this.cursor = key;
     const at = this.childAt?.get(key);
-    if (at !== undefined) (this.kind === "projects" ? this.projectsScroll : this.listScroll).scroll_to_item(at);
+    if (this.kind === "inbox") this.scrollTo = key;
+    else if (at !== undefined) this.projectsScroll.scroll_to_item(at);
+    if (this.kind === "inbox" && this.listView) cx.notify(this.listView);
     for (const each of [was, key]) {
       const view = this.partViews.get(each);
       if (view) cx.notify(view);
@@ -1124,16 +1133,12 @@ export default class Anyhost extends View {
   }
 
   sync(cx) {
-    if (this.isDrawing) {
-      this.isDrawing = false;
-      this.redrawList(cx);
-    }
     if (this.kind === "projects") return this.syncProjects(cx);
     if (this.kind === "footer") return this.syncFooter(cx);
     if (this.kind === "tabs") return this.syncTabs(cx);
     if (this.kind === "inbox" && this.listView === undefined) {
-      this.listView = cx.new(Part, { owner: this, key: LIST_PART });
-      this.headView = cx.new(Part, { owner: this, key: HEAD_PART });
+      this.listView = this.newPart(cx, LIST_PART);
+      this.headView = this.newPart(cx, HEAD_PART);
       cx.notify();
     }
     if (this.building) {
@@ -1216,10 +1221,29 @@ export default class Anyhost extends View {
     }
     for (const key of keys) {
       if (this.partViews.has(key) || !parts.has(key)) continue;
-      this.partViews.set(key, cx.new(Part, { owner: this, key }));
+      this.partViews.set(key, this.newPart(cx, key));
       isPlaced = true;
     }
     return isPlaced;
+  }
+
+  newPart(cx, key) {
+    const view = cx.new(Part, { owner: this, key });
+    this.unborn.set(key, view);
+    return view;
+  }
+
+  recover(cx) {
+    if (this.unfinished.size === 0 && this.unborn.size === 0) return;
+    const dead = new Set(this.unborn.values());
+    this.unborn.clear();
+    this.unfinished.clear();
+    for (const [key, view] of this.partViews) if (dead.has(view)) this.partViews.delete(key);
+    if (dead.has(this.listView)) this.listView = this.newPart(cx, LIST_PART);
+    if (dead.has(this.headView)) this.headView = this.newPart(cx, HEAD_PART);
+    if (dead.has(this.liftedView)) this.liftedView = this.newPart(cx, LIFTED_PART);
+    if (dead.size > 0) this.placeParts(cx);
+    this.redrawAll(cx);
   }
 
   redrawAll(cx) {
@@ -2338,6 +2362,8 @@ export default class Anyhost extends View {
     this.search.on("blur", () => void (this.isSearching = false));
     this.opened = new Set(Object.keys(entriesOf("shelves")));
     this.listScroll = ScrollHandle.new();
+    this.scrollTo = null;
+    this.drawnTop = 0;
     this.departing = new Map();
     this.laid = null;
     this.unfolded = new Set(Object.keys(entriesOf("unfolded")));
@@ -2723,7 +2749,7 @@ export default class Anyhost extends View {
     this.visible = [...placed.pinned, ...placed.active, ...shelves.visible];
     this.laid = this.listLayoutOf(placed, shelves.shelves, model);
     const revealed = shelves.shelves.find((shelf) => shelf.id === this.revealing);
-    if (revealed) this.listScroll.scroll_to_item(this.childAt.get(revealed.more > 0 ? `more-${revealed.id}` : (revealed.shown.at(-1)?.key ?? shelfStop(revealed.id))));
+    if (revealed) this.scrollTo = revealed.more > 0 ? `more-${revealed.id}` : (revealed.shown.at(-1)?.key ?? shelfStop(revealed.id));
     this.revealing = null;
   }
 
@@ -2735,6 +2761,9 @@ export default class Anyhost extends View {
     const ctx = { t, shown: shown.terminal, model: shown.model, filter: shown.filter, mounted };
     const body = laid.found ? this.foundRows(ctx, laid.found) : this.listRows(ctx, laid);
     this.mounted = mounted;
+    const at = this.childAt.get(this.scrollTo);
+    if (at !== undefined) this.listScroll.scroll_to_item(at);
+    this.scrollTo = null;
     if (!laid.found) {
       this.drawnLayout = laid.layout;
       this.isToggling = false;
@@ -2760,6 +2789,8 @@ export default class Anyhost extends View {
         this.isToggling = true;
         this.act((cx) => this.redrawList(cx));
       })
+      .on_scroll_wheel((_e, cx) => this.followScroll(cx))
+      .on_mouse_move((_e, cx) => this.followScroll(cx))
       .on_hover((on, cx) => {
         this.isPointerIn = on;
         this.redrawList(cx);
@@ -2771,6 +2802,12 @@ export default class Anyhost extends View {
       .min_h(0)
       .child(list)
       .children(over.map((el) => h_flex().absolute().top(UI.space.xs).left(0).right(0).justify_center().child(el)));
+  }
+
+  followScroll(cx) {
+    if (Math.abs(this.listScroll.offset().y - this.drawnTop) <= this.listScroll.viewport_size().height / 4) return;
+    if (this.listView) cx.notify(this.listView);
+    else cx.notify();
   }
 
   frameOf(t, head, list) {
@@ -2840,8 +2877,7 @@ export default class Anyhost extends View {
     const isMoving = this.drawnLayout !== undefined && !this.isToggling && entering.size + this.departing.size <= MOTION_MOST;
     if (!isMoving) this.departing.clear();
     const items = [...blocks["ah-active"], ...blocks["ah-shelves"]].map((item) => ({ ...item, y: layout.get(item.key).y, isEntering: isMoving && entering.has(item.key) }));
-    const gone = [...this.departing].map(([key, was]) => ({ key, r: was.r, y: was.y - Math.min(was.height, MOTION_TRAVEL) }));
-    this.childAt = new Map(items.map((item, at) => [item.key, 1 + at]));
+    const gone = [...this.departing].map(([key, was]) => ({ key, r: was.r, height: was.height, y: was.y - Math.min(was.height, MOTION_TRAVEL) }));
     const isEmpty = sections.pinned.length + sections.active.length === 0 && shelves.length === 0;
     return { items, gone, layout, isMoving, isArriving: isMoving && entering.size > 0, isEmpty, contentHeight: shelvesAt + heights["ah-shelves"] };
   }
@@ -2858,12 +2894,19 @@ export default class Anyhost extends View {
       return this.more(t, `ah-more-${id}`, item.more.more, () => (this.shelfShown[id] = (this.shelfShown[id] ?? SHELF_FIRST) + SHELF_MORE));
     };
     const policy = laid.isMoving ? UI.motion : INSTANT;
-    const rows = [...laid.items.filter((item) => item.key !== drag?.id), ...laid.items.filter((item) => item.key === drag?.id)].map((item) => {
+    const top = this.listScroll.offset().y;
+    const reach = this.listScroll.viewport_size().height || Infinity;
+    this.drawnTop = top;
+    const isNear = (item) => item.y + item.height >= top - reach && item.y <= top + 2 * reach;
+    const near = laid.items.filter((item) => item.key !== drag?.id && (isNear(item) || item.key === this.scrollTo));
+    const drawn = [...near, ...laid.items.filter((item) => item.key === drag?.id)];
+    this.childAt = new Map(drawn.map((item, at) => [item.key, 1 + at]));
+    const rows = drawn.map((item) => {
       if (item.key === drag?.id) return this.placedAt(item.key, item.y + drag.shift, 1, INSTANT, elementOf(item));
       if (item.isEntering) return this.placedAt(item.key, item.y - Math.min(item.height, MOTION_TRAVEL), 0, policy, elementOf(item));
       return this.placedAt(item.key, item.y + (offsets.get(item.key) ?? 0), 1, policy, elementOf(item));
     });
-    const gone = laid.gone.map((item) => this.placedAt(item.key, item.y, 0, UI.motion, this.cardFor(ctx, item.r, ctx.mounted)));
+    const gone = laid.gone.filter(isNear).map((item) => this.placedAt(item.key, item.y, 0, UI.motion, this.cardFor(ctx, item.r, ctx.mounted)));
     const before = laid.isEmpty ? this.empty(t, this.emptyLine(ctx.filter)) : div().id("ah-content").flex_none().w_full().h(laid.contentHeight);
     return [before, ...rows, ...gone];
   }
@@ -3694,8 +3737,8 @@ export default class Anyhost extends View {
     this.entries = [];
     this.projectsKey = "";
     this.projectsView = null;
-    this.listView = cx.new(Part, { owner: this, key: LIST_PART });
-    this.liftedView = cx.new(Part, { owner: this, key: LIFTED_PART });
+    this.listView = this.newPart(cx, LIST_PART);
+    this.liftedView = this.newPart(cx, LIFTED_PART);
     this.refreshProjects();
     this.placeParts(cx);
     this.runActs(cx, (cx) => this.syncProjects(cx));
@@ -4112,7 +4155,7 @@ export default class Anyhost extends View {
     this.hovered = null;
     this.renaming = null;
     this.board = null;
-    this.liftedView = cx.new(Part, { owner: this, key: LIFTED_PART });
+    this.liftedView = this.newPart(cx, LIFTED_PART);
     this.groupBy = preference("groupBy", "stage");
     this.isAdding = false;
     this.adding = InputState.new({ placeholder: "Stage name" });
@@ -5813,8 +5856,8 @@ export default class Anyhost extends View {
     this.shownIndex = -1;
     this.tabsView = null;
     this.tabsSignature = "";
-    this.listView = cx.new(Part, { owner: this, key: LIST_PART });
-    this.liftedView = cx.new(Part, { owner: this, key: LIFTED_PART });
+    this.listView = this.newPart(cx, LIST_PART);
+    this.liftedView = this.newPart(cx, LIFTED_PART);
     this.runActs(cx, () => undefined);
     this.refreshTabs(this.workNow());
     this.placeParts(cx);
