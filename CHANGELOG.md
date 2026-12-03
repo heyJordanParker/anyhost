@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.25] - 2026-12-03
+
+### Fixed
+- Uninstalling anyhost from the Herdr app removes the anyhost layout and its saved sizes and clicks, even after the pane changed the layout as it ran.
+
 ## [0.11.24] - 2026-12-03
 
 ### Fixed

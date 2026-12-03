@@ -109,7 +109,7 @@ test("the Herdr app's sidebar shows the inbox over the projects, split by a divi
   })
 })
 
-test('a layout an older anyhost wrote, without cmod in the right panel, gains it at the next install and is not kept as an edited copy', async () => {
+test('a layout an older anyhost wrote, without cmod in the right panel, gains it at the next install, which leaves no other layout', async () => {
   const { herdr, record } = herdrHomeIn()
   mkdirSync(join(herdr, 'layouts'), { recursive: true })
   const body = { id: 'panel-body', type: 'stack', active: 'files', children: [{ id: 'files', type: 'block', content: { mod: 'files' } }] }
@@ -117,7 +117,6 @@ test('a layout an older anyhost wrote, without cmod in the right panel, gains it
   await installHerdr(record, herdr)
   const older = `${JSON.stringify({ id: 'root', type: 'row', children: [body], toast: 'anyhost', terminal_menu: 'anyhost' }, null, 2)}\n`
   writeFileSync(join(herdr, 'layouts', 'anyhost.json'), older)
-  writeFileSync(record, JSON.stringify({ ...(jsonOf(record) as Record<string, unknown>), layout: new Bun.CryptoHasher('sha256').update(older).digest('hex') }))
 
   await installHerdr(record, herdr)
 
@@ -294,21 +293,25 @@ test('a Herdr app 0.9 set up takes the new pane over the one 0.9 kept current, a
   expect((jsonOf(record) as { switched: boolean }).switched).toBe(true)
 })
 
-test("an uninstall takes out the pane, the layout, the keys and the Claude Code launcher anyhost added, and keeps every one the person changed since", async () => {
+test("an uninstall takes out the pane, the anyhost layout with the nodes the pane added and its sizes and clicks, the keys and the Claude Code launcher anyhost added, and keeps every key the person changed since", async () => {
   const home = temporaryFolder()
   const { herdr, record } = herdrHomeIn(home)
-  mkdirSync(join(herdr, 'layouts'), { recursive: true })
+  mkdirSync(join(herdr, 'layouts', '.state'), { recursive: true })
   writeFileSync(join(herdr, 'layouts', 'main.json'), JSON.stringify({ id: 'root', type: 'row', children: [] }))
+  writeFileSync(join(herdr, 'layouts', '.state', 'main.json'), '{"sizes":{}}\n')
   writeFileSync(join(herdr, 'keys.json'), JSON.stringify({ global: { 'cmd-p': 'mod.open:picker', 'cmd-w': 'tab.close' } }))
   writeFileSync(join(herdr, 'programs.json'), JSON.stringify({ programs: { claude: { name: 'Claude' } } }))
   await installHerdr(record, herdr)
+  writeFileSync(join(herdr, 'layouts', 'anyhost.json'), '{"id":"root","type":"row","children":[{"id":"subagents","type":"block"}]}\n')
+  writeFileSync(join(herdr, 'layouts', '.state', 'anyhost.json'), '{"sizes":{"spaces":180}}\n')
   const keys = jsonOf(join(herdr, 'keys.json')) as { global: Record<string, string>; 'layout:anyhost': Record<string, string> }
   writeFileSync(join(herdr, 'keys.json'), JSON.stringify({ ...keys, 'layout:anyhost': { ...keys['layout:anyhost'], 'cmd-w': 'files.open' } }))
 
   await uninstallHerdr(record, herdr)
 
   expect(readdirSync(join(herdr, 'mods'))).toEqual([])
-  expect(readdirSync(join(herdr, 'layouts'))).toEqual(['main.json'])
+  expect(readdirSync(join(herdr, 'layouts')).sort()).toEqual(['.state', 'main.json'])
+  expect(readdirSync(join(herdr, 'layouts', '.state'))).toEqual(['main.json'])
   expect(jsonOf(join(herdr, 'keys.json'))).toEqual({ global: keys.global, 'layout:anyhost': { 'cmd-w': 'files.open' } })
   expect(jsonOf(join(herdr, 'programs.json'))).toEqual({ programs: { claude: { name: 'Claude' } } })
 })

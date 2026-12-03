@@ -95,7 +95,6 @@ export const herdrHome = (): string => process.env['HERDR_APP_HOME'] || join(pro
 type Fingerprints = Readonly<Record<string, string>>
 type Installed = {
   readonly mod?: Fingerprints | undefined
-  readonly layout?: string | undefined
   readonly keys?: Readonly<Record<string, string>> | undefined
   readonly claude?: { readonly run: readonly string[] | null } | undefined
   readonly switched?: boolean | undefined
@@ -205,8 +204,8 @@ export async function installHerdr(record: string, home = herdrHome()): Promise<
   const was = await recordOf(record)
   const switched = was.switched ?? existsSync(join(home, 'mods', MOD, '.switched'))
   const mod = await placeMod(home, was)
-  const layout = await placeLayout(home, was)
-  const installed: Installed = { mod, layout, keys: await bindKeys(home, was), claude: await startClaudeClean(home, was), switched: switched || (await switchTo(home)) }
+  await placeLayout(home)
+  const installed: Installed = { mod, keys: await bindKeys(home, was), claude: await startClaudeClean(home, was), switched: switched || (await switchTo(home)) }
   await mkdir(dirname(record), { recursive: true })
   await writeFile(record, `${JSON.stringify(installed, null, 2)}\n`)
 }
@@ -215,27 +214,23 @@ export async function uninstallHerdr(record: string, home = herdrHome()): Promis
   if (!existsSync(home)) return
   const was = await recordOf(record)
   await removeMod(home, was)
-  await removeLayout(home, was)
+  await removeLayout(home)
   await unbindKeys(home, was)
   await restoreClaude(home, was)
   if (existsSync(record)) await writeFile(record, `${JSON.stringify({ ...was, switched: false }, null, 2)}\n`)
 }
 
-async function placeLayout(home: string, was: Installed): Promise<string | undefined> {
+async function placeLayout(home: string): Promise<void> {
   const layouts = join(home, 'layouts')
   const main = await textOf(join(layouts, 'main.json'))
-  if (main === undefined) return was.layout
+  if (main === undefined) return
   const text = `${JSON.stringify(anyhostLayoutOf(JSON.parse(main) as Node), null, 2)}\n`
   const path = join(layouts, `${LAYOUT}.json`)
   if ((await textOf(path)) !== text) await writeFile(path, text)
-  return fingerprint(text)
 }
 
-async function removeLayout(home: string, was: Installed): Promise<void> {
-  const path = join(home, 'layouts', `${LAYOUT}.json`)
-  const current = await textOf(path)
-  if (current === undefined || fingerprint(current) !== was.layout) return
-  await rm(path)
+async function removeLayout(home: string): Promise<void> {
+  await rm(join(home, 'layouts', `${LAYOUT}.json`), { force: true })
   await rm(join(home, 'layouts', '.state', `${LAYOUT}.json`), { force: true })
 }
 
