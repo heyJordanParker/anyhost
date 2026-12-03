@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.30] - 2026-12-04
+
+### Fixed
+- A machine whose anyhost service cannot reach your relay now says why in its log at every try, even if it never connected once. Each line names the step that failed, such as the relay closing the connection or not welcoming the machine within 10 seconds, and when anyhost tries again.
+
 ## [0.11.29] - 2026-12-04
 
 ### Fixed
