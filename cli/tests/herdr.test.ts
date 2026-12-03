@@ -249,22 +249,25 @@ test('no keys file is written where the Herdr app has not made one, so it still 
   expect(existsSync(join(herdr, 'keys.json'))).toBe(false)
 })
 
-test("an update replaces the pane and the layout anyhost installed, keeps each one the person edited beside them as Herdr keeps an edited mod, and never touches them between updates", async () => {
+test("an update replaces the pane anyhost installed and keeps one the person edited beside it as Herdr keeps an edited mod, and writes the anyhost layout whole, as Herdr writes its own layouts, keeping the layout's sizes and clicks", async () => {
   const { herdr, record } = herdrHomeIn()
-  mkdirSync(join(herdr, 'layouts'), { recursive: true })
+  mkdirSync(join(herdr, 'layouts', '.state'), { recursive: true })
   writeFileSync(join(herdr, 'layouts', 'main.json'), JSON.stringify({ id: 'root', type: 'row', children: [] }))
   await installHerdr(record, herdr)
   writeFileSync(join(herdr, 'mods', 'anyhost', 'main.js'), 'export default class Edited {}\n')
-  writeFileSync(join(herdr, 'layouts', 'anyhost.json'), '{"id":"root","type":"row","children":[],"theme":"mine"}\n')
+  writeFileSync(join(herdr, 'layouts', 'anyhost.json'), '{"id":"root","type":"row","children":[{"id":"subagents","type":"block"}]}\n')
+  writeFileSync(join(herdr, 'layouts', '.state', 'anyhost.json'), '{"sizes":{"spaces":180}}\n')
   const installed = jsonOf(record) as Record<string, unknown>
-  writeFileSync(record, JSON.stringify({ ...installed, mod: { 'main.js': 'an older pane' }, layout: 'an older layout' }))
+  writeFileSync(record, JSON.stringify({ ...installed, mod: { 'main.js': 'an older pane' } }))
 
   await installHerdr(record, herdr)
 
   expect(readFileSync(join(herdr, 'mods', 'anyhost-edited', 'main.js'), 'utf8')).toBe('export default class Edited {}\n')
   expect(readFileSync(join(herdr, 'mods', 'anyhost', 'main.js'), 'utf8')).toBe(readFileSync(join(PANE, 'main.js'), 'utf8'))
-  expect(readFileSync(join(herdr, 'layouts', 'anyhost-edited.json'), 'utf8')).toContain('"theme":"mine"')
+  expect(readdirSync(join(herdr, 'layouts')).sort()).toEqual(['.state', 'anyhost.json', 'main.json'])
+  expect(readdirSync(join(herdr, 'layouts', '.state'))).toEqual(['anyhost.json'])
   expect(jsonOf(join(herdr, 'layouts', 'anyhost.json'))).toEqual({ id: 'root', type: 'row', children: [], toast: 'anyhost', terminal_menu: 'anyhost' })
+  expect(readFileSync(join(herdr, 'layouts', '.state', 'anyhost.json'), 'utf8')).toBe('{"sizes":{"spaces":180}}\n')
 })
 
 test("a pane folder linked to this checkout holds the pane anyhost ships, so an install leaves the link and the Herdr app shows the checkout's pane live", async () => {

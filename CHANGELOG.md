@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.24] - 2026-12-03
+
+### Fixed
+- An update writes the anyhost layout whole and keeps its sizes and clicks, so Herdr's Settings > Layout no longer gains an anyhost-edited copy with every release. The copies earlier releases left stay until you delete them.
+
 ## [0.11.23] - 2026-12-02
 
 ### Fixed

@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative } from 'node:path'
 import alarmClockOff from '../../herdr/anyhost/icons/alarm-clock-off.svg' with { type: 'text' }
@@ -227,14 +227,7 @@ async function placeLayout(home: string, was: Installed): Promise<string | undef
   if (main === undefined) return was.layout
   const text = `${JSON.stringify(anyhostLayoutOf(JSON.parse(main) as Node), null, 2)}\n`
   const path = join(layouts, `${LAYOUT}.json`)
-  const current = await textOf(path)
-  if (current !== undefined && current !== text && was.layout !== undefined && fingerprint(current) !== was.layout) {
-    const edited = editedName(layouts, LAYOUT, '.json')
-    const state = join(layouts, '.state', `${LAYOUT}.json`)
-    if (existsSync(state)) await copyFile(state, join(layouts, '.state', `${edited}.json`))
-    await rename(path, join(layouts, `${edited}.json`))
-  }
-  if (current !== text) await writeFile(path, text)
+  if ((await textOf(path)) !== text) await writeFile(path, text)
   return fingerprint(text)
 }
 
