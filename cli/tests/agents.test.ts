@@ -109,7 +109,7 @@ test('an agent that keeps waiting at a permission prompt on another machine past
   expect(sentOn(laptop.folder)).toEqual([note])
 }, 120_000)
 
-test('a prompt answered within the hold tells the agent that started it nothing, as the note of a wait that began after it and held shows', async () => {
+test('of two subagents that wait, the agent that started them gets a note only for the one still waiting past the hold, and none for the one whose wait ended', async () => {
   const { laptop, subagent } = await agentStartingSubagents()
   const answered = await subagent('Book the train')
   const held = await subagent('Book the hotel')

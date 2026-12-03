@@ -1081,7 +1081,7 @@ export default class Anyhost extends View {
 
   pinSortable() {
     const ids = (this.frozen?.sections ?? this.shown?.sectionKeys)?.pinned ?? [];
-    return { ids, sizes: ids.map((key) => this.placed?.get(key)?.height ?? CARD_HEIGHT), gap: 1, axis: "y" };
+    return { ids, sizes: ids.map((key) => this.drawnLayout?.get(key)?.height ?? CARD_HEIGHT), gap: 1, axis: "y" };
   }
 
   moveCursor(cx, key) {
@@ -1230,6 +1230,7 @@ export default class Anyhost extends View {
   }
 
   redrawList(cx) {
+    if (this.kind === "inbox") this.refreshList();
     cx.notify();
     if (this.listView) cx.notify(this.listView);
     if (this.headView) cx.notify(this.headView);
@@ -1555,7 +1556,10 @@ export default class Anyhost extends View {
     this.live = live;
     this.model = this.computeModel(live, filter);
     if (this.kind === "board") this.boardInputs = { filter, isStart, loading };
-    else this.shown = this.shownOf(this.model, live, filter);
+    else {
+      this.shown = this.shownOf(this.model, live, filter);
+      this.refreshList();
+    }
     return true;
   }
 
@@ -2335,6 +2339,7 @@ export default class Anyhost extends View {
     this.opened = new Set(Object.keys(entriesOf("shelves")));
     this.listScroll = ScrollHandle.new();
     this.departing = new Map();
+    this.laid = null;
     this.unfolded = new Set(Object.keys(entriesOf("unfolded")));
     this.shelfShown = {};
     this.frozen = null;
@@ -2693,28 +2698,50 @@ export default class Anyhost extends View {
     return v_flex().flex_none().child(this.searchBar(t, filter, projectName)).children(shown === null ? [] : this.filterChips(t, filter, projectName));
   }
 
-  renderList(t, cx) {
+  refreshList() {
     const shown = this.shown;
-    if (shown === null || shown.isNarrow) return this.listFrame(t, [this.empty(t, "Reading your sessions…")], []);
-    const { model, filter } = shown;
+    if (shown === null || shown.isNarrow) {
+      this.laid = null;
+      return;
+    }
+    const { model } = shown;
     const isHolding = this.isPointerIn || this.keys.is_focused();
     if (!isHolding || this.frozen?.view !== shown.filterKey) {
       this.frozen = isHolding ? { view: shown.filterKey, sections: shown.sectionKeys } : null;
       this.arrived = 0;
     }
+    if (this.found !== null) {
+      const found = this.foundShown();
+      this.visible = found;
+      this.laid = { found };
+      return;
+    }
     const held = this.frozen?.sections ?? shown.sectionKeys;
     const rowsOf = (keys) => keys.map((key) => model.byKey.get(key)).filter(Boolean);
     const placed = { pinned: rowsOf(held.pinned), active: rowsOf(held.active) };
-    const mounted = new Set();
-    const ctx = { t, shown: shown.terminal, model, filter, mounted };
     const shelves = this.shelvesOf(held, shown);
-    const found = this.found === null ? null : this.foundShown();
-    this.visible = found ?? [...placed.pinned, ...placed.active, ...shelves.visible];
-    const body = found !== null ? this.foundRows(ctx, found) : this.listRows(ctx, placed, shelves);
+    this.visible = [...placed.pinned, ...placed.active, ...shelves.visible];
+    this.laid = this.listLayoutOf(placed, shelves.shelves, model);
+    const revealed = shelves.shelves.find((shelf) => shelf.id === this.revealing);
+    if (revealed) this.listScroll.scroll_to_item(this.childAt.get(revealed.more > 0 ? `more-${revealed.id}` : (revealed.shown.at(-1)?.key ?? shelfStop(revealed.id))));
+    this.revealing = null;
+  }
+
+  renderList(t, cx) {
+    const shown = this.shown;
+    const laid = this.laid;
+    if (shown === null || shown.isNarrow || !laid) return this.listFrame(t, [this.empty(t, "Reading your sessions…")], []);
+    const mounted = new Set();
+    const ctx = { t, shown: shown.terminal, model: shown.model, filter: shown.filter, mounted };
+    const body = laid.found ? this.foundRows(ctx, laid.found) : this.listRows(ctx, laid);
     this.mounted = mounted;
-    if (this.isArriving) cx.timer.after(FRAME_MS, (cx) => cx.notify());
-    if (this.departing.size > 0) cx.timer.after(UI.motion.duration + FRAME_MS, (cx) => cx.notify());
-    return this.listFrame(t, body, found === null && this.arrived > 0 ? [this.arrivals(t, this.arrived)] : []);
+    if (!laid.found) {
+      this.drawnLayout = laid.layout;
+      this.isToggling = false;
+      if (laid.isArriving) cx.timer.after(FRAME_MS, (cx) => this.redrawList(cx));
+      if (laid.gone.length > 0) cx.timer.after(UI.motion.duration + FRAME_MS, (cx) => this.redrawList(cx));
+    }
+    return this.listFrame(t, body, !laid.found && this.arrived > 0 ? [this.arrivals(t, this.arrived)] : []);
   }
 
   listFrame(t, body, over) {
@@ -2731,7 +2758,7 @@ export default class Anyhost extends View {
         if (size.height === this.listHeight) return;
         this.listHeight = size.height;
         this.isToggling = true;
-        cx.notify();
+        this.act((cx) => this.redrawList(cx));
       })
       .on_hover((on, cx) => {
         this.isPointerIn = on;
@@ -2780,51 +2807,23 @@ export default class Anyhost extends View {
     return { visible, shelves };
   }
 
-  listRows(ctx, sections, { shelves }) {
-    const { t, model } = ctx;
+  listLayoutOf(sections, shelves, model) {
     const card = (r) => {
       const subs = this.subsOf(r, model);
-      return { key: r.key, r, height: CARD_HEIGHT + (subs.isOpen ? UI.space.xs : 0) + subs.height, el: () => this.cardFor(ctx, r, ctx.mounted) };
+      return { key: r.key, r, height: CARD_HEIGHT + (subs.isOpen ? UI.space.xs : 0) + subs.height };
     };
-    const head = (id, label) => ({ key: `head-${id}`, height: UI.height.row, el: () => this.sectionHead(t, id, label) });
+    const head = (id, label) => ({ key: `head-${id}`, head: { id, label }, height: UI.height.row });
     const hasPins = sections.pinned.length > 0;
     const blocks = {
       "ah-active": [...(hasPins ? [head("pinned", "Pinned"), ...sections.pinned.map(card)] : []), ...(hasPins && sections.active.length > 0 ? [head("active", "Active")] : []), ...sections.active.map(card)],
-      "ah-shelves": shelves.flatMap((shelf) => [
-        { key: `shelf-${shelf.id}`, height: UI.height.row, el: () => this.shelf(t, shelf) },
-        ...shelf.shown.map(card),
-        ...(shelf.more > 0 ? [{ key: `more-${shelf.id}`, height: UI.height.row, el: () => this.more(t, `ah-more-${shelf.id}`, shelf.more, () => (this.shelfShown[shelf.id] = (this.shelfShown[shelf.id] ?? SHELF_FIRST) + SHELF_MORE)) }] : []),
-      ]),
+      "ah-shelves": shelves.flatMap((shelf) => [{ key: `shelf-${shelf.id}`, shelf, height: UI.height.row }, ...shelf.shown.map(card), ...(shelf.more > 0 ? [{ key: `more-${shelf.id}`, more: shelf, height: UI.height.row }] : [])]),
     };
-    const isEmpty = sections.pinned.length + sections.active.length === 0 && shelves.length === 0;
-    const drag = this.pressed?.isMoving && this.pressed.sortable ? this.pressed : null;
-    const offsets = drag ? drag.offsets() : new Map();
-    const motion = this.motionOf(blocks, model);
-    const items = [...blocks["ah-active"], ...blocks["ah-shelves"]];
-    const placed = [...items.filter((item) => item.key !== drag?.id), ...items.filter((item) => item.key === drag?.id)];
-    const rows = placed.map((item) => {
-      const at = motion.layout.get(item.key);
-      if (item.key === drag?.id) return this.placedAt(item.key, at.y + drag.shift, 1, INSTANT, item.el());
-      const isEntering = motion.isMoving && motion.before.get(item.key)?.block !== at.block;
-      return this.placedAt(item.key, isEntering ? at.y - Math.min(item.height, MOTION_TRAVEL) : at.y + (offsets.get(item.key) ?? 0), isEntering ? 0 : 1, motion.isMoving ? UI.motion : INSTANT, item.el());
-    });
-    const gone = [...this.departing].map(([key, was]) => this.placedAt(key, was.y - Math.min(was.height, MOTION_TRAVEL), 0, UI.motion, this.cardFor(ctx, model.byKey.get(key), ctx.mounted)));
-    const sizer = div().id("ah-content").flex_none().w_full().h(motion.contentHeight);
-    const before = isEmpty ? [this.empty(t, this.emptyLine(ctx.filter))] : [sizer];
-    this.childAt = new Map(placed.map((item, at) => [item.key, before.length + at]));
-    const revealed = shelves.find((shelf) => shelf.id === this.revealing);
-    if (revealed) this.listScroll.scroll_to_item(this.childAt.get(revealed.more > 0 ? `more-${revealed.id}` : (revealed.shown.at(-1)?.key ?? shelfStop(revealed.id))));
-    this.revealing = null;
-    return [...before, ...rows, ...gone];
-  }
-
-  motionOf(blocks, model) {
     const layout = new Map();
     const heights = {};
     for (const [block, items] of Object.entries(blocks)) {
       let top = 0;
       for (const { key, height, r } of items) {
-        layout.set(key, { block, top, height, isCard: Boolean(r) });
+        layout.set(key, { block, top, height, r });
         top += height + 1;
       }
       heights[block] = Math.max(0, top - 1);
@@ -2833,17 +2832,40 @@ export default class Anyhost extends View {
     const push = Math.max(UI.space.sm, inner - heights["ah-active"] - heights["ah-shelves"] - 2);
     const shelvesAt = heights["ah-active"] + 1 + push + 1;
     for (const at of layout.values()) at.y = (at.block === "ah-shelves" ? shelvesAt : 0) + at.top;
-    const before = this.placed ?? new Map();
+    const before = this.drawnLayout ?? new Map();
     const now = Date.now();
-    for (const [key, was] of before) if (!layout.has(key) && was.isCard && model.byKey.has(key) && !this.departing.has(key)) this.departing.set(key, { ...was, until: now + UI.motion.duration });
+    for (const [key, was] of before) if (!layout.has(key) && was.r && model.byKey.has(key) && !this.departing.has(key)) this.departing.set(key, { ...was, r: model.byKey.get(key), until: now + UI.motion.duration });
     for (const [key, gone] of this.departing) if (layout.has(key) || gone.until <= now) this.departing.delete(key);
-    const entering = [...layout].filter(([key, at]) => before.get(key)?.block !== at.block).length;
-    const isMoving = this.placed !== undefined && !this.isToggling && entering + this.departing.size <= MOTION_MOST;
+    const entering = new Set([...layout].filter(([key, at]) => before.get(key)?.block !== at.block).map(([key]) => key));
+    const isMoving = this.drawnLayout !== undefined && !this.isToggling && entering.size + this.departing.size <= MOTION_MOST;
     if (!isMoving) this.departing.clear();
-    this.isToggling = false;
-    this.isArriving = isMoving && entering > 0;
-    this.placed = layout;
-    return { layout, before, isMoving, contentHeight: shelvesAt + heights["ah-shelves"] };
+    const items = [...blocks["ah-active"], ...blocks["ah-shelves"]].map((item) => ({ ...item, y: layout.get(item.key).y, isEntering: isMoving && entering.has(item.key) }));
+    const gone = [...this.departing].map(([key, was]) => ({ key, r: was.r, y: was.y - Math.min(was.height, MOTION_TRAVEL) }));
+    this.childAt = new Map(items.map((item, at) => [item.key, 1 + at]));
+    const isEmpty = sections.pinned.length + sections.active.length === 0 && shelves.length === 0;
+    return { items, gone, layout, isMoving, isArriving: isMoving && entering.size > 0, isEmpty, contentHeight: shelvesAt + heights["ah-shelves"] };
+  }
+
+  listRows(ctx, laid) {
+    const { t } = ctx;
+    const drag = this.pressed?.isMoving && this.pressed.sortable ? this.pressed : null;
+    const offsets = drag ? drag.offsets() : new Map();
+    const elementOf = (item) => {
+      if (item.r) return this.cardFor(ctx, item.r, ctx.mounted);
+      if (item.head) return this.sectionHead(t, item.head.id, item.head.label);
+      if (item.shelf) return this.shelf(t, item.shelf);
+      const id = item.more.id;
+      return this.more(t, `ah-more-${id}`, item.more.more, () => (this.shelfShown[id] = (this.shelfShown[id] ?? SHELF_FIRST) + SHELF_MORE));
+    };
+    const policy = laid.isMoving ? UI.motion : INSTANT;
+    const rows = [...laid.items.filter((item) => item.key !== drag?.id), ...laid.items.filter((item) => item.key === drag?.id)].map((item) => {
+      if (item.key === drag?.id) return this.placedAt(item.key, item.y + drag.shift, 1, INSTANT, elementOf(item));
+      if (item.isEntering) return this.placedAt(item.key, item.y - Math.min(item.height, MOTION_TRAVEL), 0, policy, elementOf(item));
+      return this.placedAt(item.key, item.y + (offsets.get(item.key) ?? 0), 1, policy, elementOf(item));
+    });
+    const gone = laid.gone.map((item) => this.placedAt(item.key, item.y, 0, UI.motion, this.cardFor(ctx, item.r, ctx.mounted)));
+    const before = laid.isEmpty ? this.empty(t, this.emptyLine(ctx.filter)) : div().id("ah-content").flex_none().w_full().h(laid.contentHeight);
+    return [before, ...rows, ...gone];
   }
 
   liftedAt(el, from, area, dx, dy) {

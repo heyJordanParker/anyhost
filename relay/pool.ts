@@ -47,7 +47,7 @@ export type Env = {
 
 export type Reply = { readonly status: number; readonly body: object }
 
-type Attachment = { readonly device: string; readonly name: string; readonly origin: string; readonly connectedAt: number }
+type Attachment = { readonly device: string; readonly name: string; readonly origin: string; readonly connectedAt: number; readonly isMachineLink: boolean }
 
 type DeviceRow = {
   id: string
@@ -116,6 +116,7 @@ const claimedOf = ({ session, device, changed, wanted, spec, error }: ClaimRow):
   ...(spec === '' ? {} : { spec: JSON.parse(spec) as Readonly<Record<string, unknown>> }),
   ...(error === '' ? {} : { error }),
 })
+const isLink = (socket: WebSocket): boolean => (socket.deserializeAttachment() as Attachment).isMachineLink === true
 const deviceOf = (socket: WebSocket): DeviceRef => {
   const { device, name } = socket.deserializeAttachment() as Attachment
   return { id: device, name }
@@ -294,9 +295,7 @@ export class Pool extends DurableObject<Env> {
   }
 
   #liveOtherThan(id: string, name: string): string | undefined {
-    return this.ctx
-      .getWebSockets(id)
-      .filter((socket) => this.#isLive(socket))
+    return this.#links(id)
       .map((socket) => (socket.deserializeAttachment() as Attachment).name)
       .find((live) => live !== name)
   }
@@ -334,8 +333,12 @@ export class Pool extends DurableObject<Env> {
     for (const device of new Map(ended.map((socket) => [deviceOf(socket).id, deviceOf(socket)])).values()) this.#tellGone(device)
   }
 
+  #links(device: string): WebSocket[] {
+    return this.ctx.getWebSockets(device).filter((socket) => isLink(socket) && this.#isLive(socket))
+  }
+
   #tellGone(device: DeviceRef): void {
-    if (!this.ctx.getWebSockets(device.id).some((socket) => this.#isLive(socket))) this.#tellPresence(device, false)
+    if (this.#links(device.id).length === 0) this.#tellPresence(device, false)
   }
 
   #tellPresence(device: DeviceRef, connected: boolean): void {
@@ -344,7 +347,7 @@ export class Pool extends DurableObject<Env> {
   }
 
   #liveDevices(): DeviceRef[] {
-    const live = this.ctx.getWebSockets().filter((socket) => this.#isLive(socket))
+    const live = this.ctx.getWebSockets().filter((socket) => isLink(socket) && this.#isLive(socket))
     return [...new Map(live.map((socket) => [deviceOf(socket).id, deviceOf(socket)])).values()]
   }
 
@@ -357,7 +360,7 @@ export class Pool extends DurableObject<Env> {
     if (this.#liveDevices().length > 1) await this.ctx.storage.setAlarm(Date.now() + this.#liveMs)
   }
 
-  #deliver(device: string, message: string | Uint8Array, sockets = this.ctx.getWebSockets(device)): boolean {
+  #deliver(device: string, message: string | Uint8Array, sockets = this.ctx.getWebSockets(device).filter(isLink)): boolean {
     this.#closeSilent(sockets)
     const live = sockets.filter((socket) => this.#isLive(socket))
     for (const socket of live) {
@@ -447,9 +450,10 @@ export class Pool extends DurableObject<Env> {
     const now = Date.now()
     this.#sql.exec('update devices set name = ?, roots = ?, seen_at = ? where id = ?', name, JSON.stringify(roots), now, row.id)
     this.ctx.acceptWebSocket(server, [row.id])
-    server.serializeAttachment({ device: row.id, name, origin: new URL(request.url).origin, connectedAt: now } satisfies Attachment)
+    server.serializeAttachment({ device: row.id, name, origin: new URL(request.url).origin, connectedAt: now, isMachineLink: request.headers.get('x-anyhost-link') === 'machine' } satisfies Attachment)
     const welcome: Welcome = { t: 'welcome', ...healthOf(this.env), device: { id: row.id, name }, changed: this.#changed() }
     server.send(JSON.stringify(welcome))
+    if (!isLink(server)) return opened
     for (const device of this.#liveDevices()) if (device.id !== row.id) server.send(JSON.stringify({ t: 'presence', device, connected: true } satisfies Presence))
     this.#tellPresence(welcome.device, true)
     await this.#watchLinks()
@@ -635,7 +639,7 @@ export class Pool extends DurableObject<Env> {
           os,
           arch,
           roots: JSON.parse(roots) as Roots,
-          connected: this.ctx.getWebSockets(id).some((socket) => this.#isLive(socket)),
+          connected: this.#links(id).length > 0,
           seenAt: iso(seen_at),
           ...(removed_at === null ? {} : { removedAt: iso(removed_at) }),
           program,
@@ -667,7 +671,7 @@ export class Pool extends DurableObject<Env> {
   async #claim(device: DeviceRef, session: string, take: boolean, condition?: TakeCondition): Promise<Result> {
     const held = this.#holderOf(session)
     const isTaken = held !== undefined && held.id !== device.id
-    const isLive = isTaken && this.ctx.getWebSockets(held.id).some((socket) => this.#isLive(socket))
+    const isLive = isTaken && this.#links(held.id).length > 0
     if (isTaken && (!take || (condition !== undefined && isLive))) return { status: 409, holder: held }
     if (held?.id !== device.id || take) this.#writeClaim(session, { device: device.id })
     if (!take) return { status: 200, told: true }

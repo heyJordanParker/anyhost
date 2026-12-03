@@ -81,6 +81,7 @@ export type RelayOptions = {
   readonly device: { readonly name: string; readonly os: string }
   readonly roots: Roots
   readonly isPatient: boolean
+  readonly isMachineLink?: boolean
   readonly onOlderProgram?: (message: string) => void
   readonly readsKept?: ReadsKept
 }
@@ -283,7 +284,7 @@ export function connectRelay(options: RelayOptions): Relay {
     const used = login
     const url = login.url
     const ws = new WebSocket(`${url.replace(/^http/, 'ws')}/v1/connect`, {
-      headers: { authorization: `Bearer ${login.token}`, 'x-anyhost-version': plugin.version, 'x-anyhost-name': options.device.name, 'x-anyhost-roots': rootsHeader(options.roots) },
+      headers: { authorization: `Bearer ${login.token}`, 'x-anyhost-version': plugin.version, 'x-anyhost-name': options.device.name, 'x-anyhost-roots': rootsHeader(options.roots), ...(options.isMachineLink === true ? { 'x-anyhost-link': 'machine' } : {}) },
     })
     socket = ws
     ws.binaryType = 'arraybuffer'

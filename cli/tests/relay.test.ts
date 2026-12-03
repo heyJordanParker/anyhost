@@ -89,9 +89,9 @@ test('a read the relay answers after this machine wrote the same object keeps th
 test('a machine with the id of a connected machine and another name, as a clone has, is refused with the fix', async () => {
   const relay = await memoryRelay()
   const token = await relay.join(device, roots('/home/ada'))
-  await welcomed(connect({ login: async () => ({ url: relay.url, token }), device, roots: roots('/home/ada'), isPatient: true }))
+  await welcomed(connect({ login: async () => ({ url: relay.url, token }), device, roots: roots('/home/ada'), isPatient: true, isMachineLink: true }))
 
-  const clone = connect({ login: async () => ({ url: relay.url, token }), device: { ...device, name: 'anyhost-c' }, roots: roots('/home/ada'), isPatient: true })
+  const clone = connect({ login: async () => ({ url: relay.url, token }), device: { ...device, name: 'anyhost-c' }, roots: roots('/home/ada'), isPatient: true, isMachineLink: true })
   await until(() => clone.state.is === 'refused', 'the refusal')
   expect(clone.state).toEqual({ is: 'refused', message: `The relay refused anyhost-c: anyhost-a is connected with this machine's id. A machine cloned from another keeps its id, so anyhost captures nothing here. ${cloneFixFor('linux')}` })
 })

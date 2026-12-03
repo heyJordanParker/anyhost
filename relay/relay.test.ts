@@ -99,6 +99,7 @@ const machine = (name: string, os = 'linux'): JoiningDevice => ({ id: hex(16), n
 
 type Json = Record<string, any>
 type Message = Json | Uint8Array
+type Connecting = { readonly version?: string; readonly isMachineLink?: boolean }
 
 class Socket {
   readonly ws: WebSocket
@@ -108,8 +109,14 @@ class Socket {
   #wake = (): void => undefined
   #id = 0
 
-  constructor(url: string, token: string, name: string, roots: Roots, version?: string) {
-    const headers = { authorization: `Bearer ${token}`, 'x-anyhost-name': name, 'x-anyhost-roots': JSON.stringify(roots), ...(version === undefined ? {} : { 'x-anyhost-version': version }) }
+  constructor(url: string, token: string, name: string, roots: Roots, { version, isMachineLink = true }: Connecting) {
+    const headers = {
+      authorization: `Bearer ${token}`,
+      'x-anyhost-name': name,
+      'x-anyhost-roots': JSON.stringify(roots),
+      ...(version === undefined ? {} : { 'x-anyhost-version': version }),
+      ...(isMachineLink ? { 'x-anyhost-link': 'machine' } : {}),
+    }
     this.ws = new WebSocket(`${url.replace(/^http/, 'ws')}/v1/connect`, { headers } as any)
     this.ws.binaryType = 'arraybuffer'
     this.ws.addEventListener('open', () => this.ws.send('ping'))
@@ -141,6 +148,10 @@ class Socket {
         setTimeout(resolve, 100)
       })
     }
+  }
+
+  heard(t: string): Json[] {
+    return this.#inbox.filter((m): m is Json => !(m instanceof Uint8Array) && m['t'] === t)
   }
 
   async message(t: string): Promise<Json> {
@@ -202,8 +213,8 @@ async function json(response: Response): Promise<Json> {
   }
 }
 
-async function connect(token: string, name: string, roots: Roots, version?: string): Promise<Socket> {
-  const socket = new Socket(relay.url(), token, name, roots, version)
+async function connect(token: string, name: string, roots: Roots, connecting: Connecting = {}): Promise<Socket> {
+  const socket = new Socket(relay.url(), token, name, roots, connecting)
   sockets.push(socket)
   await new Promise((resolve, reject) => {
     socket.ws.addEventListener('open', resolve)
@@ -903,7 +914,7 @@ describe('remove', () => {
 describe('the program version', () => {
   const older = (version: string, kept: string): string => `anyhost ${version} is older than anyhost ${kept}, which this machine connected with.`
   const welcomedWith = async (machine: Joined, version: string): Promise<void> => {
-    const socket = await connect(machine.token, machine.device.name, machine.device.roots, version)
+    const socket = await connect(machine.token, machine.device.name, machine.device.roots, { version })
     await socket.message('welcome')
     socket.close()
     await socket.closed
@@ -913,12 +924,12 @@ describe('the program version', () => {
     const machine = await joinNew(mac, 'versioned')
     const { token, device } = machine
     await welcomedWith(machine, '0.9.0')
-    expect(await (await connect(token, device.name, device.roots, '0.8.0')).closed).toEqual({ code: CLOSE_OLDER_PROGRAM, reason: older('0.8.0', '0.9.0') })
+    expect(await (await connect(token, device.name, device.roots, { version: '0.8.0' })).closed).toEqual({ code: CLOSE_OLDER_PROGRAM, reason: older('0.8.0', '0.9.0') })
     expect(await (await connect(token, device.name, device.roots)).closed).toEqual({ code: CLOSE_OLDER_PROGRAM, reason: 'This anyhost names no version, and this machine connected with anyhost 0.9.0.' })
     await welcomedWith(machine, '0.9.1')
-    expect(await (await connect(token, device.name, device.roots, '0.9.0')).closed).toEqual({ code: CLOSE_OLDER_PROGRAM, reason: older('0.9.0', '0.9.1') })
+    expect(await (await connect(token, device.name, device.roots, { version: '0.9.0' })).closed).toEqual({ code: CLOSE_OLDER_PROGRAM, reason: older('0.9.0', '0.9.1') })
     await welcomedWith(machine, '0.10.0')
-    expect(await (await connect(token, device.name, device.roots, '0.9.1')).closed).toEqual({ code: CLOSE_OLDER_PROGRAM, reason: older('0.9.1', '0.10.0') })
+    expect(await (await connect(token, device.name, device.roots, { version: '0.9.1' })).closed).toEqual({ code: CLOSE_OLDER_PROGRAM, reason: older('0.9.1', '0.10.0') })
   })
 
   test('an object PUT or GET of an older anyhost answers 426, and the PUT writes nothing', async () => {
@@ -935,7 +946,7 @@ describe('the program version', () => {
     await welcomedWith(machine, '0.9.0')
     const rejoined = await json(await post('/v1/join', { invite: await invite(mac), device: machine.device }))
     expect(rejoined).toMatchObject({ status: 200, device: { id: machine.device.id } })
-    const back = await connect(rejoined['token'], machine.device.name, machine.device.roots, '0.8.0')
+    const back = await connect(rejoined['token'], machine.device.name, machine.device.roots, { version: '0.8.0' })
     expect(await back.message('welcome')).toMatchObject({ device: { id: machine.device.id } })
   })
 })
@@ -980,5 +991,24 @@ describe('presence', () => {
     expect(await presenceOf(awake, asleep, false, 2 * live + 15_000)).toEqual({ t: 'presence', device: { id: asleep.device.id, name: asleep.device.name }, connected: false })
     const [devices] = await awake.socket.results({ op: 'devices' })
     expect((devices!['devices'] as Json[]).find((device) => device['id'] === asleep.device.id)).toMatchObject({ connected: false })
+  })
+
+  test("only a machine's own link shows it connected: while that link is down, a job's socket and a command's socket under its id tell no machine it came up, devices lists it not connected, and a message to it is answered offline", async () => {
+    const observer = await joinNew(mac, 'present-observer')
+    const busy = await joinNew(mac, 'present-busy')
+    await presenceOf(observer, busy, true)
+    busy.socket.close()
+    await presenceOf(observer, busy, false)
+
+    const job = await connect(busy.token, busy.device.name, busy.device.roots, { isMachineLink: false })
+    const command = await connect(busy.token, busy.device.name, busy.device.roots, { isMachineLink: false })
+    await Promise.all([job.message('welcome'), command.message('welcome')])
+    const [devices] = await observer.socket.results({ op: 'devices' })
+    const heard = observer.socket.heard('presence').filter((m) => m['device']['id'] === busy.device.id)
+    observer.socket.send({ t: 'list', id: 'job-test', to: busy.device.id })
+
+    expect(heard).toEqual([])
+    expect((devices!['devices'] as Json[]).find((device) => device['id'] === busy.device.id)).toMatchObject({ connected: false })
+    expect(await observer.socket.message('offline')).toEqual({ t: 'offline', id: 'job-test', to: busy.device.id })
   })
 })

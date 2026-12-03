@@ -396,6 +396,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     device,
     roots,
     isPatient: true,
+    isMachineLink: true,
     readsKept: readsKeptIn(db),
     onOlderProgram: (message) => {
       console.error(`${new Date().toISOString()} ${message} So anyhost exits, and its service starts it again from the anyhost cmod links.`)

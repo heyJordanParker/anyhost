@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.28] - 2026-12-03
+
+### Fixed
+- The sidebar's agent list no longer goes blank with "This view could not be rendered" when you have hundreds of agents. The list now draws about three times faster, so it stays inside the Herdr app's time limit for each frame.
+- Another machine no longer flickers online and offline in your machine list while its connection to your relay comes back. Only the machine's own anyhost service now shows it connected. A message sent to that machine in the meantime is answered as offline at once and no longer waits until it times out. Each person's relay updates itself to version 12 to do this.
+
 ## [0.11.27] - 2026-12-03
 
 ### Fixed
