@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { statusOf } from '../src/claude.ts'
 import { changesSince, listingOf, type Agent } from '../src/sessions.ts'
-import { patchedSessions } from '../../herdr/anyhost/lists.js'
+import { patchedSessions, programsUnder, subagentTerminals } from '../../herdr/anyhost/lists.js'
 import { memoryRelay, until } from './memory.ts'
 import { anyhostOn, hookOn, isUploaded, LAPTOP, machineFor, OTHER_SESSION, postTo, runningOn, serveOn, SESSION, spawnForTest, temporaryFolder, WORKER, workerOn } from './program.ts'
 
@@ -299,3 +299,33 @@ test('a list read that waits answers what changed since its version, which the p
   expect(patches.map(({ since }) => since)).toEqual([before.version, ...patches.slice(0, -1).map(({ version }) => version)])
   expect(byId(held)).toEqual(byId(full))
 }, 60_000)
+
+test("a parent woken in a new terminal keeps every live subagent session from parents in its panel, and herdr-core's parent places only programs, so no subagent lists twice", () => {
+  const PARENT = 'a1a1a1a1-0000-0000-0000-000000000001'
+  const SUBAGENT = 'b2b2b2b2-0000-0000-0000-000000000002'
+  const NESTED = 'c3c3c3c3-0000-0000-0000-000000000003'
+  const MADE_AN_AGENT = 'd4d4d4d4-0000-0000-0000-000000000004'
+  const OPENED_ELSEWHERE = 'e5e5e5e5-0000-0000-0000-000000000005'
+  const labelled = (session: string) => ({ 'anyhost.session': session })
+  const terminals = [
+    { address: 'w-old', state: 'exited', labels: labelled(PARENT) },
+    { address: 'w-new', state: 'live', labels: labelled(PARENT) },
+    { address: 'nested', state: 'live', parent: 'subagent', labels: labelled(NESTED) },
+    { address: 'subagent', state: 'live', parent: 'w-old', labels: labelled(SUBAGENT) },
+    { address: 'agent', state: 'live', parent: 'w-old', labels: labelled(MADE_AN_AGENT) },
+    { address: 'elsewhere', state: 'live', parent: 'w-old', labels: labelled(OPENED_ELSEWHERE) },
+    { address: 'dev-server', state: 'live', parent: 'w-new', labels: {} },
+    { address: 'old-dev-server', state: 'live', parent: 'w-old', labels: {} },
+  ]
+  const panes = [
+    { pane: 'p1', tab: 'woken', terminal: 'w-new' },
+    { pane: 'p2', tab: 'other', terminal: 'elsewhere' },
+  ]
+  const parents: Record<string, string> = { [SUBAGENT]: PARENT, [NESTED]: SUBAGENT, [OPENED_ELSEWHERE]: PARENT }
+
+  const panel = subagentTerminals('woken', panes, terminals, (session: string) => parents[session])
+  const programs = programsUnder(terminals)
+
+  expect(panel).toEqual(['subagent', 'dev-server', 'nested'])
+  expect(Object.fromEntries([...programs].map(([parent, under]) => [parent, under.map(({ address }) => address)]))).toEqual({ 'w-new': ['dev-server'], 'w-old': ['old-dev-server'] })
+})

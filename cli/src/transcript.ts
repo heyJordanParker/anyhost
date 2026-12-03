@@ -416,9 +416,10 @@ export function lastFolderOf(tail: string): string {
   return last === undefined ? '' : (JSON.parse(last) as string)
 }
 
-export type Turn = { readonly isOpen: boolean; readonly at: number }
+export type Turn = { readonly isOpen: boolean; readonly at: number; readonly startedAt: number }
 
 const TURN_MARK = marks('"type":"user"', '"type":"assistant"', '"subtype":"turn_duration"')
+const BOUNDARY_MARK = marks('"type":"user"', '"subtype":"turn_duration"')
 const INTERRUPTED = /^\[Request interrupted by user( for tool use)?\]$/
 const OUTSIDE_TURNS = /^<(local-command-|bash-|command-name>)/
 
@@ -426,20 +427,25 @@ function turnAt(line: string): Turn | undefined {
   const value = JSON.parse(line) as { type?: string; subtype?: string; isSidechain?: boolean; isMeta?: boolean; isCompactSummary?: boolean; timestamp?: string; message?: { model?: string; content?: unknown } }
   if (value.isSidechain === true) return undefined
   const at = Date.parse(value.timestamp ?? '') || 0
-  if (value.type === 'system') return value.subtype === 'turn_duration' ? { isOpen: false, at } : undefined
-  if (value.type === 'assistant') return { isOpen: value.message?.model !== '<synthetic>', at }
+  if (value.type === 'system') return value.subtype === 'turn_duration' ? { isOpen: false, at, startedAt: at } : undefined
+  if (value.type === 'assistant') return { isOpen: value.message?.model !== '<synthetic>', at, startedAt: at }
   if (value.type !== 'user' || value.isMeta === true || value.isCompactSummary === true) return undefined
   const content = value.message?.content
   const [text = ''] = (typeof content === 'string' ? [content] : Array.isArray(content) ? (content as Block[]).flatMap((block) => (block.type === 'text' && typeof block.text === 'string' ? [block.text] : [])) : []).map((each) => each.trim())
-  if (INTERRUPTED.test(text)) return { isOpen: false, at }
-  return text === '' || OUTSIDE_TURNS.test(text) ? undefined : { isOpen: true, at }
+  if (INTERRUPTED.test(text)) return { isOpen: false, at, startedAt: at }
+  return text === '' || OUTSIDE_TURNS.test(text) ? undefined : { isOpen: true, at, startedAt: at }
 }
+
+const boundaryAt = (line: string): Turn | undefined => ((JSON.parse(line) as { type?: string }).type === 'assistant' ? undefined : turnAt(line))
 
 export async function lastTurnOf(transcript: string): Promise<Turn | undefined> {
   const file = Bun.file(transcript)
   const from = Math.max(0, file.size - TRANSCRIPT_TAIL_BYTES)
   const tail = Buffer.from(await file.slice(from).arrayBuffer())
-  return lastLineOf(tail.subarray(from === 0 ? 0 : tail.indexOf(10) + 1, tail.lastIndexOf(10) + 1), TURN_MARK, turnAt)
+  const view = tail.subarray(from === 0 ? 0 : tail.indexOf(10) + 1, tail.lastIndexOf(10) + 1)
+  const last = lastLineOf(view, TURN_MARK, turnAt)
+  if (last?.isOpen !== true) return last
+  return { ...last, startedAt: lastLineOf(view, BOUNDARY_MARK, boundaryAt)?.at ?? last.at }
 }
 
 const CHAIN_ROOT = Buffer.from('"parentUuid":null')

@@ -8,6 +8,7 @@ import type { RunningSession } from '../src/claude.ts'
 import { lastTurnOf } from '../src/transcript.ts'
 import { memoryRelay, until } from './memory.ts'
 import { hookOn, runningOn, serveOn, SESSION, temporaryFolder, workerOn } from './program.ts'
+import { WAIT_HOLD_MS } from './times.ts'
 
 const recordAt = (status: string, at: number): RunningSession => ({ pid: 1, sessionId: SESSION, cwd: '/work', status, statusSince: at })
 
@@ -87,7 +88,7 @@ test('a prompt turns its session Working in the list within 500 ms of its hook, 
   expect(statusIn(before)).toBe('idle')
   expect(statusIn(answered)).toBe('working')
   expect(tookMs).toBeLessThan(500)
-  expect([asked, ended]).toEqual(['waiting', 'idle'])
+  expect([asked, ended]).toEqual(['working', 'idle'])
 }, 60_000)
 
 test("a prompt on one machine turns its session Working in another machine's waiting list read within a second", async () => {
@@ -106,6 +107,39 @@ test("a prompt on one machine turns its session Working in another machine's wai
 
   expect(statusIn(listed)).toBe('working')
   expect(Date.now() - started).toBeLessThan(1000)
+}, 60_000)
+
+test('a prompt Claude Code answers by itself within the hold keeps its agent Working since its turn started, and a prompt that holds moves it to the Inbox as asking', async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay)
+  type Listed = { readonly version: string; readonly agents: readonly { readonly id: string; readonly status: string; readonly statusSince: string; readonly state: string; readonly isAsking: boolean }[] }
+  const listed = async (after?: string): Promise<Listed> => (await (await fetch(`http://localhost/agents${after === undefined ? '' : `?after=${encodeURIComponent(after)}`}`, { unix: laptop.socket })).json()) as Listed
+  const shown = (list: Listed) => {
+    const agent = list.agents.find(({ id }) => id === SESSION)
+    return [agent?.status, agent?.statusSince, agent?.state, agent?.isAsking]
+  }
+  const startedAt = new Date(Date.now() - 60_000).toISOString()
+  appendFileSync(laptop.transcript, `${JSON.stringify({ type: 'user', isSidechain: false, sessionId: SESSION, timestamp: startedAt, message: { role: 'user', content: 'Book the trains' } })}\n`)
+  appendFileSync(laptop.transcript, `${JSON.stringify({ type: 'assistant', isSidechain: false, sessionId: SESSION, timestamp: new Date(Date.now() - 30_000).toISOString(), message: { role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'Booking.' }] } })}\n`)
+
+  laptop.status('busy')
+  const working = shown(await listed())
+  laptop.status('waiting')
+  const asked = shown(await listed())
+  laptop.status('busy')
+  const answered = shown(await listed())
+  laptop.status('waiting')
+  const waitingAt = Date.now()
+  let held = await listed()
+  while (shown(held)[0] !== 'waiting') held = await listed(held.version)
+
+  expect([working, asked, answered]).toEqual([
+    ['working', startedAt, 'working', false],
+    ['working', startedAt, 'working', false],
+    ['working', startedAt, 'working', false],
+  ])
+  expect(shown(held).slice(0, 1).concat(shown(held).slice(2))).toEqual(['waiting', 'inbox', true])
+  expect(Date.now() - waitingAt).toBeGreaterThanOrEqual(WAIT_HOLD_MS)
 }, 60_000)
 
 test("a session's state counts from the hook that set it, else from the record's own change", () => {
@@ -127,7 +161,7 @@ test("a turn's end heard after the record changed for a newer turn leaves that t
   expect([activity.of(record), activity.mainOf(record), activity.isBackground(record)]).toEqual(['waiting', 'waiting', false])
 })
 
-test("a transcript's last turn is open from its prompt, a task's notification or a reply, and closed at its turn_duration line, an interruption or Claude Code's own answer, whatever local commands and subagents write after", async () => {
+test("a transcript's last turn is open from its prompt, which starts it, a task's notification or a reply, and closed at its turn_duration line, an interruption or Claude Code's own answer, whatever local commands and subagents write after", async () => {
   const at = (second: number): string => `2026-11-18T10:00:0${second}.000Z`
   const said = (text: string, second: number, more: object = {}): object => ({ type: 'user', isSidechain: false, timestamp: at(second), message: { role: 'user', content: text }, ...more })
   const answered = (text: string, second: number, model = 'claude-opus-5-5', more: object = {}): object => ({ type: 'assistant', isSidechain: false, timestamp: at(second), message: { role: 'assistant', model, content: [{ type: 'text', text }] }, ...more })
@@ -156,17 +190,17 @@ test("a transcript's last turn is open from its prompt, a task's notification or
   )
 
   expect(turns).toEqual([
-    { isOpen: true, at: Date.parse(at(1)) },
-    { isOpen: true, at: Date.parse(at(2)) },
-    { isOpen: false, at: Date.parse(at(3)) },
-    { isOpen: false, at: Date.parse(at(3)) },
-    { isOpen: false, at: Date.parse(at(3)) },
-    { isOpen: true, at: Date.parse(at(4)) },
+    { isOpen: true, at: Date.parse(at(1)), startedAt: Date.parse(at(1)) },
+    { isOpen: true, at: Date.parse(at(2)), startedAt: Date.parse(at(1)) },
+    { isOpen: false, at: Date.parse(at(3)), startedAt: Date.parse(at(3)) },
+    { isOpen: false, at: Date.parse(at(3)), startedAt: Date.parse(at(3)) },
+    { isOpen: false, at: Date.parse(at(3)), startedAt: Date.parse(at(3)) },
+    { isOpen: true, at: Date.parse(at(4)), startedAt: Date.parse(at(4)) },
     undefined,
   ])
 })
 
-test('a session whose turn ended while its agents run lists its tasks running, and stays so as their dialogs change its record, until they finish', async () => {
+test('a session whose turn ended while its agents run lists its tasks running, and stays so through a dialog answered within the hold, until they finish', async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
   await hookOn(laptop.socket, 'turnStart', laptop.cwd)
@@ -185,7 +219,7 @@ test('a session whose turn ended while its agents run lists its tasks running, a
   expect([working, ended, asking, answered, done].map((listed) => [listed?.status, listed?.background])).toEqual([
     ['working', false],
     ['idle', true],
-    ['waiting', false],
+    ['idle', true],
     ['idle', true],
     ['idle', false],
   ])
@@ -204,6 +238,23 @@ test('after the program restarts, a session whose turn ended while its agents ru
   const listed = await listedOn(laptop.socket)
 
   expect([listed?.status, listed?.background]).toEqual(['idle', true])
+}, 60_000)
+
+test('a turn no hook reports, as one a mail opens, lists Working as soon as its transcript shows it, though the record turned busy before the transcript did', async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay)
+  const ago = new Date(Date.now() - 60_000).toISOString()
+  const line = (value: object): string => `${JSON.stringify({ isSidechain: false, sessionId: SESSION, ...value })}\n`
+  appendFileSync(laptop.transcript, `${line({ type: 'assistant', timestamp: ago, message: { role: 'assistant', content: [{ type: 'text', text: 'Booked the trains.' }] } })}${line({ type: 'system', subtype: 'turn_duration', timestamp: ago })}`)
+  laptop.status('busy')
+  const beforeTheTranscript = await listedOn(laptop.socket)
+  appendFileSync(laptop.transcript, line({ type: 'assistant', timestamp: new Date().toISOString(), message: { role: 'assistant', content: [{ type: 'text', text: 'Reading the mail about the hotel.' }] } }))
+  const afterTheTranscript = await listedOn(laptop.socket)
+
+  expect([beforeTheTranscript, afterTheTranscript].map((listed) => [listed?.status, listed?.background])).toEqual([
+    ['idle', true],
+    ['working', false],
+  ])
 }, 60_000)
 
 test('a session whose turn ended with no hook heard while a background command runs lists its tasks running, never done', async () => {

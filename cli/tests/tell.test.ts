@@ -1,9 +1,9 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { memoryRelay, until } from './memory.ts'
-import { anyhostOn, copiesOn, CTO, LAPTOP, logOf, machineFor, postTo, runningOn, runsOn, script, sentOn, serveOn, SESSION, startedOn, stepsOf, tripOn, WORKER, workerOn } from './program.ts'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { memoryRelay, until, type MemoryRelay } from './memory.ts'
+import { anyhostOn, copiesOn, CTO, LAPTOP, logOf, machineFor, postTo, runningOn, runsOn, script, sentOn, serveOn, SESSION, startedOn, stepsOf, terminalOn, tripOn, watchList, WORKER, workerOn } from './program.ts'
 import { TELL_MS } from './times.ts'
 
 test('anyhost tell types into a session another machine runs and prints its screen, and with no text only reads it', async () => {
@@ -164,6 +164,88 @@ test('a tell to a session the person runs here outside herdr-core, as in tmux, s
   expect(laptop.claude.signalCode).toBeNull()
   expect(runsOn(laptop.folder)).toEqual([])
   expect(sentOn(laptop.folder)).toEqual([])
+}, 60_000)
+
+const CODEX_SESSION = '019a3c00-0000-7000-8000-000000000001'
+
+const recordedIn = (file: string, text: string): string[] =>
+  readFileSync(file, 'utf8')
+    .split('\n')
+    .filter((line) => line.includes(text))
+    .map((line) => {
+      const value = JSON.parse(line) as { type: string; operation?: string; payload?: { type?: string } }
+      return value.operation ?? value.payload?.type ?? value.type
+    })
+
+const claudeResting = async () => {
+  const laptop = await runningOn(await memoryRelay())
+  laptop.claude.kill('SIGKILL')
+  await laptop.claude.exited
+  return laptop
+}
+
+const codexHeld = async (relay: MemoryRelay) => {
+  const laptop = await machineFor(relay, LAPTOP)
+  const rollout = join(laptop.env['HOME'] ?? '', '.codex', 'sessions', '2026', '12', '03', `rollout-2026-12-03T10-00-00-${CODEX_SESSION}.jsonl`)
+  terminalOn(laptop, 't0', CODEX_SESSION)
+  mkdirSync(join(laptop.folder, 'codex'), { recursive: true })
+  writeFileSync(join(laptop.folder, 'codex', 't0'), rollout)
+  mkdirSync(join(laptop.env['HOME'] ?? '', '.codex'), { recursive: true })
+  await serveOn(laptop.env)
+  mkdirSync(dirname(rollout), { recursive: true })
+  const line = (value: object): string => `${JSON.stringify({ timestamp: '2026-12-03T10:00:00.000Z', ...value })}\n`
+  writeFileSync(rollout, line({ type: 'session_meta', payload: { id: CODEX_SESSION, cwd: laptop.env['HOME'] ?? '', originator: 'codex-tui' } }) + line({ type: 'event_msg', payload: { type: 'user_message', message: 'Plan the trip' } }))
+  await watchList(laptop.socket, (agents) => agents.some(({ id }) => id === CODEX_SESSION))
+  return { ...laptop, rollout }
+}
+
+test('a message whose Enter an idle Claude Code swallows is typed once and submitted with one more Enter, so the agent records it once', async () => {
+  const laptop = await claudeResting()
+  writeFileSync(join(laptop.folder, 'swallows'), '')
+
+  const told = await postTo(laptop.socket, '/agents/tell', { session: SESSION, text: 'Book the train' })
+
+  expect(told.status).toBe(200)
+  expect(sentOn(laptop.folder)).toEqual(['t0 Book the train'])
+  expect(logOf(laptop.folder, 'keys.log')).toEqual(['t0 enter'])
+  expect(recordedIn(laptop.transcript, 'Book the train')).toEqual(['user'])
+}, 60_000)
+
+test('a message whose Enter a busy Claude Code swallows is typed once and queued with one more Enter, so the agent records it once', async () => {
+  const laptop = await claudeResting()
+  await postTo(laptop.socket, '/agents/tell', { session: SESSION, text: 'Book the train' })
+  writeFileSync(join(laptop.folder, 'swallows'), '')
+
+  const told = await postTo(laptop.socket, '/agents/tell', { session: SESSION, text: 'And the hotel' })
+
+  expect(told.status).toBe(200)
+  expect(sentOn(laptop.folder)).toEqual(['t0 Book the train', 't0 And the hotel'])
+  expect(logOf(laptop.folder, 'keys.log')).toEqual(['t0 enter'])
+  expect([recordedIn(laptop.transcript, 'Book the train'), recordedIn(laptop.transcript, 'And the hotel')]).toEqual([['user'], ['enqueue']])
+}, 60_000)
+
+test('a message whose Enter Codex swallows is typed once and submitted with one more Enter, so its rollout records it once', async () => {
+  const codex = await codexHeld(await memoryRelay())
+  writeFileSync(join(codex.folder, 'swallows'), '')
+
+  const told = await postTo(codex.socket, '/agents/tell', { session: CODEX_SESSION, text: 'Book the train' })
+
+  expect(told.status).toBe(200)
+  expect(sentOn(codex.folder)).toEqual(['t0 Book the train'])
+  expect(logOf(codex.folder, 'keys.log')).toEqual(['t0 enter'])
+  expect(recordedIn(codex.rollout, 'Book the train')).toEqual(['user_message'])
+}, 60_000)
+
+test('a message a busy Codex takes into its own queue leaves the input box with no rollout entry, and counts as delivered with no Enter pressed', async () => {
+  const codex = await codexHeld(await memoryRelay())
+  writeFileSync(join(codex.folder, 'codex-busy'), '')
+
+  const told = await postTo(codex.socket, '/agents/tell', { session: CODEX_SESSION, text: 'Book the train' })
+
+  expect(told.status).toBe(200)
+  expect(sentOn(codex.folder)).toEqual(['t0 Book the train'])
+  expect(logOf(codex.folder, 'keys.log')).toEqual([])
+  expect(recordedIn(codex.rollout, 'Book the train')).toEqual([])
 }, 60_000)
 
 test('a tell to a machine that holds the session and does not answer gets its answer after TELL_MS over the socket, which keeps a request open past 10 s', async () => {

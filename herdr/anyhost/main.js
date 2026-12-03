@@ -2,7 +2,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { agents, appHome, closeOverlay, exec, focused, hc, home, keys, layout, machines, nextCommand, notify, openOverlay, panes, pickFolder, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window, writeTextFile } from "herdr";
 import { createHash } from "crypto";
-import { patchedSessions } from "./lists.js";
+import { patchedSessions, programsUnder, SESSION_LABEL, subagentTerminals } from "./lists.js";
 import { preferenceChange, withPreference } from "./preferences.js";
 
 const REFRESH_MS = 30_000;
@@ -105,7 +105,6 @@ const SUBAGENT_LEAST = 320;
 const WHEEL_STEP = 48;
 const CLOSED_MOST = 20;
 const RETIRED = ["anyhost.scope", "anyhost.projectSpace", "anyhost.moving", "anyhost.menu", "anyhost.views", "anyhost.projectMachine", "anyhost.ask", "anyhost.reveal", "anyhost.openingSpace", "anyhost.discarded", "anyhost.undo", "anyhost.undone"];
-const SESSION_LABEL = "anyhost.session";
 const VIEW_LABEL = "anyhost.view";
 const SLOT_LABEL = "anyhost.slot";
 const NONE = "none";
@@ -130,6 +129,7 @@ const wordChangedAt = (address) => shared(STATUS_WORDS)?.[address]?.at ?? 0;
 const liveStateOf = (known, terminal) => {
   const word = terminal && !terminal.address.includes("/") && wordChangedAt(terminal.address) > (known.since ?? 0) ? terminal.status : null;
   if (word === "working") return "working";
+  if (word === "blocked" && known.isRecorded) return known.state;
   if (word === "blocked" || word === "error") return "blocked";
   return word && (known.state === "working" || known.state === "blocked") ? (known.background ? "tasks" : "done") : known.state;
 };
@@ -815,20 +815,8 @@ const changeStack = (change) => {
 };
 const stackShown = (stack) => (stack.zoomed ? 1 : Math.max(1, Math.floor(stack.height / SUBAGENT_LEAST)));
 const subagentsOf = (tab) => {
-  const ps = panes();
-  const paned = new Set(ps.filter((p) => p.terminal).map((p) => p.terminal));
-  const tree = new Set(ps.filter((p) => p.tab === tab && p.terminal).map((p) => p.terminal));
-  const found = [];
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const x of terminals()) {
-      if (x.state !== "live" || tree.has(x.address) || !tree.has(x.parent) || paned.has(x.address)) continue;
-      tree.add(x.address);
-      found.push(x.address);
-      grew = true;
-    }
-  }
-  return found;
+  const sessions = shared(PULSE)?.sessions ?? {};
+  return subagentTerminals(tab, panes(), terminals(), (session) => sessions[session]?.parent);
 };
 const stackIdOf = (terminal) => `subagent-${terminal.replace(/[^a-z0-9]/gi, "-")}`;
 const stackTerminals = (tree = layout()) => shownTerminalsIn(find(tree, "subagents"));
@@ -1863,7 +1851,7 @@ export default class Anyhost extends View {
     }
     const rowByKey = new Map(rows.map((r) => [r.key, r]));
     for (const r of rows.filter((r) => r.address && !r.isOffline && r.state !== "blocked")) {
-      const kid = live.all.find((x) => x.parent === r.address && statusOf.get(x.address)?.status === "blocked");
+      const kid = live.all.find((x) => x.parent === r.address && !x.labels?.[SESSION_LABEL] && statusOf.get(x.address)?.status === "blocked");
       if (kid) Object.assign(r, { state: "blocked", label: `Subagent: ${ASKS[kid.report?.kind] ?? "Needs you"}`, since: kid.status_ms ?? r.since });
     }
     for (const r of rows) {
@@ -1908,8 +1896,7 @@ export default class Anyhost extends View {
     sections.deleted.sort(byRecent);
     sections.background.sort(byRecent);
     sections.temporary.sort(byRecent);
-    const kidsOf = new Map();
-    for (const x of live.all) if (x.parent && !x.labels?.[SESSION_LABEL]) kidsOf.set(x.parent, [...(kidsOf.get(x.parent) ?? []), x]);
+    const kidsOf = programsUnder(live.all);
     let pulse = null;
     const model = { rows, byKey: rowByKey, childrenOf, worktrees, sections, now, kidsOf, statusOf };
     Object.defineProperty(model, "pulse", { get: () => (pulse ??= this.pulseOf(rows)) });
@@ -1928,7 +1915,7 @@ export default class Anyhost extends View {
     const isShown = Boolean(c.address) && (c.address === shown || c.views.includes(shown)) && shared(STICKY) !== c.key;
     const isUnread = !isShown && c.isNewer;
     const listed = c.status === "blocked" || c.status === "working" ? c.status : c.background ? "tasks" : now - at < FRESH_MS ? "done" : "idle";
-    const state = liveStateOf({ state: listed, since: c.statusSinceMs, background: c.background }, terminal);
+    const state = liveStateOf({ state: listed, since: c.statusSinceMs, background: c.background, isRecorded: c.harness !== "codex" }, terminal);
     const since = state === "blocked" || isRunning(state) ? ((state === listed ? c.statusSinceMs : wordChangedAt(terminal.address)) ?? terminal?.status_ms ?? at) : at;
     const label = isOffline ? "Offline" : state === "blocked" ? (ASKS[terminal?.report?.kind] ?? (terminal?.status === "error" ? "Error" : "Needs you")) : state === "idle" ? "" : STATE[state].name;
     return { state, label, since, isUnread, isOffline, isAsleep: !c.address && !c.session.status, seenAt: isOffline ? (holder.seenAt ?? null) : null };
@@ -1996,7 +1983,7 @@ export default class Anyhost extends View {
   }
 
   factsOf(r) {
-    return { ...targetOf(r), isChild: Boolean(r.isChild), placed: r.placed, state: r.state, since: r.statusSinceMs, background: r.background, pinned: r.pinned, section: r.section, snoozedUntil: r.snoozedUntil, projectKey: r.projectKey, projectName: r.projectName, kind: r.kind, isUnread: r.isUnread, cwd: r.session.cwd, tags: r.tags, stage: r.stage, views: r.views, at: r.at };
+    return { ...targetOf(r), isChild: Boolean(r.isChild), parent: r.parent, placed: r.placed, state: r.state, since: r.statusSinceMs, background: r.background, pinned: r.pinned, section: r.section, snoozedUntil: r.snoozedUntil, projectKey: r.projectKey, projectName: r.projectName, kind: r.kind, isUnread: r.isUnread, cwd: r.session.cwd, tags: r.tags, stage: r.stage, views: r.views, at: r.at };
   }
 
   pulseOf(rows) {

@@ -609,7 +609,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     },
     terminalNow: (session) => sessionTerminals().get(session),
   }
-  const noteChildren = noteWaiting(capture, mover)
+  const noteChildren = noteWaiting(capture, mover, () => {
+    activityChanged()
+    sessionsChanged()
+  })
   let isEnding = false
   const endUnseenNow = (): void => {
     if (isEnding) return
@@ -1406,7 +1409,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           if (await recordSummaryFrom(capture, session, 'claude', [transcript])) void settle('index', () => writeIndex(capture))
           sessionsChanged()
         }
-        if (event === 'asked') noteChildren()
         if (event === 'quit' || (event === 'interrupted' && sessionTerminals().has(session)))
           void settle('closed', async () => {
             await unlabelShellsOf(session)

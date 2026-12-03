@@ -3,7 +3,7 @@ import { test } from './test.ts'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { memoryRelay } from './memory.ts'
-import { cmodServeOf, hookOn, isUploaded, LAPTOP, logOf, machineFor, OTHER_SESSION, runningOn, runsOn, sentOn, serveOn, SESSION, transcriptsReadOn, withCmod, WORKER } from './program.ts'
+import { cmodServeOf, hookOn, isUploaded, LAPTOP, logOf, machineFor, OTHER_SESSION, runningOn, runsOn, sentOn, serveOn, SESSION, transcriptsReadOn, watchList, withCmod, WORKER } from './program.ts'
 
 type Listed = { readonly id: string; readonly title: string; readonly cwd: string; readonly isRunning: boolean; readonly visitedAt?: string; readonly device?: { readonly id: string; readonly name: string } }
 type Refused = { readonly code: number; readonly message: string }
@@ -14,16 +14,6 @@ const laptopMachine = { id: LAPTOP.id, name: LAPTOP.name }
 const MESSAGES = [{ id: 'm1', role: 'user', text: 'Plan the trip' }]
 const USAGE = { model: 'claude-opus-5-5', contextWindow: { tokenCount: 1200 } }
 const transcriptsOf = (line: string): string => line.split(' ')[line.split(' ').indexOf('--transcripts') + 1] ?? ''
-
-type Agents = { readonly agents: readonly { readonly id: string; readonly deleted: boolean; readonly holder: string }[]; readonly version: string }
-
-async function watchList(socket: string, isDone: (agents: Agents['agents']) => boolean | Promise<boolean>): Promise<void> {
-  for (let version = ''; ; ) {
-    const listed = (await (await fetch(`http://localhost/agents?after=${version}`, { unix: socket })).json()) as Agents
-    if (await isDone(listed.agents)) return
-    version = listed.version
-  }
-}
 
 async function ownSessionOn(worker: { readonly env: Record<string, string>; readonly socket: string }): Promise<string> {
   const cwd = join(worker.env['HOME'] ?? '', 'notes')
@@ -52,7 +42,9 @@ test("cmod's wake of an ended session anyhost lists here resumes that same sessi
   expect({ id: owned.id, isRunning: owned.isRunning, device: owned.device }).toEqual({ id: OTHER_SESSION, isRunning: false, device: { id: WORKER.id, name: WORKER.name } })
   expect(runsOn(worker.folder).map(({ session, command }) => ({ session, command: command.split(' ').slice(-3).join(' ') }))).toEqual([{ session: OTHER_SESSION, command: `claude --resume ${OTHER_SESSION}` }])
   expect(sentOn(worker.folder)).toEqual([`t0 ${mail}`])
-  expect(readFileSync(transcript, 'utf8')).toBe(conversation)
+  const after = readFileSync(transcript, 'utf8')
+  expect(after.slice(0, conversation.length)).toBe(conversation)
+  expect(JSON.parse(after.slice(conversation.length))).toMatchObject({ type: 'user', sessionId: OTHER_SESSION, message: { role: 'user', content: mail } })
 }, 120_000)
 
 async function laptopOff() {

@@ -1,9 +1,11 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { watch } from 'node:fs/promises'
 import { join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
-import { CTO, isIndexed, isUploaded, LAPTOP, machineFor, PASS_MS, postTo, runningOn, runsOn, sentOn, serveOn, SESSION, tripOn, WORKER, workerOn } from './program.ts'
+import { WAIT_HOLD_MS } from './times.ts'
+import { CTO, isIndexed, isUploaded, LAPTOP, machineFor, PASS_MS, postTo, runningOn, runsOn, sentOn, serveOn, SESSION, tripOn, watchList, WORKER, workerOn } from './program.ts'
 
 test('an agent started on another machine for an agent gets its first message from that agent and its machine, lists it as its parent, answers its last messages from there, and is purged once deleted', async () => {
   const relay = await memoryRelay()
@@ -64,25 +66,84 @@ test('a subagent an agent starts runs in a terminal with no tab of its own, whil
   expect(spaceOf.get(own)).toStartWith('anyhost-w-')
 }, 90_000)
 
-test('an agent that starts waiting at a permission prompt on another machine tells the agent that started it which keys answer it', async () => {
+const workingAgain = (socket: string): Promise<void> => watchList(socket, (agents) => agents.some(({ id, status }) => id === SESSION && status === 'working'))
+
+const agentStartingSubagents = async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
   laptop.status('idle')
   expect((await postTo(laptop.socket, '/agents/open', { session: SESSION })).status).toBe(200)
   const worker = await workerOn(relay)
   const checkout = tripOn(laptop)
-  const started = await postTo(laptop.socket, '/new', { machine: WORKER.name, folder: checkout, prompt: 'Book the train', parent: SESSION })
-  const child = String(started.body['session'])
-  await until(() => sentOn(worker.folder).length > 0, 'the first message going in')
   const records = join(worker.env['CLAUDE_CONFIG_DIR'] ?? '', 'sessions')
-  const record = readdirSync(records).map((name) => join(records, name)).find((path) => readFileSync(path, 'utf8').includes(child)) ?? ''
-  await until(() => readFileSync(record, 'utf8').includes('"status":"busy"'), 'the first message starting its turn')
+  mkdirSync(records, { recursive: true })
+  const subagent = async (prompt: string) => {
+    const stop = new AbortController()
+    const changes = watch(records, { signal: stop.signal })
+    const started = await postTo(laptop.socket, '/new', { machine: WORKER.name, folder: checkout, prompt, parent: SESSION })
+    const child = String(started.body['session'])
+    const busyRecord = (): string => readdirSync(records).filter((name) => name.endsWith('.json')).map((name) => join(records, name)).find((path) => readFileSync(path, 'utf8').includes(child) && readFileSync(path, 'utf8').includes('"status":"busy"')) ?? ''
+    if (busyRecord() === '') for await (const { filename } of changes) if (filename !== null && busyRecord() !== '') break
+    stop.abort()
+    const record = busyRecord()
+    const turn = (status: string, more: object = {}): number => {
+      const at = Date.now()
+      writeFileSync(record, JSON.stringify({ ...(JSON.parse(readFileSync(record, 'utf8')) as object), status, statusUpdatedAt: at, ...more }))
+      return at
+    }
+    const id = child.slice(0, 8)
+    const note = `t0 <anyhost from="${id} on ${WORKER.name}" reach="tell_agent ${id} when done or stuck">${id} waits for an answer on ${WORKER.name}. read_agent ${id} shows its question, and press_keys ${id} answers it.</anyhost>`
+    return { turn, note }
+  }
+  return { laptop, subagent }
+}
 
-  writeFileSync(record, readFileSync(record, 'utf8').replace(/"status":"[a-z]+"/, '"status":"waiting"'))
-  await until(() => sentOn(laptop.folder).length > 0, 'the note reaching the agent that started it', 60_000)
+test('an agent that keeps waiting at a permission prompt on another machine past the hold tells the agent that started it which keys answer it, once', async () => {
+  const { laptop, subagent } = await agentStartingSubagents()
+  const { turn, note } = await subagent('Book the train')
 
-  const id = child.slice(0, 8)
-  expect(sentOn(laptop.folder)).toEqual([`t0 <anyhost from="${id} on ${WORKER.name}" reach="tell_agent ${id} when done or stuck">${id} waits at a permission prompt on ${WORKER.name}. read_agent ${id} shows it, and press_keys ${id} answers it.</anyhost>`])
+  const waitingAt = turn('waiting')
+  await workingAgain(laptop.socket)
+
+  expect(Date.now() - waitingAt).toBeGreaterThanOrEqual(WAIT_HOLD_MS)
+  expect(sentOn(laptop.folder)).toEqual([note])
+}, 120_000)
+
+test('a prompt answered within the hold tells the agent that started it nothing, as the note of a wait that began after it and held shows', async () => {
+  const { laptop, subagent } = await agentStartingSubagents()
+  const answered = await subagent('Book the train')
+  const held = await subagent('Book the hotel')
+
+  answered.turn('waiting')
+  answered.turn('busy')
+  held.turn('waiting')
+  await workingAgain(laptop.socket)
+
+  expect(sentOn(laptop.folder)).toEqual([held.note])
+}, 120_000)
+
+test('an agent that waits, is answered and waits again past the hold tells the agent that started it once, for the second wait', async () => {
+  const { laptop, subagent } = await agentStartingSubagents()
+  const { turn, note } = await subagent('Book the train')
+
+  turn('waiting')
+  turn('busy')
+  const heldAt = turn('waiting')
+  await workingAgain(laptop.socket)
+
+  expect(Date.now() - heldAt).toBeGreaterThanOrEqual(WAIT_HOLD_MS)
+  expect(sentOn(laptop.folder)).toEqual([note])
+}, 120_000)
+
+test('an agent that waits past the hold for input an MCP server asked for tells the agent that started it too', async () => {
+  const { laptop, subagent } = await agentStartingSubagents()
+  const { turn, note } = await subagent('Book the train')
+
+  const waitingAt = turn('waiting', { waitingFor: 'input needed' })
+  await workingAgain(laptop.socket)
+
+  expect(Date.now() - waitingAt).toBeGreaterThanOrEqual(WAIT_HOLD_MS)
+  expect(sentOn(laptop.folder)).toEqual([note])
 }, 120_000)
 
 test('an agent that starts waiting while its machine hears no change of Claude Code records still tells the agent that started it, at the next backup pass', async () => {
@@ -97,7 +158,7 @@ test('an agent that starts waiting while its machine hears no change of Claude C
   const child = String(started.body['session'])
   await until(() => sentOn(worker.folder).length > 0, 'the first message going in', 30_000)
   const records = join(worker.env['CLAUDE_CONFIG_DIR'] ?? '', 'sessions')
-  const record = readdirSync(records).map((name) => join(records, name)).find((path) => readFileSync(path, 'utf8').includes(child)) ?? ''
+  const record = readdirSync(records).filter((name) => name.endsWith('.json')).map((name) => join(records, name)).find((path) => readFileSync(path, 'utf8').includes(child)) ?? ''
   await until(() => readFileSync(record, 'utf8').includes('"status":"busy"'), 'the first message starting its turn')
 
   writeFileSync(record, readFileSync(record, 'utf8').replace(/"status":"[a-z]+"/, '"status":"waiting"'))

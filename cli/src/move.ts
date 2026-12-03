@@ -2,7 +2,7 @@ import { mkdir, readFile, readlink, realpath, rename, rm, rmdir, stat, writeFile
 import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { AgentStatus, Delivered, DeviceRef, Message, Offline, Routed } from '../../relay/protocol.ts'
-import type { Activity, Shown } from './activity.ts'
+import { WAIT_HOLD_MS, type Activity, type Shown } from './activity.ts'
 import { captureAgainFrom, chainOf, changedFiles, checkoutOf, checkoutOfEntry, dropSlot, framesOf, holdHere, slotOf, journalOf, journalPrefix, sealJournal, startCode, stopJournal, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim, type Placement } from './claims.ts'
 import { claudeStart, pauseCopy, pausedSessions, recordedSessions, resumeArgv, resumedOf, resumeCopy, run, statusOf, statusOfRecord, stopCopy, whenSessions, type OnRecordsChange, type RunningSession } from './claude.ts'
@@ -13,14 +13,16 @@ import type { Relay } from './relay.ts'
 import { cloneMissing, localFolder, restore } from './resume.ts'
 import { agentsOf, titleOfPrompt } from './sessions.ts'
 import { organize, SHARED_KEY, sharedIn, sharedOf } from './shared.ts'
-import { FORK_VERSION, forkedTranscript, lastFolderOf, lastMessageIn, lastTurnOf, messagesOf, transcriptOf, transcriptTailOf, type Tool } from './transcript.ts'
+import { filesOf, FORK_VERSION, forkedTranscript, lastFolderOf, lastMessageIn, messagesOf, transcriptOf, transcriptTailOf, type Tool } from './transcript.ts'
 
 const RUNNING_MS = 60_000
 const IDLE_SETTLES_MS = 2000
 const TRUST_ANSWER_MS = 86_400_000
 const CONNECTED_MS = 10_000
 const TELL_MS = Number(process.env['ANYHOST_TELL_MS'] ?? 25_000)
-const TURN_STARTS_MS = 10_000
+const TOLD_LANDS_MS = Number(process.env['ANYHOST_TOLD_LANDS_MS'] ?? 10_000)
+const PROMPT_LINE = /^[\s│]*[❯›>](\s|$)/
+const PASTED = /\[Pasted (text #\d+|Content \d+ chars)/
 const LIST_MS = 5000
 const LOCK_STALE_MS = 10_000
 const LOCK_WAITS_MS = [200, 400, 800, 1600, 3200, 4000]
@@ -518,12 +520,13 @@ async function heldOf(capture: Capture, asked: string): Promise<{ readonly sessi
 export type Tell = { readonly text: string; readonly keys: readonly string[]; readonly lines: number; readonly sender: string; readonly messages?: number; readonly skip?: number; readonly sleep?: boolean }
 export type Told = { readonly machine: string; readonly session: string; readonly status: AgentStatus; readonly screen: string; readonly messages?: readonly Message[]; readonly terminal?: string }
 
+async function newestOf(paths: readonly string[]): Promise<string | undefined> {
+  const found = await Promise.all(paths.map(async (path) => ({ path, at: (await stat(path).catch(() => undefined))?.mtimeMs })))
+  return found.filter(({ at }) => at !== undefined).sort((a, b) => (b.at ?? 0) - (a.at ?? 0))[0]?.path
+}
+
 async function newestTranscript(capture: Capture, session: string): Promise<string | undefined> {
   const projects = join(capture.roots.claudeHome, 'projects')
-  const newestOf = async (paths: readonly string[]): Promise<string | undefined> => {
-    const found = await Promise.all(paths.map(async (path) => ({ path, at: (await stat(path).catch(() => undefined))?.mtimeMs })))
-    return found.filter(({ at }) => at !== undefined).sort((a, b) => (b.at ?? 0) - (a.at ?? 0))[0]?.path
-  }
   const known = capture.db
     .query<{ path: string }, [string, string]>('select path from files where session = ?1 and substr(path, -length(?2)) = ?2')
     .all(session, `/${session}.jsonl`)
@@ -644,8 +647,78 @@ async function placeHere(capture: Capture, session: string, here: MoveHere, stat
   return { tail: await newestTail(capture, session), cwd: placed.cwd, trust: undefined }
 }
 
+const squashed = (text: string): string => text.replace(/\s+/g, ' ').trim()
+
+function isToldIn(line: string, said: string, tool: Tool): boolean {
+  if (!line.includes('"user"') && !line.includes('"enqueue"') && !line.includes('"user_message"')) return false
+  const value = JSON.parse(line) as { type?: string; operation?: string; content?: unknown; message?: { content?: unknown }; payload?: { type?: string; message?: unknown } }
+  const holds = (content: unknown): boolean =>
+    (typeof content === 'string' ? [content] : Array.isArray(content) ? (content as { text?: unknown }[]).map((block) => (typeof block.text === 'string' ? block.text : '')) : []).some((text) => squashed(text).includes(said))
+  if (tool === 'codex') return value.payload?.type === 'user_message' && holds(value.payload.message)
+  return (value.type === 'user' && holds(value.message?.content)) || (value.type === 'queue-operation' && value.operation === 'enqueue' && holds(value.content))
+}
+
+function holdsInBox(screen: string, said: string): boolean {
+  const lines = screen.split('\n')
+  const at = lines.findLastIndex((line) => PROMPT_LINE.test(line))
+  const box = at < 0 ? '' : squashed(lines.slice(at).join(' '))
+  return at >= 0 && (box.includes(said.slice(0, 24)) || PASTED.test(box))
+}
+
+function expectLanded(isLanded: () => Promise<boolean>, here: MoveHere): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    let isChecking = false
+    let isDone = false
+    const end = (settle: () => void): void => {
+      if (isDone) return
+      isDone = true
+      stopHearing()
+      clearTimeout(limit)
+      settle()
+    }
+    const failed = (error: unknown): void => end(() => reject(error))
+    const check = (): void => {
+      if (isChecking || isDone) return
+      isChecking = true
+      void isLanded().then((landed) => {
+        isChecking = false
+        if (landed) end(() => resolve(true))
+      }, failed)
+    }
+    const stopHearing = here.onRecordsChange(check)
+    const limit = setTimeout(() => void isLanded().then((landed) => end(() => resolve(landed)), failed), TOLD_LANDS_MS)
+    check()
+  })
+}
+
+async function deliver(capture: Capture, session: string, address: string, text: string, here: MoveHere): Promise<void> {
+  const id = session.slice(0, 8)
+  const tool = journalOf(capture.db, session)?.tool ?? 'claude'
+  const recordOf = async (): Promise<string | undefined> => (tool === 'codex' ? await newestOf((await filesOf(session, tool, capture.roots)).filter((path) => path.endsWith('.jsonl'))) : await newestTranscript(capture, session))
+  const before = await recordOf()
+  const from = before === undefined ? 0 : Bun.file(before).size
+  const said = squashed(text.trim().split('\n')[0] ?? '')
+  const isLanded = async (): Promise<boolean> => {
+    const record = await recordOf()
+    const after = record === before ? from : 0
+    if (record === undefined || Bun.file(record).size <= after) return false
+    return (await Bun.file(record).slice(after).text()).split('\n').some((line) => line.trim() !== '' && isToldIn(line, said, tool))
+  }
+  const program = tool === 'codex' ? 'Codex' : 'Claude Code'
+  await sendTo(address, text)
+  if (await expectLanded(isLanded, here)) return
+  if (!holdsInBox(await readTerminal(address, 0), said)) {
+    if (tool === 'codex') return
+    throw new Error(`anyhost typed the message into ${id} on ${capture.device.name}, and within ${TOLD_LANDS_MS / 1000} s ${program} neither recorded it nor kept it in its input box.`)
+  }
+  await pressKeys(address, ['enter'])
+  if (await expectLanded(isLanded, here)) return
+  if (tool === 'codex' && !holdsInBox(await readTerminal(address, 0), said)) return
+  throw new Error(`anyhost typed the message into ${id} on ${capture.device.name} and pressed Enter again, and within ${TOLD_LANDS_MS / 1000} s ${program} did not record it, so it waits in the input box.`)
+}
+
 async function tellHere(capture: Capture, session: string, told: Tell, here: MoveHere, sender = capture.device.name): Promise<Omit<Told, 'machine' | 'session'>> {
-  const { db, device, roots } = capture
+  const { db, device } = capture
   const id = session.slice(0, 8)
   const holder = journalOf(db, session)?.holder ?? ''
   if (holder !== '') throw new Error(`${id} continues on ${holder}.`)
@@ -661,10 +734,7 @@ async function tellHere(capture: Capture, session: string, told: Tell, here: Mov
   const address = isRead ? await terminalHere(capture, session, here) : await terminalOf(capture, session, here, { movesCopy: false })
   if (address === undefined) throw new Error(`${id} runs in no terminal of herdr-core on ${device.name}. Tell it something to start it again.`)
   if (told.keys.length > 0) await pressKeys(address, told.keys)
-  if (told.text !== '') {
-    await sendTo(address, tagged(told, sender))
-    await whenSessions(roots.claudeHome, (sessions) => sessions.find((entry) => entry.sessionId === session)?.status === 'busy' || undefined, TURN_STARTS_MS, here.onRecordsChange)
-  }
+  if (told.text !== '') await deliver(capture, session, address, tagged(told, sender), here)
   return { status: (await activityOf(capture, here.activity, session)) ?? 'idle', screen: await readTerminal(address, told.lines), terminal: address }
 }
 
@@ -698,24 +768,28 @@ export async function showAgent(capture: Capture, asked: string, place: Place, h
   return { session, machine: holder.name, terminal }
 }
 
-export function noteWaiting(capture: Capture, here: MoveHere): () => void {
-  let waiting: ReadonlySet<string> | undefined
+export function noteWaiting(capture: Capture, here: MoveHere, held: () => void): () => void {
+  let waiting: ReadonlyMap<string, number> | undefined
   let isAsked = false
   let reading = Promise.resolve()
+  const waitsNow = async (): Promise<Map<string, number>> =>
+    new Map((await recordedSessions(capture.roots.claudeHome)).filter((record) => record.status === 'waiting' && record.isFrozen !== true).map(({ sessionId, statusSince = 0 }) => [sessionId, statusSince]))
+  const noteIfStillWaiting = async (session: string, since: number): Promise<void> => {
+    if ((await waitsNow()).get(session) !== since) return
+    held()
+    const parent = (await sharedOf(capture.relay)).parents[session]
+    if (parent === undefined) return
+    const id = session.slice(0, 8)
+    const note = `${id} waits for an answer on ${capture.device.name}. read_agent ${id} shows its question, and press_keys ${id} answers it.`
+    await tell(capture, parent, { text: note, keys: [], lines: 0, sender: session }, here)
+  }
   const read = async (): Promise<void> => {
     isAsked = false
-    const now = new Set((await recordedSessions(capture.roots.claudeHome)).filter((record) => here.activity.of(record) === 'waiting').map(({ sessionId }) => sessionId))
-    const fresh = waiting === undefined ? [] : [...now].filter((session) => !waiting?.has(session))
+    const now = await waitsNow()
+    const fresh = waiting === undefined ? [] : [...now].filter(([session, since]) => waiting?.get(session) !== since)
     waiting = now
-    if (fresh.length === 0) return
-    const { parents } = await sharedOf(capture.relay)
-    for (const session of fresh) {
-      const parent = parents[session]
-      if (parent === undefined) continue
-      const id = session.slice(0, 8)
-      const note = `${id} waits at a permission prompt on ${capture.device.name}. read_agent ${id} shows it, and press_keys ${id} answers it.`
-      void tell(capture, parent, { text: note, keys: [], lines: 0, sender: session }, here).catch((error: unknown) => console.error(`${stamp()} anyhost could not tell ${parent} that ${id} waits at a permission prompt: ${messageOf(error)}`))
-    }
+    for (const [session, since] of fresh)
+      setTimeout(() => void noteIfStillWaiting(session, since).catch((error: unknown) => console.error(`${stamp()} anyhost could not tell the parent of ${session.slice(0, 8)} that it waits for an answer: ${messageOf(error)}`)), WAIT_HOLD_MS)
   }
   const readAgain = (): void => {
     if (isAsked) return
@@ -737,10 +811,7 @@ export const receiveTell = async (capture: Capture, asked: Extract<Delivered, { 
   )
 
 export const statusesHere = async (capture: Capture, activity: Activity): Promise<Shown> =>
-  activity.shownOf(await recordedSessions(capture.roots.claudeHome), async (session) => {
-    const transcript = await newestTranscript(capture, session)
-    return transcript === undefined ? undefined : await lastTurnOf(transcript)
-  })
+  activity.shownOf(await recordedSessions(capture.roots.claudeHome), (session) => newestTranscript(capture, session))
 
 export const activityOf = async (capture: Capture, activity: Activity, session: string): Promise<AgentStatus | undefined> => activity.of((await recordedSessions(capture.roots.claudeHome)).find((record) => record.sessionId === session))
 

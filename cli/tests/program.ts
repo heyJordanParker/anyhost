@@ -111,6 +111,27 @@ F='${folder}'
 mkdir -p "$F/terminals"
 echo "$*" >> "$F/calls.log"
 if [ -n "$CLAUDECODE$CLAUDE_CODE_CHILD_SESSION$CLAUDE_CODE_SESSION_ID" ]; then echo "$1" >> "$F/marked.log"; fi
+entry() {
+  perl -MJSON::PP -MPOSIX=strftime -e 'my ($kind, $session, $text) = @ARGV; my $at = strftime("%Y-%m-%dT%H:%M:%S.000Z", gmtime); print encode_json($kind eq "codex" ? { timestamp => $at, type => "event_msg", payload => { type => "user_message", message => $text } } : $kind eq "enqueue" ? { type => "queue-operation", operation => "enqueue", timestamp => $at, sessionId => $session, content => $text } : { type => "user", isSidechain => JSON::PP::false, sessionId => $session, timestamp => $at, message => { role => "user", content => $text } }), "\\n"' "$@"
+}
+land() {
+  read -r owner pid < "$F/terminals/$1"
+  if [ -e "$F/codex/$1" ]; then
+    if [ ! -e "$F/codex-busy" ]; then entry codex "$owner" "$2" >> "$(cat "$F/codex/$1")"; fi
+    return
+  fi
+  record="$CLAUDE_CONFIG_DIR/sessions/$pid.json"
+  transcript="$(find "$CLAUDE_CONFIG_DIR/projects" -name "$owner.jsonl" 2>/dev/null | head -n 1)"
+  if [ -z "$transcript" ]; then
+    folder="$(sed 's/[^a-zA-Z0-9]/-/g' "$F/cwds/$1" 2>/dev/null)"
+    transcript="$CLAUDE_CONFIG_DIR/projects/\${folder:--}/$owner.jsonl"
+    mkdir -p "$(dirname "$transcript")"
+  fi
+  kind=user
+  if [ -e "$record" ] && grep -q '"status":"busy"' "$record"; then kind=enqueue; fi
+  entry "$kind" "$owner" "$2" >> "$transcript"
+  if [ -e "$record" ]; then sed 's/"status":"idle"/"status":"busy"/' "$record" > "$record.new" && mv "$record.new" "$record"; fi
+}
 case "$1" in
   ls)
     wanted="\${4#anyhost.session=}"
@@ -129,14 +150,20 @@ case "$1" in
       echo "{\\"error\\":{\\"kind\\":\\"unavailable\\",\\"message\\":\\"$2 is still starting: its output has not settled\\"}}" >&2
       exit 5
     fi
+    mkdir -p "$F/boxes"
+    if [ -e "$F/swallows" ]; then rm "$F/swallows"; printf '%s' "$3" > "$F/boxes/$2"; else land "$2" "$3"; fi
     echo "$2 $3" >> "$F/sent.log"
-    read -r owner pid < "$F/terminals/$2"
-    record="$CLAUDE_CONFIG_DIR/sessions/$pid.json"
-    if [ -e "$record" ]; then sed 's/"status":"idle"/"status":"busy"/' "$record" > "$record.new" && mv "$record.new" "$record"; fi
     exit 0 ;;
-  keys) shift; echo "$*" >> "$F/keys.log"; exit 0 ;;
+  keys)
+    echo "\${*:2}" >> "$F/keys.log"
+    if [ "\${*: -1}" = enter ] && [ -s "$F/boxes/$2" ]; then land "$2" "$(cat "$F/boxes/$2")"; rm "$F/boxes/$2"; fi
+    exit 0 ;;
   kill) read -r owner pid < "$F/terminals/$2"; kill -9 "$pid"; exit 0 ;;
-  read) read -r owner pid < "$F/terminals/$2"; printf 'screen of %s\\n\\n\\n%s\\n' "$owner" "$(tail -n 1 "$F/sent.log" 2>/dev/null | cut -d ' ' -f 2-)"; exit 0 ;;
+  read)
+    read -r owner pid < "$F/terminals/$2"
+    printf 'screen of %s\\n\\n\\n%s\\n' "$owner" "$(tail -n 1 "$F/sent.log" 2>/dev/null | cut -d ' ' -f 2-)"
+    if [ -s "$F/boxes/$2" ]; then printf '\u276f %s\\n' "$(cat "$F/boxes/$2")"; fi
+    exit 0 ;;
   get)
     if [ -e "$F/unanswered" ]; then echo '{"error":{"kind":"unavailable","message":"herdr-core is starting"}}' >&2; exit 5; fi
     if [ ! -e "$F/terminals/$2" ]; then echo "{\\"error\\":{\\"kind\\":\\"not_found\\",\\"message\\":\\"no terminal $2\\"}}" >&2; exit 3; fi
@@ -182,6 +209,8 @@ running() {
   sleep 600 < /dev/null > /dev/null 2>&1 &
   echo $! >> "$F/copies"
   echo "$session $!" > "$F/terminals/$address"
+  mkdir -p "$F/cwds"
+  echo "$cwd" > "$F/cwds/$address"
   printf '{"pid":%s,"sessionId":"%s","kind":"interactive","cwd":"%s","status":"idle"}' $! "$session" "$cwd" > "$CLAUDE_CONFIG_DIR/sessions/$!.json"
 }
 if [ -e "$F/unlisted" ]; then (while [ -e "$F/unlisted" ]; do sleep 0.1; done; running) < /dev/null > /dev/null 2>&1 &
@@ -271,10 +300,10 @@ export const runsOn = (folder: string): { readonly at: number; readonly cwd: str
 export const startedOn = (machine: { readonly folder: string }): string => runsOn(machine.folder)[0]?.session ?? ''
 export const copiesOn = (folder: string): { readonly pid: number; readonly isRunning: boolean }[] =>
   logOf(folder, 'copies').map((line) => ({ pid: Number(line), isRunning: Bun.spawnSync(['kill', '-0', line]).exitCode === 0 }))
-export const terminalOn = (machine: { readonly folder: string }, address: string): Subprocess => {
+export const terminalOn = (machine: { readonly folder: string }, address: string, session = SESSION): Subprocess => {
   const program = spawnForTest(['sleep', '600'])
   mkdirSync(join(machine.folder, 'terminals'), { recursive: true })
-  writeFileSync(join(machine.folder, 'terminals', address), `${SESSION} ${program.pid}\n`)
+  writeFileSync(join(machine.folder, 'terminals', address), `${session} ${program.pid}\n`)
   return program
 }
 
@@ -284,6 +313,14 @@ export const claimOn = async (socket: string, session = SESSION): Promise<Claime
 export const postTo = async (socket: string, path: string, body: object): Promise<{ readonly status: number; readonly body: Record<string, unknown> }> => {
   const answer = await fetch(`http://localhost${path}`, { unix: socket, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
   return { status: answer.status, body: (await answer.json()) as Record<string, unknown> }
+}
+export type ListedAgent = { readonly id: string; readonly status: string; readonly holder: string; readonly deleted: boolean }
+export async function watchList(socket: string, isDone: (agents: readonly ListedAgent[]) => boolean | Promise<boolean>): Promise<void> {
+  for (let version = ''; ; ) {
+    const listed = (await (await fetch(`http://localhost/agents?after=${version}`, { unix: socket })).json()) as { readonly agents: readonly ListedAgent[]; readonly version: string }
+    if (await isDone(listed.agents)) return
+    version = listed.version
+  }
 }
 export const hookOn = (socket: string, event: string, folder: string, session = SESSION, source = '', title = ''): ReturnType<typeof postTo> => postTo(socket, '/sessions/changed', { session, folder, event, at: new Date().toISOString(), source, title })
 export async function stepsOf(socket: string, until: ReadonlySet<string> = new Set(['moved', 'failed']), read: readonly string[] = []): Promise<{ readonly steps: string[]; readonly last: Moved }> {

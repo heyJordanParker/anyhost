@@ -2,6 +2,15 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.27] - 2026-12-03
+
+### Fixed
+- An agent woken in a new terminal keeps every live subagent in its right panel, and no subagent lists twice there.
+- An agent whose turn a message starts, with no hook to report it, lists Working as soon as its transcript shows the turn.
+- A permission prompt Claude Code answers on its own no longer moves an agent to the Inbox as Needs you or restarts its Working time. A prompt asks you only once it has waited 10 seconds, and Working counts from the start of the turn.
+- The agent that started a subagent hears that it waits only once its prompt has held 10 seconds, the same moment the list moves it to the Inbox, and hears nothing about a prompt answered sooner.
+- A message anyhost types into an agent lands exactly once. anyhost checks that Claude Code or Codex recorded it and presses Enter once more if the message still sits in the input box. A message that never lands stays in cmod's mail and is sent again.
+
 ## [0.11.26] - 2026-12-03
 
 ### Fixed
