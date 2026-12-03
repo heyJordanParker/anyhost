@@ -214,10 +214,13 @@ export function connectRelay(options: RelayOptions): Relay {
     state = next
     if (isClosed) return
     if (wasConnected) for (const device of machines.values()) heardPresence(device, false)
-    if (wasConnected && 'message' in next) console.error(`${new Date().toISOString()} ${next.message}${next.is === 'unjoined' ? '' : ' anyhost connects again.'}`)
     if (!wasConnected) failures += 1
+    const wait = wasConnected ? 0 : waitAfter(failures)
+    const isAttempt = wasConnected || (options.isPatient && (was !== undefined || next.is !== 'unjoined'))
+    const after = next.is === 'unjoined' ? '' : wasConnected ? ' anyhost connects again.' : ` anyhost tries again in ${wait / 1000} s.`
+    if (isAttempt && 'message' in next) console.error(`${new Date().toISOString()} ${next.message}${after}`)
     if (!wasConnected && !options.isPatient && 'message' in next) failPending(next.message)
-    reopen = setTimeout(() => void open(), wasConnected ? 0 : waitAfter(failures))
+    reopen = setTimeout(() => void open(), wait)
   }
 
   const answered = (message: Uint8Array): void => {
@@ -273,9 +276,7 @@ export function connectRelay(options: RelayOptions): Relay {
       read = await options.login()
     } catch (error) {
       if (isClosed || attempt !== opens) return
-      const message = `anyhost could not read this machine's relay login: ${messageOf(error)}`
-      console.error(`${new Date().toISOString()} ${message}`)
-      return drop({ is: 'offline', message })
+      return drop({ is: 'offline', message: `anyhost could not read this machine's relay login: ${messageOf(error)}` })
     }
     if (isClosed || attempt !== opens) return
     login = read

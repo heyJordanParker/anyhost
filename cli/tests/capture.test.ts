@@ -59,10 +59,13 @@ const hotFrames = (relay: MemoryRelay, session = SESSION): Promise<string[]> => 
 const frameOf = async (relay: MemoryRelay, key: string): Promise<Uint8Array> => decompress((await relay.read(key)) ?? new Uint8Array())
 const journalBytes = async (relay: MemoryRelay): Promise<Uint8Array> => Buffer.concat(await Promise.all((await hotFrames(relay)).map((key) => frameOf(relay, key))))
 
-test("a frame of 64 MiB compresses and decompresses off the program's thread, so timers run meanwhile", async () => {
+test("frames of 64 MiB compress and decompress off the program's thread, so timers run meanwhile", async () => {
   const body = new TextEncoder().encode(lines.join('').repeat(Math.ceil(2 ** 26 / lines.join('').length)))
 
-  const compressed = await eventLoopDuring(async () => await compressHot(body))
+  const compressed = await eventLoopDuring(async () => {
+    for (let frame = 1; frame < 4; frame++) await compressHot(body)
+    return await compressHot(body)
+  })
   const decompressed = await eventLoopDuring(async () => await decompress(compressed.value))
 
   expect(Buffer.compare(decompressed.value, body)).toBe(0)

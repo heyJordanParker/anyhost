@@ -1,4 +1,4 @@
-import { expect } from 'bun:test'
+import { expect, spyOn } from 'bun:test'
 import { test, whenTestEnds } from './test.ts'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -169,6 +169,18 @@ test('an invite is the command that installs anyhost with the invite in the opti
 test('a command fails with the relay it could not reach, instead of waiting for it', async () => {
   const command = connect({ login: async () => ({ url: 'http://127.0.0.1:9', token: 'token' }), device, roots: roots('/home/ada'), isPatient: false })
   await expect(Promise.all(command.run([{ op: 'claims' }]))).rejects.toThrow('The relay at http://127.0.0.1:9 closed the connection')
+})
+
+test.serial('a service whose first connect fails logs the stage it failed at and when it tries again', async () => {
+  let heard: (line: string) => void = () => undefined
+  const firstLine = new Promise<string>((resolve) => (heard = resolve))
+  const logged = spyOn(console, 'error').mockImplementation((line: unknown) => heard(String(line)))
+  whenTestEnds(() => logged.mockRestore())
+  const service = connect({ login: async () => ({ url: 'http://127.0.0.1:9', token: 'token' }), device, roots: roots('/home/ada'), isPatient: true })
+
+  const line = await firstLine
+  expect(service.state.is).toBe('offline')
+  expect(line).toMatch(/^\S+ The relay at http:\/\/127\.0\.0\.1:9 closed the connection with 1006.*\. anyhost tries again in 1 s\.$/)
 })
 
 test('an object over 1 MiB goes by HTTP, and a broken download goes on from the byte it reached', async () => {

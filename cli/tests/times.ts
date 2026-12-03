@@ -7,6 +7,7 @@ export const EXIT_MS = 3000
 export const NO_REPO_MS = 0
 export const WAIT_HOLD_MS = 2000
 export const TOLD_LANDS_MS = 2000
+export const JOIN_MS = 20_000
 
 export const TIMES: Record<string, string> = {
   ANYHOST_LIVE_MS: String(LIVE_MS),

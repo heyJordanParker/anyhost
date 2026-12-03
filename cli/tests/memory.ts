@@ -7,7 +7,7 @@ import type { Device, MachineRoots } from '../src/device.ts'
 import { connectRelay, type Relay } from '../src/relay.ts'
 import type { Status } from '../src/serve.ts'
 import { whenTestEnds } from './test.ts'
-import { LIVE_MS } from './times.ts'
+import { JOIN_MS, LIVE_MS } from './times.ts'
 
 export const noCode: Code = { captureCode: async () => undefined, restoreCode: async (_header, _readPart, folder) => folder }
 export const failTest: Problems = {
@@ -349,8 +349,11 @@ export async function memoryRelay(bucket = MEMORY): Promise<MemoryRelay> {
       const token = (async (): Promise<string> => {
         const invite = crypto.randomUUID()
         await pool.exec('insert into invites (code_sha256) values (?)', sha256(invite))
-        const answer = await fetch(`${origin}/v1/join`, { method: 'POST', body: JSON.stringify({ invite, device: { ...device, roots } }) })
-        const joined = (await answer.json()) as { readonly token?: string; readonly message?: string }
+        const joined = (await fetch(`${origin}/v1/join`, { method: 'POST', body: JSON.stringify({ invite, device: { ...device, roots } }), signal: AbortSignal.timeout(JOIN_MS) })
+          .then(async (answer) => await answer.json())
+          .catch((error: unknown) => {
+            throw new Error(`The test relay's POST /v1/join for ${device.name} failed within its limit of ${JOIN_MS / 1000} seconds: ${error instanceof Error ? error.message : String(error)}`)
+          })) as { readonly token?: string; readonly message?: string }
         if (joined.token === undefined) throw new Error(`The relay refused to join ${device.name}: ${joined.message}`)
         bearers.set(`Bearer ${joined.token}`, device.id)
         return joined.token
