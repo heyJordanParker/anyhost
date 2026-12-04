@@ -168,12 +168,12 @@ const startScriptIn = async (machine: Machine): Promise<{ readonly start: Subpro
   return { start, claude }
 }
 
-const transcriptIn = (machine: Machine): string => {
+const transcriptIn = (machine: Machine, session = SESSION): string => {
   const cwd = join(machine.env['HOME'] ?? '', 'work')
-  const transcript = join(machine.env['CLAUDE_CONFIG_DIR'] ?? '', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${SESSION}.jsonl`)
+  const transcript = join(machine.env['CLAUDE_CONFIG_DIR'] ?? '', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${session}.jsonl`)
   mkdirSync(dirname(transcript), { recursive: true })
   mkdirSync(cwd, { recursive: true })
-  writeFileSync(transcript, `{"type":"user","cwd":"${cwd}","sessionId":"${SESSION}","message":{"role":"user","content":"Plan the trip"}}\n`)
+  writeFileSync(transcript, `{"type":"user","cwd":"${cwd}","sessionId":"${session}","message":{"role":"user","content":"Plan the trip"}}\n`)
   return cwd
 }
 
@@ -287,8 +287,7 @@ test('an open or a message restarts an idle session\'s stop time, as T3 Code tou
 test("a press or a show cmod makes in an idle session's terminal restarts its stop time and a show to a place other than peek or hide brings back an archived session, also after cmod serve starts again", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
-  const cwd = join(laptop.env['HOME'] ?? '', 'work')
-  mkdirSync(cwd, { recursive: true })
+  const cwd = transcriptIn(laptop, FOURTH_SESSION)
   const anHourAgo = Date.now() - 3_600_000
   const pressed = claudeIn(laptop, 't0', OTHER_SESSION, 'idle', anHourAgo)
   const shown = claudeIn(laptop, 't1', THIRD_SESSION, 'idle', anHourAgo)

@@ -22,7 +22,7 @@ import { readSession } from './resume.ts'
 import { HOOK_EVENTS, type AgentStatus, type DeviceRef, type HookEvent, type Routed } from '../../relay/protocol.ts'
 import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listingOf, listSessions, type Agent, type Agents, type Listing, type ListRead } from './sessions.ts'
 import { hasCopyHere, markOldDeletesOnce, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
-import { archive, askPurge, flattenParentsOnce, markDeleted, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, stateOf, LEFT_SCREEN_MS, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
+import { archive, askPurge, flattenParentsOnce, markDeleted, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, LEFT_SCREEN_MS, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
 import { copyT3Marks } from './t3.ts'
 import { codexSessionOf, codexState, familyOf, filesUnder, isCodexRun, transcriptOf, watchedFolders, type Tool } from './transcript.ts'
 
@@ -636,11 +636,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   const archiveSession = async (asked: string, archived: boolean): Promise<void> => void (await archive(relay, await sessionOf(capture, asked), archived))
   const lastPromptAt = (session: string): string => capture.db.query<{ last_prompt_at: string }, [string]>('select last_prompt_at from sessions where id = ?').get(session)?.last_prompt_at ?? ''
-  const stateHere = async (session: string): Promise<AgentState> => {
-    const row = capture.db.query<{ last_activity: string; last_prompt_at: string }, [string]>('select last_activity, last_prompt_at from sessions where id = ?').get(session)
-    const facts = { id: session, lastActivity: row?.last_activity ?? '', status: '' as const, statusSince: '', turnStartedAt: row?.last_prompt_at ?? '', askedAt: '', isFamilyBusy: false, shownAt: Date.now() }
-    return stateOf(await sharedOf(relay), facts).state
-  }
   const deleteSession = async (asked: string): Promise<string> => {
     const session = await sessionOf(capture, asked)
     const parent = (await sharedOf(relay)).parents[session] ?? ''
@@ -655,10 +650,15 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     if (shared.purged[session] !== undefined || shared.purgeAsked[session] !== undefined) throw new Error(`${session.slice(0, 8)} is purged: its history is gone, and only its row stays.`)
     if (shared.deleted[session]?.deleted === true) await markDeleted(relay, session, false)
   }
-  const restoreOpened = (session: string): void => {
-    void stateHere(session)
-      .then(async (state) => (state === 'archived' ? await archive(relay, session, false) : undefined))
-      .catch((error: unknown) => console.error(`${new Date().toISOString()} anyhost could not restore ${session.slice(0, 8)}, which an open brought back: ${error instanceof Error ? error.message : String(error)}`))
+  const restoreOpened = async (session: string): Promise<void> => {
+    try {
+      if (sharedIn(relay.cached([SHARED_KEY])[0]).archived[session]?.archived !== true) return
+      if ((await agentsEverywhere()).agents.find(({ id }) => id === session)?.state !== 'archived') return
+      await archive(relay, session, false)
+      sessionsChanged()
+    } catch (error: unknown) {
+      console.error(`${new Date().toISOString()} anyhost could not restore ${session.slice(0, 8)}, which an open brought back: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   let terminals: ReadonlyMap<string, Terminal> = new Map()
@@ -814,7 +814,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   const showSession = async (session: string, place: Place): Promise<{ readonly session: string; readonly machine: string; readonly terminal: string }> => {
     const shown = await showAgent(capture, session, place, mover, async (id) => (await machinesListed()).machines.find((machine) => machine.id === id)?.herdr ?? null)
-    if (place !== 'peek' && place !== 'hide') restoreOpened(shown.session)
+    if (place !== 'peek' && place !== 'hide') void restoreOpened(shown.session)
     return shown
   }
   const waking = new Set<string>()
@@ -1501,7 +1501,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         )
       case '/agents/open':
         return await restoreDeleted(session).then(() => openHere(capture, session, mover)).then(
-          (opened) => (restoreOpened(opened.session), Response.json({ ...opened, machine: device.name })),
+          (opened) => (void restoreOpened(opened.session), Response.json({ ...opened, machine: device.name })),
           (error: unknown) => failed(400, error),
         )
       default:
@@ -1669,7 +1669,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
             terminal.onPressed(({ session }) => void mover.touched.set(session, Date.now()))
             terminal.onShown(({ session, place }) => {
               mover.touched.set(session, Date.now())
-              if (place !== 'peek' && place !== 'hide') restoreOpened(session)
+              if (place !== 'peek' && place !== 'hide') void restoreOpened(session)
             })
           }
         }, readFailed("cmod serve's providers of cmod/Terminal"))

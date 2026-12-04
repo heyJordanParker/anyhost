@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.33] - 2026-12-04
+
+### Fixed
+- Opening an archived session brings it back to your inbox from the same state the list shows, and the list updates at once. anyhost no longer logs a false "could not restore" line when you open or show a session this machine has not recorded yet.
+
 ## [0.11.32] - 2026-12-04
 
 ### Changed

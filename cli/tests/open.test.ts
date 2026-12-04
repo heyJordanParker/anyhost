@@ -219,6 +219,18 @@ test("a session this machine holds wakes here while the relay answers nothing, a
   expect(runsOn(laptop.folder).map(({ cwd }) => cwd)).toEqual([laptop.cwd])
 }, 60_000)
 
+test('an archived session this machine holds wakes here while the relay answers nothing, as after a reboot before it connects', async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay)
+  await postTo(laptop.socket, '/agents/archive', { session: SESSION, archived: true })
+  relay.stalled = true
+
+  const opened = await postTo(laptop.socket, '/agents/open', { session: SESSION })
+
+  expect(opened).toMatchObject({ status: 200, body: { session: SESSION } })
+  expect(runsOn(laptop.folder).map(({ cwd }) => cwd)).toEqual([laptop.cwd])
+}, 30_000)
+
 test('an open of an archived session, as an agent or anyhost open asks, restores it, so the backup pass leaves its new terminal running', async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
@@ -226,8 +238,16 @@ test('an open of an archived session, as an agent or anyhost open asks, restores
   await until(async () => (await stateNow()) !== undefined, 'the laptop listing the session')
   await postTo(laptop.socket, '/agents/archive', { session: SESSION, archived: true })
   await until(async () => (await stateNow()) === 'archived', 'the laptop listing the session archived')
+  const read = async (after: string): Promise<{ readonly version: string; readonly agents: readonly { readonly id: string; readonly state: string }[] }> =>
+    (await (await fetch(`http://localhost/agents${after === '' ? '' : `?after=${encodeURIComponent(after)}`}`, { unix: laptop.socket })).json()) as { version: string; agents: { id: string; state: string }[] }
+  const before = await read('')
 
-  expect((await postTo(laptop.socket, '/agents/open', { session: SESSION })).status).toBe(200)
+  const opened = await postTo(laptop.socket, '/agents/open', { session: SESSION })
+  let held = { version: before.version, state: 'archived' }
+  while (held.state === 'archived') {
+    const patch = await read(held.version)
+    held = { version: patch.version, state: patch.agents.find(({ id }) => id === SESSION)?.state ?? held.state }
+  }
 
-  await until(async () => (await stateNow()) !== 'archived', 'the open restoring the session')
+  expect({ status: opened.status, state: held.state }).toEqual({ status: 200, state: 'inbox' })
 }, 60_000)
