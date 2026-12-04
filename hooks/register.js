@@ -9493,7 +9493,7 @@ function resultOf2(value) {
   return JSON.stringify(value);
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-ti3T6W/release/src/program.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-fnZKdB/release/src/program.ts
 var READY_MS = 1e4;
 var FOLLOW_MS = 1000;
 var programs = new WeakMap;
@@ -9533,7 +9533,7 @@ async function askProgram(mod, path, body) {
   return read;
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-ti3T6W/release/src/agents.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-fnZKdB/release/src/agents.ts
 var AGENT = { type: "string", description: "The agent id, or its first 8 characters." };
 var WAKES = "An idle agent takes the message at once, works, and rests again on its own.";
 var STARTS_TURN = new Set(["", "idle"]);
@@ -9585,7 +9585,7 @@ function agentTools(mod) {
     }),
     tool({
       name: "list_agents",
-      description: "List the Claude Code and Codex agents of every machine, newest first: id, title, first prompt, the machine that last ran it, the machine that holds it, its status, last activity, repository, folder, its state (working, inbox, snoozed, settled or archived), its parent: the agent that started it with start_agent and manages it, and its source: the agent whose conversation it was forked from, each with that agent's title and the machine that holds it, or null. A fork has a source and no parent. The status is working, idle, waiting (at a permission prompt, which press_keys answers), or empty when it runs on no connected machine. tell_agent, read_agent's screen, press_keys and show_agent reach a Codex agent only while it runs in a terminal of herdr-core, and sleep_agent, read_agent's messages, move_agent and open_agent reach Claude Code agents alone. Archived agents are left out unless archived is true. children_of lists only the agents one agent started, `me` the ones this agent started.",
+      description: "List the Claude Code and Codex agents of every machine, newest first: id, title, first prompt, the machine that last ran it, the machine that holds it, its status, last activity, repository, folder, its state (working, inbox, snoozed, settled or archived), its parent: the agent that manages it, which started it with start_agent or is the agent above the subagent that did, as a parent is never a subagent itself, and its source: the agent whose conversation it was forked from, each with that agent's title and the machine that holds it, or null. A fork takes its source's parent, so a fork of an agent has none. The status is working, idle, waiting (at a permission prompt, which press_keys answers), or empty when it runs on no connected machine. tell_agent, read_agent's screen, press_keys and show_agent reach a Codex agent only while it runs in a terminal of herdr-core, and sleep_agent, read_agent's messages, move_agent and open_agent reach Claude Code agents alone. Archived agents are left out unless archived is true. children_of lists only the agents one agent started, `me` the ones this agent started.",
       inputSchema: {
         type: "object",
         properties: {
@@ -9762,7 +9762,7 @@ function agentTools(mod) {
   ];
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-ti3T6W/release/src/connect.tsx
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-fnZKdB/release/src/connect.tsx
 var CONNECT_WAIT_MS = 15000;
 var pause = (mod, ms) => new Promise((resolve) => void mod.after(ms, resolve));
 function follow(mod) {
@@ -9912,12 +9912,12 @@ function ConnectingView({ mod, connecting }) {
   }, connecting.error));
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-ti3T6W/release/src/state.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-fnZKdB/release/src/state.ts
 var initialState = {
   memory: { connecting: null, isFollowing: false, joined: null, joining: null, relayState: null, machines: null, isAdding: false, removing: null, problem: null }
 };
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-ti3T6W/release/src/views/machines.tsx
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-fnZKdB/release/src/views/machines.tsx
 function momentOf(iso) {
   const at = new Date(iso);
   const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -10051,7 +10051,7 @@ function MachineList({ mod, machines, removing }) {
   }, "[Cancel]"))))));
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-ti3T6W/release/src/mod.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-fnZKdB/release/src/mod.ts
 var MACHINES_EVERY_MS = 1e4;
 var PROMPT_ASK_MS = 1500;
 var PROMPT_MS = 3000;
@@ -10144,7 +10144,7 @@ var anyhost = defineMod({
     const adopt = (task) => {
       if (task.isBackground !== true)
         return Promise.resolve();
-      return askProgram(mod, "/organize", { changes: [{ op: "parentSession", session: task.id, parent: sessions.current.id }] }).then(() => {
+      return askProgram(mod, "/organize", { changes: [{ op: "parentSession", session: task.id, parent: sessions.current.id, ...task.owner.forkedFrom === undefined ? {} : { source: task.owner.forkedFrom } }] }).then(() => {
         return;
       }, (error) => error instanceof NoAnswer ? undefined : mod.log(`anyhost could not list this session's background agents as its subagents: ${messageOf(error)}`, { level: "warning" }));
     };
@@ -10247,7 +10247,7 @@ var anyhost = defineMod({
   }
 });
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-ti3T6W/release/hooks/register.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-fnZKdB/release/hooks/register.ts
 function register(addHook, options) {
   registerMod(addHook, anyhost, options);
 }

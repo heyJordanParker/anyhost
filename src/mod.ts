@@ -99,9 +99,9 @@ export const anyhost = defineMod({
         (error: unknown) => (error instanceof NoAnswer ? undefined : mod.log(`anyhost could not hear this session's change: ${messageOf(error)}`, { level: 'warning' })),
       )
     }
-    const adopt = (task: { readonly id: string; readonly isBackground?: true }): Promise<void> => {
+    const adopt = (task: { readonly id: string; readonly isBackground?: true; readonly owner: { readonly forkedFrom?: string } }): Promise<void> => {
       if (task.isBackground !== true) return Promise.resolve()
-      return askProgram(mod, '/organize', { changes: [{ op: 'parentSession', session: task.id, parent: sessions.current.id }] }).then(
+      return askProgram(mod, '/organize', { changes: [{ op: 'parentSession', session: task.id, parent: sessions.current.id, ...(task.owner.forkedFrom === undefined ? {} : { source: task.owner.forkedFrom }) }] }).then(
         () => undefined,
         (error: unknown) => (error instanceof NoAnswer ? undefined : mod.log(`anyhost could not list this session's background agents as its subagents: ${messageOf(error)}`, { level: 'warning' })),
       )
