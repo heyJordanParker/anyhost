@@ -1,5 +1,6 @@
 import { afterAll } from 'bun:test'
 import type { SpawnOptions, Subprocess } from 'bun'
+import { dlopen, FFIType } from 'bun:ffi'
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -12,8 +13,6 @@ import { failTest, noCode, statusOn, until, type MemoryRelay } from './memory.ts
 import { whenTestEnds } from './test.ts'
 import { TIMES } from './times.ts'
 
-const RUN = crypto.randomUUID()
-process.env['ANYHOST_TEST_RUN'] = RUN
 const folders: string[] = []
 
 export const temporaryFolder = (): string => {
@@ -35,41 +34,33 @@ export function spawnForTest<const In extends SpawnOptions.Writable = 'ignore', 
   argv: string[],
   options: SpawnOptions.SpawnOptions<In, Out, Err> = {},
 ): Subprocess<In, Out, Err> {
-  const child = Bun.spawn(argv, { ...options, env: { ...TIMES, ...(options.env ?? process.env), ANYHOST_TEST_RUN: RUN }, detached: true })
+  const child = Bun.spawn(argv, { ...options, env: { ...TIMES, ...(options.env ?? process.env) }, detached: true })
+  sessions.add(child.pid)
   whenTestEnds(async () => {
-    const descendants = descendantsOf(child.pid)
-    kill(-child.pid)
-    for (const pid of descendants) kill(pid)
+    killSession(child.pid)
     await child.exited
-    kill(-child.pid)
+    killSession(child.pid)
   })
   return child
 }
 
-const descendantsOf = (pid: number): number[] => {
-  const running = processes()
-  const found: number[] = []
-  for (let parents = [pid]; parents.length > 0; found.push(...parents)) parents = running.flatMap((each) => (parents.includes(each.parent) ? [each.pid] : []))
-  return found
+const libc = dlopen(process.platform === 'linux' ? 'libc.so.6' : '/usr/lib/libSystem.B.dylib', { getsid: { args: [FFIType.i32], returns: FFIType.i32 } })
+const sessions = new Set<number>()
+const sessionOf = (pid: number): number => libc.symbols.getsid(pid)
+
+const killSession = (session: number): void => {
+  kill(-session)
+  for (const { pid } of processes()) if (sessionOf(pid) === session) kill(pid)
 }
 
 export const killMachine = (machine: { readonly child: Subprocess }): void => kill(-machine.child.pid)
-
-const isMarked = (pid: number): boolean => {
-  if (process.platform !== 'linux') return false
-  try {
-    return readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').includes(`ANYHOST_TEST_RUN=${RUN}`)
-  } catch {
-    return false
-  }
-}
 
 export const childrenOf = (pid: number): number[] => processes().flatMap((each) => (each.parent === pid ? [each.pid] : []))
 
 const LEAK_CHECK_MS = 60_000
 const ENDING_MS = 10_000
 
-function processesLeftBehind(): { readonly pid: number; readonly command: string }[] {
+export function processesLeftBehind(): { readonly pid: number; readonly command: string }[] {
   const running = processes()
   const parentOf = new Map(running.map(({ pid, parent }) => [pid, parent]))
   const isDescendant = (pid: number): boolean => {
@@ -80,7 +71,7 @@ function processesLeftBehind(): { readonly pid: number; readonly command: string
   const namesFolder = (command: string): boolean => folders.some((folder) => command.includes(`${folder}/`))
   return running
     .map(({ pid }) => ({ pid, command: commandOf(pid) }))
-    .filter(({ pid, command }) => pid !== process.pid && (isMarked(pid) || isDescendant(pid) || isInFolder(currentFolderOf(pid)) || namesFolder(command)))
+    .filter(({ pid, command }) => pid !== process.pid && (sessions.has(sessionOf(pid)) || isDescendant(pid) || isInFolder(currentFolderOf(pid)) || namesFolder(command)))
 }
 
 afterAll(async () => {
