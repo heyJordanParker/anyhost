@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.34] - 2026-12-04
+
+### Fixed
+- anyhost names your relay's address from the moment it starts, also while it cannot read this machine's relay token. "Waiting for the relay at … to connect" in anyhost new, and the lines about moves and uploads, no longer leave the address blank.
+
 ## [0.11.33] - 2026-12-04
 
 ### Fixed
