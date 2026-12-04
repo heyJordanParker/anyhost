@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, wr
 import { dirname, join } from 'node:path'
 import { COMPATIBILITY_DATE, PROTOCOL_VERSION, RELAY_VERSION } from '../../relay/protocol.ts'
 import { connectCloudflare, connectForStep, join as joinRelay, runCf, updateRelay, type Account, type Cloudflare, type Progress } from '../src/connect.ts'
-import { forgetRelayLogin, personOptions, relayLogin, saveRelayLogin } from '../src/device.ts'
+import { forgetRelayLogin, personOptions, relayLogin, relayToken, relayUrl, saveRelayLogin } from '../src/device.ts'
 import { connectRelay, type Relay } from '../src/relay.ts'
 import { memoryRelay, statusOn, until, welcomed, type MemoryRelay } from './memory.ts'
 import { decoder, fakeHc, isUploaded, script, SESSION, spawnForTest, temporaryFolder } from './program.ts'
@@ -876,7 +876,7 @@ afterEach(() => {
   for (const relay of services.splice(0)) relay.close()
 })
 function service(): Relay {
-  const relay = connectRelay({ login: relayLogin, forget: forgetRelayLogin, device: DEVICE, roots: ROOTS, isPatient: true })
+  const relay = connectRelay({ url: relayUrl, token: relayToken, forget: forgetRelayLogin, device: DEVICE, roots: ROOTS, isPatient: true })
   services.push(relay)
   return relay
 }
@@ -894,7 +894,7 @@ test('a machine its relay removed forgets relay.json and the token, and is unjoi
   expect(here.state).toEqual({ is: 'unjoined', message })
   expect(existsSync(stateFile('relay.json'))).toBe(false)
   expect(existsSync(secretFile())).toBe(false)
-  const command = connectRelay({ login: async () => ({ url: relay.url, token }), forget: async () => undefined, device: DEVICE, roots: ROOTS, isPatient: false })
+  const command = connectRelay({ url: () => relay.url, token: async () => token, forget: async () => undefined, device: DEVICE, roots: ROOTS, isPatient: false })
   services.push(command)
   await expect(Promise.all(command.run([{ op: 'claims' }]))).rejects.toThrow(message)
 })

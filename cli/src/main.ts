@@ -9,7 +9,7 @@ import { openCapture, type Capture } from './capture.ts'
 import { copySets, movedToKept } from './copies.ts'
 import { forgetClaudeMarkers } from './claude.ts'
 import { connectCloudflare, join, type Connecting, type Progress } from './connect.ts'
-import { cmodDevice, deviceFromEnvironment, devicesOf, forgetRelayLogin, inviteMachine, machinesOf, otherMachine, personOptions, relayLogin, removeMachine, rootsHere, stateFolder } from './device.ts'
+import { cmodDevice, deviceFromEnvironment, devicesOf, forgetRelayLogin, inviteMachine, machinesOf, otherMachine, personOptions, relayToken, relayUrl, removeMachine, rootsHere, stateFolder } from './device.ts'
 import { doctor } from './doctor.ts'
 import { installHerdr, uninstallHerdr } from './herdr.ts'
 import type { Moving, Told } from './move.ts'
@@ -230,7 +230,7 @@ async function main(argv: string[]): Promise<number> {
   const connected = async <T>(work: (capture: Capture) => Promise<T>): Promise<T> => {
     const device = await cmodDevice()
     const roots = rootsHere()
-    const relay = connectRelay({ login: relayLogin, forget: forgetRelayLogin, device, roots, isPatient: false })
+    const relay = connectRelay({ url: relayUrl, token: relayToken, forget: forgetRelayLogin, device, roots, isPatient: false })
     try {
       return await work(openCapture(relay, device, roots))
     } finally {
@@ -400,7 +400,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'copies' && rest.length === 0) {
     const db = new Database(joinPath(stateFolder(), 'anyhost.db'), { readonly: true })
     const device = await cmodDevice()
-    const relay = connectRelay({ login: relayLogin, forget: forgetRelayLogin, device, roots: rootsHere(), isPatient: false })
+    const relay = connectRelay({ url: relayUrl, token: relayToken, forget: forgetRelayLogin, device, roots: rootsHere(), isPatient: false })
     try {
       const sets = await copySets(db, rootsHere())
       const shared = await sharedOf(relay)
@@ -416,7 +416,7 @@ async function main(argv: string[]): Promise<number> {
     const listed = await askProgram<Agents & { readonly asleep: readonly string[] }>('/agents')
     if (listed === undefined) throw noProgram()
     const device = await cmodDevice()
-    const relay = connectRelay({ login: relayLogin, forget: forgetRelayLogin, device, roots: rootsHere(), isPatient: false })
+    const relay = connectRelay({ url: relayUrl, token: relayToken, forget: forgetRelayLogin, device, roots: rootsHere(), isPatient: false })
     try {
       const devices = await devicesOf(relay)
       const [indexes, claims, shared] = await Promise.all([indexesOf(relay, devices.keys()), claimsOf(relay, ''), sharedOf(relay)])

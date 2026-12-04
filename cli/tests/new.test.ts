@@ -118,8 +118,10 @@ test("anyhost new whose laptop sleeps while another process on the laptop's data
   await heard.promise
   await wake()
   const [code, out] = await Promise.all([started.exited, new Response(started.stdout).text()])
+  const lines = out.trimEnd().split('\n')
 
-  expect(out).toBe(`${WORKER.name} started ${startedOn(worker).slice(0, 8)} in a terminal of herdr-core there.\n`)
+  expect(lines.at(-1)).toBe(`${WORKER.name} started ${startedOn(worker).slice(0, 8)} in a terminal of herdr-core there.`)
+  expect(lines.slice(0, -1).filter((line) => line !== `Waiting for the relay at ${relay.url} to connect. Ctrl-C stops waiting.`)).toEqual([])
   expect(code).toBe(0)
   expect(runsOn(worker.folder)).toHaveLength(1)
 }, 60_000)

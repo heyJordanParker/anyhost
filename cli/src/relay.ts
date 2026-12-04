@@ -76,7 +76,8 @@ export type Relay = {
 }
 
 export type RelayOptions = {
-  readonly login: () => Promise<Login | undefined>
+  readonly url: () => string | undefined
+  readonly token: () => Promise<string | undefined>
   readonly forget: (refused: Login) => Promise<void>
   readonly device: { readonly name: string; readonly os: string }
   readonly roots: Roots
@@ -158,6 +159,7 @@ export function connectRelay(options: RelayOptions): Relay {
   const pending = new Map<number, Pending>()
   const waiting = new Set<{ readonly resolve: (login: Login) => void; readonly reject: (error: Error) => void }>()
   let state: RelayState = { is: 'connecting' }
+  let url = ''
   let login: Login | undefined
   let unjoined = NOT_JOINED
   let forgetting: Promise<void> = Promise.resolve()
@@ -188,7 +190,7 @@ export function connectRelay(options: RelayOptions): Relay {
   }
   const waitForAnswer = (): void => {
     clearTimeout(answerDue)
-    answerDue = setTimeout(() => drop({ is: 'offline', message: `The relay at ${login?.url} sent no answer for ${ANSWER_MS / 1000} seconds while a request waited.` }), ANSWER_MS)
+    answerDue = setTimeout(() => drop({ is: 'offline', message: `The relay at ${url} sent no answer for ${ANSWER_MS / 1000} seconds while a request waited.` }), ANSWER_MS)
   }
   const send = (on: WebSocket, request: Pending): void => {
     on.send(request.message)
@@ -245,7 +247,7 @@ export function connectRelay(options: RelayOptions): Relay {
     const message = JSON.parse(text) as FromPool
     if (message.t === 'welcome') {
       if (message.protocol < PROTOCOL_VERSION) {
-        drop({ is: 'outdated', message: `The relay at ${login?.url} answers protocol ${message.protocol}, and anyhost ${plugin.version} needs ${PROTOCOL_VERSION}. Connect Cloudflare again to update the relay.` })
+        drop({ is: 'outdated', message: `The relay at ${used.url} answers protocol ${message.protocol}, and anyhost ${plugin.version} needs ${PROTOCOL_VERSION}. Connect Cloudflare again to update the relay.` })
         return
       }
       failures = 0
@@ -271,32 +273,32 @@ export function connectRelay(options: RelayOptions): Relay {
     const attempt = (opens += 1)
     state = { is: 'connecting' }
     await forgetting
-    let read: Login | undefined
+    let token: string | undefined
     try {
-      read = await options.login()
+      url = options.url() ?? ''
+      token = url === '' ? undefined : await options.token()
     } catch (error) {
       if (isClosed || attempt !== opens) return
       return drop({ is: 'offline', message: `anyhost could not read this machine's relay login: ${messageOf(error)}` })
     }
     if (isClosed || attempt !== opens) return
-    login = read
+    login = token === undefined ? undefined : { url, token }
     if (login === undefined) return drop({ is: 'unjoined', message: unjoined })
     unjoined = NOT_JOINED
     const used = login
-    const url = login.url
-    const ws = new WebSocket(`${url.replace(/^http/, 'ws')}/v1/connect`, {
+    const ws = new WebSocket(`${used.url.replace(/^http/, 'ws')}/v1/connect`, {
       headers: { authorization: `Bearer ${login.token}`, 'x-anyhost-version': plugin.version, 'x-anyhost-name': options.device.name, 'x-anyhost-roots': rootsHeader(options.roots), ...(options.isMachineLink === true ? { 'x-anyhost-link': 'machine' } : {}) },
     })
     socket = ws
     ws.binaryType = 'arraybuffer'
     let failed = ''
     const late = setTimeout(() => {
-      if (socket === ws && state.is !== 'connected') drop({ is: 'offline', message: `The relay at ${url} did not welcome this machine within ${CONNECT_MS / 1000} seconds.` })
+      if (socket === ws && state.is !== 'connected') drop({ is: 'offline', message: `The relay at ${used.url} did not welcome this machine within ${CONNECT_MS / 1000} seconds.` })
     }, CONNECT_MS)
     const awaitPong = (): void => {
       clearTimeout(pongDue)
       pongDue = setTimeout(() => {
-        if (socket === ws) drop({ is: 'offline', message: `The relay at ${url} sent nothing for ${PONG_MS / 1000} seconds after a ping.` })
+        if (socket === ws) drop({ is: 'offline', message: `The relay at ${used.url} sent nothing for ${PONG_MS / 1000} seconds after a ping.` })
       }, PONG_MS)
     }
     ws.addEventListener('message', (event) => {
@@ -335,13 +337,13 @@ export function connectRelay(options: RelayOptions): Relay {
         unjoined = refusal.message
         forgetting = options.forget(used).catch((error: unknown) => console.error(`${new Date().toISOString()} anyhost could not forget the relay login the relay refused: ${messageOf(error)}`))
       }
-      const offline: RelayState = { is: 'offline', message: `The relay at ${url} closed the connection with ${event.code}${why === '' ? '' : `: ${why}`}.` }
+      const offline: RelayState = { is: 'offline', message: `The relay at ${used.url} closed the connection with ${event.code}${why === '' ? '' : `: ${why}`}.` }
       if (refusal !== undefined && event.code === CLOSE_OLDER_PROGRAM) {
         drop(refusal)
         return options.onOlderProgram?.(refusal.message)
       }
       if (refusal !== undefined || !failed.endsWith('status code: 429')) return drop(refusal ?? offline)
-      void fetch(`${url}/v1/health`, { signal: AbortSignal.timeout(CONNECT_MS) })
+      void fetch(`${used.url}/v1/health`, { signal: AbortSignal.timeout(CONNECT_MS) })
         .then(async (answer) => isDailyLimit(answer.status, await answer.text()), () => false)
         .then((isLimit) => {
           if (socket === ws) drop(isLimit ? { is: 'offline', message: DAILY_LIMIT } : offline)
@@ -525,7 +527,7 @@ export function connectRelay(options: RelayOptions): Relay {
       return state
     },
     get url() {
-      return login?.url ?? ''
+      return url
     },
     run,
     runOne,

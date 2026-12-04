@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { rm, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -74,18 +74,26 @@ export async function dataFolders(): Promise<readonly DataFolder[]> {
 
 const relayFile = (): string => join(stateFolder(), 'relay.json')
 
-let loginRead: { readonly write: string; readonly login: Login | undefined } | undefined
-export async function relayLogin(): Promise<Login | undefined> {
-  const file = Bun.file(relayFile())
-  if (!(await file.exists())) return undefined
+export function relayUrl(): string | undefined {
+  if (!existsSync(relayFile())) return undefined
+  const { url } = JSON.parse(readFileSync(relayFile(), 'utf8')) as { url?: unknown }
+  if (typeof url !== 'string' || url === '') throw new Error(`${relayFile()} names no relay address in url.`)
+  return url.replace(/\/+$/, '')
+}
+
+let tokenRead: { readonly write: string; readonly token: string | undefined } | undefined
+export async function relayToken(): Promise<string | undefined> {
   const write = await lastWriteOf(relayFile())
-  if (loginRead?.write === write) return loginRead.login
-  const { url } = (await file.json()) as { url?: unknown }
-  if (typeof url !== 'string' || url === '') throw new Error(`${file.name} names no relay address in url.`)
-  const token = await cmod(['secrets', 'get', 'anyhost', 'token'])
-  const login = token === '' ? undefined : { url: url.replace(/\/+$/, ''), token }
-  loginRead = { write, login }
-  return login
+  if (tokenRead?.write === write) return tokenRead.token
+  const token = (await cmod(['secrets', 'get', 'anyhost', 'token'])) || undefined
+  tokenRead = { write, token }
+  return token
+}
+
+export async function relayLogin(): Promise<Login | undefined> {
+  const url = relayUrl()
+  const token = url === undefined ? undefined : await relayToken()
+  return url === undefined || token === undefined ? undefined : { url, token }
 }
 
 let loginWrites: Promise<void> = Promise.resolve()
@@ -105,7 +113,7 @@ export async function saveRelayLogin({ url, token }: Login): Promise<void> {
 
 export async function forgetRelayLogin(refused: Login): Promise<void> {
   await inTurn(async () => {
-    if (loginRead?.login?.token !== refused.token || loginRead.write !== (await lastWriteOf(relayFile()))) return
+    if (tokenRead?.token !== refused.token || tokenRead.write !== (await lastWriteOf(relayFile()))) return
     await rm(relayFile(), { force: true })
     await cmod(['secrets', 'delete', 'anyhost', 'token'])
   })

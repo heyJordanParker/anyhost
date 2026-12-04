@@ -89,9 +89,9 @@ test('a read the relay answers after this machine wrote the same object keeps th
 test('a machine with the id of a connected machine and another name, as a clone has, is refused with the fix', async () => {
   const relay = await memoryRelay()
   const token = await relay.join(device, roots('/home/ada'))
-  await welcomed(connect({ login: async () => ({ url: relay.url, token }), device, roots: roots('/home/ada'), isPatient: true, isMachineLink: true }))
+  await welcomed(connect({ url: () => relay.url, token: async () => token, device, roots: roots('/home/ada'), isPatient: true, isMachineLink: true }))
 
-  const clone = connect({ login: async () => ({ url: relay.url, token }), device: { ...device, name: 'anyhost-c' }, roots: roots('/home/ada'), isPatient: true, isMachineLink: true })
+  const clone = connect({ url: () => relay.url, token: async () => token, device: { ...device, name: 'anyhost-c' }, roots: roots('/home/ada'), isPatient: true, isMachineLink: true })
   await until(() => clone.state.is === 'refused', 'the refusal')
   expect(clone.state).toEqual({ is: 'refused', message: `The relay refused anyhost-c: anyhost-a is connected with this machine's id. A machine cloned from another keeps its id, so anyhost captures nothing here. ${cloneFixFor('linux')}` })
 })
@@ -114,7 +114,7 @@ test('a service older than the anyhost this machine last connected with exits 1 
 test('a machine that never joined waits for a join in the service, and connects at once when one comes', async () => {
   const relay = await memoryRelay()
   let login: { url: string; token: string } | undefined
-  const service = connect({ login: async () => login, device, roots: roots('/home/ada'), isPatient: true })
+  const service = connect({ url: () => login?.url, token: async () => login?.token, device, roots: roots('/home/ada'), isPatient: true })
   await until(() => service.state.is === 'unjoined', 'the service finding no login')
   let isSettled = false
   const claims = Promise.all(service.run([{ op: 'claims' }])).finally(() => (isSettled = true))
@@ -126,7 +126,7 @@ test('a machine that never joined waits for a join in the service, and connects 
   await until(() => service.state.is === 'connected', 'the join connecting')
   expect(await claims).toEqual([{ status: 200, claims: {} }])
 
-  const command = connect({ login: async () => undefined, device, roots: roots('/home/ada'), isPatient: false })
+  const command = connect({ url: () => undefined, token: async () => undefined, device, roots: roots('/home/ada'), isPatient: false })
   await expect(Promise.all(command.run([{ op: 'claims' }]))).rejects.toThrow('This machine is not joined to your relay')
 })
 
@@ -134,7 +134,7 @@ test('each connect brings this machine\'s roots, which the relay lists from then
   const relay = await memoryRelay()
   const token = await relay.join(device, roots('/home/ada'))
   const moved = { ...roots('/home/ada'), claudeHome: '/srv/claude-config' }
-  const service = connect({ login: async () => ({ url: relay.url, token }), device, roots: moved, isPatient: true })
+  const service = connect({ url: () => relay.url, token: async () => token, device, roots: moved, isPatient: true })
   await welcomed(service)
 
   expect((await devicesOf(service)).get(device.id)?.roots).toEqual(moved)
@@ -167,7 +167,7 @@ test('an invite is the command that installs anyhost with the invite in the opti
 })
 
 test('a command fails with the relay it could not reach, instead of waiting for it', async () => {
-  const command = connect({ login: async () => ({ url: 'http://127.0.0.1:9', token: 'token' }), device, roots: roots('/home/ada'), isPatient: false })
+  const command = connect({ url: () => 'http://127.0.0.1:9', token: async () => 'token', device, roots: roots('/home/ada'), isPatient: false })
   await expect(Promise.all(command.run([{ op: 'claims' }]))).rejects.toThrow('The relay at http://127.0.0.1:9 closed the connection')
 })
 
@@ -176,7 +176,7 @@ test.serial('a service whose first connect fails logs the stage it failed at and
   const firstLine = new Promise<string>((resolve) => (heard = resolve))
   const logged = spyOn(console, 'error').mockImplementation((line: unknown) => heard(String(line)))
   whenTestEnds(() => logged.mockRestore())
-  const service = connect({ login: async () => ({ url: 'http://127.0.0.1:9', token: 'token' }), device, roots: roots('/home/ada'), isPatient: true })
+  const service = connect({ url: () => 'http://127.0.0.1:9', token: async () => 'token', device, roots: roots('/home/ada'), isPatient: true })
 
   const line = await firstLine
   expect(service.state.is).toBe('offline')
@@ -204,7 +204,7 @@ const md5 = (bytes: Uint8Array): string => new Bun.CryptoHasher('md5').update(by
 test('a machine that joins again while connected puts an object over 1 MiB with its new token', async () => {
   const relay = await memoryRelay()
   let login = { url: relay.url, token: await relay.join(device, roots('/home/ada')) }
-  const service = connect({ login: async () => login, device, roots: roots('/home/ada'), isPatient: true })
+  const service = connect({ url: () => login.url, token: async () => login.token, device, roots: roots('/home/ada'), isPatient: true })
   await welcomed(service)
   login ={ url: relay.url, token: await relay.join(device, roots('/home/ada')) }
   service.reconnect()
@@ -244,19 +244,19 @@ test('a request the relay leaves unanswered goes again on a new socket ANSWER_MS
   }
 }, 90_000)
 
-test('a relay login that fails to read is a problem of its own with the reason, and the next try connects', async () => {
+test("a relay token that fails to read is a problem of its own with the reason, the relay's address shows meanwhile, and the next try connects", async () => {
   const relay = await memoryRelay()
   const token = await relay.join(device, roots('/home/ada'))
   let reads = 0
-  const login = async (): Promise<{ url: string; token: string }> => {
+  const tokenRead = async (): Promise<string> => {
     reads += 1
     if (reads === 1) throw new Error('cmod secrets get anyhost token exited with 1.')
-    return { url: relay.url, token }
+    return token
   }
-  const service = connect({ login, device, roots: roots('/home/ada'), isPatient: true })
+  const service = connect({ url: () => relay.url, token: tokenRead, device, roots: roots('/home/ada'), isPatient: true })
 
   await until(() => service.state.is !== 'connecting', 'the failed read')
-  expect(service.state).toEqual({ is: 'offline', message: "anyhost could not read this machine's relay login: cmod secrets get anyhost token exited with 1." })
+  expect({ state: service.state, url: service.url }).toEqual({ state: { is: 'offline', message: "anyhost could not read this machine's relay login: cmod secrets get anyhost token exited with 1." }, url: relay.url })
   await welcomed(service)
   expect(reads).toBe(2)
 })

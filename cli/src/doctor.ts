@@ -41,7 +41,7 @@ async function relayChecks(device: Device | Error): Promise<Check[]> {
   }
   const answers: Check = { ok: `The relay answers protocol ${health.protocol} and keeps every session in the bucket ${health.bucket}.` }
   if (device instanceof Error) return [joined, answers]
-  const relay = connectRelay({ login: async () => login, forget: async () => undefined, device, roots: rootsHere(), isPatient: false })
+  const relay = connectRelay({ url: () => login.url, token: async () => login.token, forget: async () => undefined, device, roots: rootsHere(), isPatient: false })
   const refusal = await relay.runOne({ op: 'devices' }).then(() => undefined, messageOf)
   const { state } = relay
   relay.close()

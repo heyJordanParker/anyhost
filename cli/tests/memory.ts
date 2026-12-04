@@ -402,7 +402,7 @@ export async function memoryRelay(bucket = MEMORY): Promise<MemoryRelay> {
     },
     connect(device, roots) {
       const token = tokens.get(device.id) ?? relay.join(device, roots)
-      const client = connectRelay({ login: async () => ({ url, token: await token }), forget: async () => undefined, device, roots, isPatient: true, isMachineLink: true })
+      const client = connectRelay({ url: () => url, token: () => token, forget: async () => undefined, device, roots, isPatient: true, isMachineLink: true })
       clients.push(client)
       return client
     },
