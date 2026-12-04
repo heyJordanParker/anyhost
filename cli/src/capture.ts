@@ -1948,7 +1948,7 @@ async function giveBack(capture: Capture): Promise<void> {
   const { db, relay } = capture
   for (const { session } of db.query<{ session: string }, []>('select session from borrowed_claims').all()) {
     if (db.query('select 1 from borrowed_claims where session = ?').get(session) === null) continue
-    await relay.runOne({ op: 'forget', session })
+    await relay.runOne({ op: 'forget', session, borrow: true })
     db.query('delete from borrowed_claims where session = ?').run(session)
   }
 }
@@ -1963,7 +1963,7 @@ async function unheldNext(capture: Capture, now: number): Promise<NextRewrite | 
   for (const [session, isRewritten] of capture.journalsInR2.isRewritten) {
     if (isRewritten || captured.has(session) || tried.has(session)) continue
     const holder = holders.get(session)
-    const claim: NextRewrite['claim'] = holder === undefined ? { op: 'claim', session, take: false } : fleet.removed.has(holder) ? { op: 'claim', session, take: true, if: { gone: true } } : undefined
+    const claim: NextRewrite['claim'] = holder === undefined ? { op: 'claim', session, take: false, borrow: true } : fleet.removed.has(holder) ? { op: 'claim', session, take: true, if: { gone: true }, borrow: true } : undefined
     if (holder !== device.id && claim === undefined) continue
     if (await isRewrittenSince(capture, session)) continue
     const tool = db.query<{ tool: Tool }, [string]>('select tool from sessions where id = ?').get(session)?.tool

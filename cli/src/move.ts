@@ -42,8 +42,8 @@ export type MoveHere = {
   readonly touched: Map<string, number>
   readonly activity: Activity
   readonly onStatusElsewhere: (machine: string, session: string, status: AgentStatus) => void
-  readonly terminalNow: (session: string) => string | undefined
-  readonly asleepNow: (session: string) => string | undefined
+  readonly terminalNow: (session: string) => Promise<string | undefined>
+  readonly asleepNow: (session: string) => Promise<string | undefined>
 }
 
 type Reply = Extract<Routed, { readonly t: 'told' | 'listed' | 'forked' }>
@@ -554,8 +554,12 @@ const tagged = (told: Tell, machine: string): string => {
   return `<anyhost from="${sender} on ${machine}" reach="tell_agent ${sender} when done or stuck">${told.text}</anyhost>`
 }
 
-const labelledHere = async (session: string, here: MoveHere): Promise<string | undefined> =>
-  here.terminalNow(session) ?? (hcPath() === undefined ? undefined : (await labelledTerminals(session)).find((address) => address !== here.asleepNow(session)))
+async function labelledHere(session: string, here: MoveHere): Promise<string | undefined> {
+  const running = await here.terminalNow(session)
+  if (running !== undefined || hcPath() === undefined) return running
+  const asleep = await here.asleepNow(session)
+  return (await labelledTerminals(session)).find((address) => address !== asleep)
+}
 
 async function newestTail(capture: Capture, session: string): Promise<string | undefined> {
   const transcript = await newestTranscript(capture, session)
@@ -629,7 +633,7 @@ async function placeInTerminal(capture: Capture, session: string, here: MoveHere
 const isSubagentOf = (capture: Capture, session: string): boolean => (sharedIn(capture.relay.cached([SHARED_KEY])[0]).parents[session] ?? '') !== ''
 
 async function runHere(capture: Capture, session: string, cwd: string, here: MoveHere): Promise<string> {
-  const asleep = here.asleepNow(session)
+  const asleep = await here.asleepNow(session)
   if (asleep !== undefined) {
     await resumeInPlace(capture, session, asleep)
     return asleep

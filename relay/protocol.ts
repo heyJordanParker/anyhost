@@ -68,10 +68,10 @@ export type Op =
   | { readonly op: 'put'; readonly key: string; readonly size: number; readonly if?: Condition; readonly holder?: string }
   | { readonly op: 'list'; readonly prefix: string; readonly cursor?: string }
   | { readonly op: 'delete'; readonly keys: readonly string[]; readonly holder?: string }
-  | { readonly op: 'claim'; readonly session: string; readonly take: boolean; readonly if?: TakeCondition }
+  | { readonly op: 'claim'; readonly session: string; readonly take: boolean; readonly if?: TakeCondition; readonly borrow?: true }
   | { readonly op: 'claims'; readonly prefix?: string }
   | { readonly op: 'changes'; readonly since: number }
-  | { readonly op: 'forget'; readonly session: string }
+  | { readonly op: 'forget'; readonly session: string; readonly borrow?: true }
   | { readonly op: 'want'; readonly session: string; readonly device: string; readonly spec?: Readonly<Record<string, unknown>>; readonly error?: string; readonly if?: { readonly wanted: string } }
   | { readonly op: 'devices' }
   | { readonly op: 'invite' }

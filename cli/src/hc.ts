@@ -141,10 +141,11 @@ type EventLine = {
   readonly params?: { readonly type?: string; readonly terminal?: string; readonly data?: Record<string, unknown>; readonly terminals?: readonly Record<string, unknown>[] }
 }
 
-export function followTerminals(heard: (terminals: ReadonlyMap<string, Terminal>, change?: TerminalChange) => void): () => void {
+export function followTerminals(heard: (terminals: ReadonlyMap<string, Terminal>, change?: TerminalChange) => void): { readonly read: Promise<void>; readonly stop: () => void } {
   let isStopped = false
   let events: ReturnType<typeof Bun.spawn> | undefined
   const terminals = new Map<string, Terminal>()
+  const firstRead = Promise.withResolvers<void>()
   const heardLine = (line: string): void => {
     try {
       const read = JSON.parse(line) as EventLine
@@ -152,7 +153,8 @@ export function followTerminals(heard: (terminals: ReadonlyMap<string, Terminal>
       if (snapshot !== undefined) {
         terminals.clear()
         for (const terminal of snapshot) terminals.set(String(terminal['address']), terminalOf(terminal))
-        return heard(terminals)
+        heard(terminals)
+        return firstRead.resolve()
       }
       if (read.method !== 'event' || read.params?.type === undefined || read.params.terminal === undefined) return
       changed(terminals, read.params.type, read.params.terminal, read.params.data ?? {})
@@ -176,13 +178,17 @@ export function followTerminals(heard: (terminals: ReadonlyMap<string, Terminal>
           for (const line of lines) if (line.trim() !== '') heardLine(line)
         }
       }
+      firstRead.resolve()
       if (isStopped) return
       await Bun.sleep(wait)
     }
   })()
-  return () => {
-    isStopped = true
-    events?.kill()
+  return {
+    read: firstRead.promise,
+    stop: () => {
+      isStopped = true
+      events?.kill()
+    },
   }
 }
 

@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.35] - 2026-12-04
+
+### Fixed
+- Opening a sleeping session right after anyhost starts, as after an update, continues it in its own pane. anyhost waits for herdr-core's list of terminals before it places the session, so it no longer opens a second pane or shows the asleep pane without waking it.
+- A session you open while anyhost compacts its history in R2 keeps this machine as its holder. The compaction borrows only a session no machine holds, and gives back only a borrow nobody claimed since, so it no longer leaves the open session without a holder.
+
 ## [0.11.34] - 2026-12-04
 
 ### Fixed

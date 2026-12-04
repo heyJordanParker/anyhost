@@ -37,11 +37,20 @@ export function spawnForTest<const In extends SpawnOptions.Writable = 'ignore', 
 ): Subprocess<In, Out, Err> {
   const child = Bun.spawn(argv, { ...options, env: { ...TIMES, ...(options.env ?? process.env), ANYHOST_TEST_RUN: RUN }, detached: true })
   whenTestEnds(async () => {
+    const descendants = descendantsOf(child.pid)
     kill(-child.pid)
+    for (const pid of descendants) kill(pid)
     await child.exited
     kill(-child.pid)
   })
   return child
+}
+
+const descendantsOf = (pid: number): number[] => {
+  const running = processes()
+  const found: number[] = []
+  for (let parents = [pid]; parents.length > 0; found.push(...parents)) parents = running.flatMap((each) => (parents.includes(each.parent) ? [each.pid] : []))
+  return found
 }
 
 export const killMachine = (machine: { readonly child: Subprocess }): void => kill(-machine.child.pid)
@@ -77,9 +86,13 @@ function processesLeftBehind(): { readonly pid: number; readonly command: string
 afterAll(async () => {
   let left = processesLeftBehind()
   for (const started = Date.now(); left.length > 0 && Date.now() - started < ENDING_MS; left = processesLeftBehind()) await Bun.sleep(100)
+  const named = left.map(({ pid, command }) => {
+    const [parent, group, ...started] = Bun.spawnSync(['ps', '-o', 'ppid=,pgid=,lstart=', '-p', String(pid)]).stdout.toString().trim().split(/\s+/)
+    return `${pid} ${command} (parent ${parent}, group ${group}, started ${started.join(' ')}, in ${currentFolderOf(pid)})`
+  })
   for (const { pid } of left) kill(pid)
   for (const folder of folders) rmSync(folder, { recursive: true, force: true })
-  if (left.length > 0) throw new Error(`The tests of this file left ${left.length} processes running, which are killed now: ${left.map(({ pid, command }) => `${pid} ${command}`).join('; ')}`)
+  if (left.length > 0) throw new Error(`The tests of this file left ${left.length} processes running, which are killed now: ${named.join('; ')}`)
 }, LEAK_CHECK_MS)
 
 const UNKNOWN_CMOD_COMMAND = `*) printf 'cmod: "%s" is not a command.\\n\\nUsage: cmod <command> [arguments]\\n\\n  install     Install any plugin through Claude Code.\\n' "$1" >&2; exit 1 ;;`
@@ -180,6 +193,7 @@ case "$1" in
   exec) if [ "$2 $3" = "env -0" ]; then cat "$F/core.env" 2>/dev/null; exit 0; fi; exit 2 ;;
   events)
     touch "$F/events.jsonl"
+    if ! head -n 1 "$F/events.jsonl" | grep -q '"terminals"'; then echo '{"seq":0,"terminals":[]}'; fi
     tail -n +1 -f "$F/events.jsonl" &
     trap 'kill $! 2>/dev/null' EXIT
     trap 'exit 0' TERM INT HUP

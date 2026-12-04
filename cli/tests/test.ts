@@ -17,7 +17,16 @@ const scoped =
       try {
         await body(...args)
       } finally {
-        for (const end of (endings.getStore() ?? []).reverse()) await end()
+        const failures: unknown[] = []
+        for (const end of (endings.getStore() ?? []).reverse()) {
+          try {
+            await end()
+          } catch (error) {
+            failures.push(error)
+          }
+        }
+        if (failures.length === 1) throw failures[0]
+        if (failures.length > 1) throw new AggregateError(failures, `${failures.length} endings of this test failed.`)
       }
     })
 

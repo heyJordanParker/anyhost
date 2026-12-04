@@ -69,7 +69,7 @@ create table if not exists devices (id text primary key, name text not null, os 
   roots text not null, token_sha256 text unique, joined_at integer not null, seen_at integer not null, removed_at integer, program text not null default '');
 create table if not exists invites (code_sha256 text primary key, made_by text, expires_at integer, used_by text, used_at integer);
 create table if not exists claims (session text primary key, device text not null, changed integer not null default 0,
-  wanted text not null default '', spec text not null default '', error text not null default '');
+  wanted text not null default '', spec text not null default '', error text not null default '', borrowed integer not null default 0);
 drop table if exists waiting;
 create table if not exists meta (key text primary key, value text not null);`
 
@@ -106,7 +106,7 @@ async function sha256(text: string): Promise<string> {
 }
 
 const randomBytes = (size: number): Uint8Array => crypto.getRandomValues(new Uint8Array(size))
-type ClaimRow = { session: string; device: string; changed: number; wanted: string; spec: string; error: string }
+type ClaimRow = { session: string; device: string; changed: number; wanted: string; spec: string; error: string; borrowed: number }
 const claimedOf = ({ session, device, changed, wanted, spec, error }: ClaimRow): Claimed => ({
   t: 'claimed',
   changed,
@@ -205,6 +205,7 @@ export class Pool extends DurableObject<Env> {
       this.#sql.exec('update claims set changed = rowid')
     }
     for (const column of ['wanted', 'spec', 'error']) if (!claimColumns.has(column)) this.#sql.exec(`alter table claims add column ${column} text not null default ''`)
+    if (!claimColumns.has('borrowed')) this.#sql.exec('alter table claims add column borrowed integer not null default 0')
     if (claimColumns.has('at')) this.#sql.exec('alter table claims drop column at')
     if (this.#sql.exec("select name from pragma_table_info('devices') where name = 'program'").toArray().length === 0) {
       this.#sql.exec("alter table devices add column program text not null default ''")
@@ -278,18 +279,19 @@ export class Pool extends DurableObject<Env> {
     return row === undefined ? undefined : { id: row.id, name: row.name ?? row.id }
   }
 
-  #writeClaim(session: string, change: Partial<Pick<ClaimRow, 'device' | 'wanted' | 'spec' | 'error'>>): void {
+  #writeClaim(session: string, change: Partial<Pick<ClaimRow, 'device' | 'wanted' | 'spec' | 'error' | 'borrowed'>>): void {
     const changed = Number(this.#sql.exec<{ value: string }>("update meta set value = value + 1 where key = 'changed' returning value").toArray()[0]?.value)
-    const before = this.#sql.exec<ClaimRow>('select * from claims where session = ?', session).toArray()[0] ?? { session, device: '', changed, wanted: '', spec: '', error: '' }
-    const row: ClaimRow = { ...before, ...change, changed }
+    const before = this.#sql.exec<ClaimRow>('select * from claims where session = ?', session).toArray()[0] ?? { session, device: '', changed, wanted: '', spec: '', error: '', borrowed: 0 }
+    const row: ClaimRow = { ...before, ...change, changed, borrowed: change.borrowed ?? (change.device === undefined ? before.borrowed : 0) }
     this.#sql.exec(
-      'insert into claims (session, device, changed, wanted, spec, error) values (?, ?, ?, ?, ?, ?) on conflict (session) do update set device = excluded.device, changed = excluded.changed, wanted = excluded.wanted, spec = excluded.spec, error = excluded.error',
+      'insert into claims (session, device, changed, wanted, spec, error, borrowed) values (?, ?, ?, ?, ?, ?, ?) on conflict (session) do update set device = excluded.device, changed = excluded.changed, wanted = excluded.wanted, spec = excluded.spec, error = excluded.error, borrowed = excluded.borrowed',
       session,
       row.device,
       changed,
       row.wanted,
       row.spec,
       row.error,
+      row.borrowed,
     )
     this.#deliver('every machine', JSON.stringify(claimedOf(row)), this.ctx.getWebSockets())
   }
@@ -595,7 +597,8 @@ export class Pool extends DurableObject<Env> {
         if (!isText(op.session) || typeof op.take !== 'boolean') return invalid('A claim names its session and whether it takes it from another machine.')
         const condition: unknown = op.if
         if (condition !== undefined && !(isRecord(condition) && condition['gone'] === true)) return invalid('A claim\'s if is {"gone":true}.')
-        return await this.#claim(device, op.session, op.take, op.if)
+        if (op.borrow !== undefined && op.borrow !== true) return invalid('A claim\'s borrow is true or left out.')
+        return await this.#claim(device, op.session, op.take, op.if, op.borrow === true)
       }
       case 'want': {
         if (!isText(op.session) || typeof op.device !== 'string') return invalid('A want names its session and the machine it wants it on in device, or "" for none.')
@@ -625,9 +628,11 @@ export class Pool extends DurableObject<Env> {
       }
       case 'forget': {
         if (!isText(op.session)) return invalid('A forget names its session.')
+        if (op.borrow !== undefined && op.borrow !== true) return invalid('A forget\'s borrow is true or left out.')
         const held = this.#holderOf(op.session)
         if (held === undefined) return { status: 200 }
         if (held.id !== device.id) return { status: 409, holder: held }
+        if (op.borrow === true && !this.#isBorrowed(op.session)) return { status: 200 }
         this.#writeClaim(op.session, { device: '' })
         return { status: 200 }
       }
@@ -668,12 +673,17 @@ export class Pool extends DurableObject<Env> {
     }
   }
 
-  async #claim(device: DeviceRef, session: string, take: boolean, condition?: TakeCondition): Promise<Result> {
+  #isBorrowed(session: string): boolean {
+    return this.#sql.exec<{ borrowed: number }>('select borrowed from claims where session = ?', session).toArray()[0]?.borrowed === 1
+  }
+
+  async #claim(device: DeviceRef, session: string, take: boolean, condition: TakeCondition | undefined, borrow: boolean): Promise<Result> {
     const held = this.#holderOf(session)
+    if (borrow && held?.id === device.id) return { status: 409, holder: held }
     const isTaken = held !== undefined && held.id !== device.id
     const isLive = isTaken && this.#links(held.id).length > 0
     if (isTaken && (!take || (condition !== undefined && isLive))) return { status: 409, holder: held }
-    if (held?.id !== device.id || take) this.#writeClaim(session, { device: device.id })
+    if (held?.id !== device.id || take || this.#isBorrowed(session)) this.#writeClaim(session, { device: device.id, borrowed: borrow ? 1 : 0 })
     if (!take) return { status: 200, told: true }
     await Promise.all(this.#writes.get(session) ?? [])
     const isUntold = isTaken && !isLive && this.#sql.exec('select id from devices where id = ? and removed_at is null', held.id).toArray().length > 0

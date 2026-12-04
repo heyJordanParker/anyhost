@@ -587,6 +587,26 @@ describe('ops', () => {
     expect(await other.socket.results({ op: 'claim', session, take: false })).toEqual([{ status: 200, told: true }])
   })
 
+  test("a forget of a borrow leaves a claim its machine took since, as an open while a rewrite borrows the session, and a borrow of a claim the machine holds is refused", async () => {
+    const job = await connect(mac.token, mac.device.name, mac.device.roots, { isMachineLink: false })
+    const opened = crypto.randomUUID()
+    const held = crypto.randomUUID()
+    const rewritten = crypto.randomUUID()
+    const holder = { id: mac.device.id, name: mac.device.name }
+
+    const borrowed = await job.results({ op: 'claim', session: opened, take: false, borrow: true })
+    await mac.socket.results({ op: 'claim', session: opened, take: true }, { op: 'claim', session: held, take: true })
+    const refused = await job.results({ op: 'claim', session: held, take: false, borrow: true })
+    await job.results({ op: 'claim', session: rewritten, take: false, borrow: true })
+    const forgotten = await job.results({ op: 'forget', session: opened, borrow: true }, { op: 'forget', session: held, borrow: true }, { op: 'forget', session: rewritten, borrow: true })
+    const [claims] = await mac.socket.results({ op: 'claims' })
+
+    expect(borrowed).toEqual([{ status: 200, told: true }])
+    expect(refused).toEqual([{ status: 409, holder }])
+    expect(forgotten).toEqual([{ status: 200 }, { status: 200 }, { status: 200 }])
+    expect([opened, held, rewritten].map((session) => claims!['claims'][session])).toEqual([holder, holder, undefined])
+  })
+
   test('devices lists every joined machine with its roots, whether it is connected and the newest anyhost it connected with, none for one that sent no version', async () => {
     const [devices] = await mac.socket.results({ op: 'devices' })
     expect((devices!['devices'] as Json[]).find((device) => device['id'] === mac.device.id)).toEqual({

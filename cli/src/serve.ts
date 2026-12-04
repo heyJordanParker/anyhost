@@ -614,8 +614,14 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       othersStatuses.set(machine, { shown: { statuses: { ...statuses, [session]: status }, since: Object.fromEntries(Object.entries(since).filter(([id]) => id !== session)), background: background.filter((id) => id !== session) }, at: Date.now() })
       sessionsChanged()
     },
-    terminalNow: (session) => sessionTerminals().get(session),
-    asleepNow: (session) => asleepTerminals().get(session),
+    terminalNow: async (session) => {
+      await following.read
+      return sessionTerminals().get(session)
+    },
+    asleepNow: async (session) => {
+      await following.read
+      return asleepTerminals().get(session)
+    },
   }
   const noteChildren = noteWaiting(capture, mover, () => {
     activityChanged()
@@ -825,7 +831,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     waking.add(address)
     void settle('wake', async () => void (await showSession(session, 'focus'))).finally(() => waking.delete(address))
   }
-  const stopFollowing = followTerminals((now, change) => {
+  const following = followTerminals((now, change) => {
     terminals = now
     for (const address of change === undefined ? now.keys() : change.type === 'labels' ? [change.address] : []) wakeAsked(address)
     if (change === undefined) void settle('herdr-core environment', checkCoreMarkers)
@@ -1513,7 +1519,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   const killChildren = (): void => {
     ready?.child.kill('SIGKILL')
     starting?.kill('SIGKILL')
-    stopFollowing()
+    following.stop()
   }
   process.once('exit', killChildren)
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
