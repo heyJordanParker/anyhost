@@ -62,7 +62,7 @@ export type MemoryRelay = {
   dropNext(device: string, t: string): Promise<void>
   withholdClaimed(device: string): () => void
   disconnect(device: string, kept?: number): () => void
-  silence(device: string): () => void
+  silence(device: string): () => Promise<void>
   connect(device: Device, roots: MachineRoots): Relay
   stop(): Promise<void>
 }
@@ -209,6 +209,7 @@ export async function memoryRelay(bucket = MEMORY): Promise<MemoryRelay> {
   let losing: { readonly device: string; readonly t: string; readonly lost: () => void; readonly isKept: boolean } | undefined
   const withheld = new Map<string, (() => void)[]>()
   const disconnected = new Set<string>()
+  const welcomes = new Map<string, () => void>()
   const fromMachine = (front: ServerWebSocket<Front>, message: string | Uint8Array): void => {
     if (front.data.isSilent === true) return
     if (front.data.held !== undefined) return void front.data.held.push(message)
@@ -271,7 +272,11 @@ export async function memoryRelay(bucket = MEMORY): Promise<MemoryRelay> {
           }
           if (data !== 'pong') {
             const message = JSON.parse(data) as { readonly t: string; readonly device?: { readonly id: string } }
-            if (message.t === 'welcome' && message.device !== undefined) front.data.device = message.device.id
+            if (message.t === 'welcome' && message.device !== undefined) {
+              front.data.device = message.device.id
+              welcomes.get(front.data.device)?.()
+              welcomes.delete(front.data.device)
+            }
             const held = withheld.get(front.data.device ?? '')
             if (held !== undefined && message.t === 'claimed') return void held.push(() => toMachine(front, data))
             if (losing !== undefined && front.data.device === losing.device && message.t === losing.t) {
@@ -387,9 +392,12 @@ export async function memoryRelay(bucket = MEMORY): Promise<MemoryRelay> {
       disconnected.add(device)
       const silent = [...fronts].filter((front) => front.data.device === device || front.data.joinedAs === device)
       for (const front of silent) front.data.isSilent = true
-      return () => {
+      return async () => {
+        const linked = Promise.withResolvers<void>()
+        welcomes.set(device, linked.resolve)
         disconnected.delete(device)
         for (const front of silent) front.terminate()
+        await linked.promise
       }
     },
     connect(device, roots) {

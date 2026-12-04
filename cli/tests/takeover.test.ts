@@ -135,7 +135,7 @@ test('a laptop asleep from the hand-over of its move until after the worker reco
   await until(() => isUploaded(relay, SESSION, 'Book the hotel'), 'the worker uploading its turn', 30_000)
   const turnAt = relay.puts.findIndex(({ key, body }) => key.startsWith(`journals/${SESSION}/hot/`) && textOfFrame(body).includes('Book the hotel'))
   await Bun.sleep(Math.max(0, 12_000 - (Date.now() - asleepAt)))
-  wake()
+  await wake()
   const { last } = await stepsOf(laptop.socket)
 
   expect(last.step).toBe('moved')

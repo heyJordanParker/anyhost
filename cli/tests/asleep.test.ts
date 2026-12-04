@@ -23,7 +23,7 @@ test('a laptop gone silent with a drain in flight while the desktop takes its se
   const [taken] = await Promise.all(desktop.run([{ op: 'claim', session: SESSION, take: true }]))
   expect(taken).toEqual({ status: 200, previous: { id: LAPTOP.id, name: LAPTOP.name }, told: false })
   const stored = relay.puts.length
-  wake()
+  await wake()
   await until(async () => (await statusOn(laptop.socket)).relay.state === 'connected', 'the laptop connecting again', 70_000)
 
   expect((await claimOn(laptop.socket)).machine).toBe(DESKTOP.name)
@@ -42,6 +42,6 @@ test('a take of a session whose holder went silent moments after the Pool last h
   expect(await listedConnected(desktop, LAPTOP.id)).toBe(true)
 
   expect(await desktop.runOne({ op: 'claim', session: SESSION, take: true })).toEqual({ status: 200, told: true })
-  wake()
+  await wake()
   await until(() => laptop.holders.known().get(SESSION) === DESKTOP.id, 'the laptop reading the new holder')
 }, 30_000)

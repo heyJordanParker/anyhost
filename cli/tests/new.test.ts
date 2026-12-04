@@ -85,7 +85,7 @@ test('anyhost new whose laptop sleeps as the worker marks the start done prints 
   const wake = relay.silence(LAPTOP.id)
   release()
   await Bun.sleep(12_000)
-  wake()
+  await wake()
   const [code, out] = await Promise.all([started.exited, new Response(started.stdout).text()])
 
   expect(out).toBe(`${WORKER.name} started ${startedOn(worker).slice(0, 8)} in a terminal of herdr-core there.\n`)
@@ -116,7 +116,7 @@ test("anyhost new whose laptop sleeps while another process on the laptop's data
   const wake = relay.silence(LAPTOP.id)
   marked.resolve()
   await heard.promise
-  wake()
+  await wake()
   const [code, out] = await Promise.all([started.exited, new Response(started.stdout).text()])
 
   expect(out).toBe(`${WORKER.name} started ${startedOn(worker).slice(0, 8)} in a terminal of herdr-core there.\n`)

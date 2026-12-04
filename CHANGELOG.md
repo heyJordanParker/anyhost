@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.31] - 2026-12-04
+
+### Fixed
+- Uploading and downloading a large session keeps anyhost's service responsive. Compressing and decompressing a 64 MiB file now holds the service's main thread for about 20 ms instead of up to 120 ms, and finishes 2 to 7 times sooner.
+
 ## [0.11.30] - 2026-12-04
 
 ### Fixed

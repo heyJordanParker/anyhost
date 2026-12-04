@@ -311,8 +311,9 @@ const rewrittenKey = (session: string): string => `${journalPrefix(session)}rewr
 const isOldMarker = (session: string, key: string): boolean => key !== rewrittenKey(session) && (key === `${journalPrefix(session)}rewritten` || key.startsWith(`${journalPrefix(session)}rewritten-`))
 
 const C = zlib.constants
-const zstdCompress = promisify(zlib.zstdCompress)
-const zstdDecompress = (bytes: Uint8Array, options: zlib.ZstdOptions): Promise<Buffer> => promisify(zlib.zstdDecompress)(bytes, options)
+const ZSTD_CHUNK_BYTES = 2 ** 20
+const zstdCompress = (bytes: Uint8Array, options: zlib.ZstdOptions): Promise<Buffer> => promisify(zlib.zstdCompress)(bytes, { ...options, chunkSize: ZSTD_CHUNK_BYTES })
+const zstdDecompress = (bytes: Uint8Array, options: zlib.ZstdOptions): Promise<Buffer> => promisify(zlib.zstdDecompress)(bytes, { ...options, chunkSize: ZSTD_CHUNK_BYTES })
 export const compressHot = (body: Uint8Array): Promise<Uint8Array> => zstdCompress(body, { params: { [C.ZSTD_c_compressionLevel]: 3, [C.ZSTD_c_checksumFlag]: 1 } })
 const compressSealed = (body: Uint8Array): Promise<Uint8Array> =>
   zstdCompress(body, { params: { [C.ZSTD_c_compressionLevel]: 9, [C.ZSTD_c_windowLog]: 27, [C.ZSTD_c_enableLongDistanceMatching]: 1, [C.ZSTD_c_checksumFlag]: 1 } })
