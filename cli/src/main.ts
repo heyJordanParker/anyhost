@@ -54,7 +54,7 @@ const USAGE = `anyhost ${plugin.version} keeps every Claude Code and Codex sessi
   anyhost project-name <project> [<name>|--undo]
                                      name a project, by its owner/name key, on every machine, or go back to its own name
   anyhost pin <session> [--undo]     pin a session to the top of every machine's list, where it never settles by itself, or unpin it
-  anyhost organize '<json list>'     change the tags, stages, subagents, project, pin and worktree order and preferences every machine shows: defineTag, dropTag, tagSession, defineStages, stageSession, parentSession (an agent's subagent, or an empty parent to make it an agent of its own), moveProjects, movePins, moveWorktrees (items before an anchor, null for the end), prefer (a key, or one entry of it)
+  anyhost organize '<json list>'     change the tags, stages, subagents, project, pin and worktree order and preferences every machine shows: defineTag, dropTag, tagSession, defineStages, stageSession, parentSession (an agent's subagent, listed under the agent above a subagent parent and a fork under its source's parent, or an empty parent to make it an agent of its own), moveProjects, movePins, moveWorktrees (items before an anchor, null for the end), prefer (a key, or one entry of it)
   anyhost visit <session> [--at <time>]
                                      mark a session read on every machine up to now or that ISO time, earlier than its last turn marks it unread
   anyhost delete <session>           stop a session on every machine and list it in Deleted, with R2 keeping its whole history, so opening it brings it back;
@@ -413,7 +413,7 @@ async function main(argv: string[]): Promise<number> {
     return 0
   }
   if (command === 'purges' && rest.length === 0) {
-    const listed = await askProgram<Agents>('/agents')
+    const listed = await askProgram<Agents & { readonly asleep: readonly string[] }>('/agents')
     if (listed === undefined) throw noProgram()
     const device = await cmodDevice()
     const relay = connectRelay({ login: relayLogin, forget: forgetRelayLogin, device, roots: rootsHere(), isPatient: false })
@@ -425,7 +425,7 @@ async function main(argv: string[]): Promise<number> {
       const deletes = oldDeletes(shared, sessions)
       const titleOf = (id: string): string => listed.agents.find((agent) => agent.id === id)?.title ?? ''
       const describe = ({ id, machine, lastActivity }: ListedSession): object => ({ id, title: titleOf(id), parent: shared.parents[id] ?? '', parentTitle: titleOf(shared.parents[id] ?? ''), machine, lastActivity })
-      const purges = purgesDue(withOldDeletes(shared, deletes, new Date(now).toISOString()), listed.agents, new Set(Object.values(listed.slots)), now).map((purge) => ({ ...purge, parentTitle: titleOf(purge.parent) }))
+      const purges = purgesDue(withOldDeletes(shared, deletes, new Date(now).toISOString()), listed.agents, new Set(listed.asleep), now).map((purge) => ({ ...purge, parentTitle: titleOf(purge.parent) }))
       console.log(JSON.stringify({ purgeAfterDays: shared.purgeAfterDays, deletes: { agents: deletes.agents.map(describe), subagents: deletes.subagents.map(describe) }, purges }, null, 2))
     } finally {
       relay.close()

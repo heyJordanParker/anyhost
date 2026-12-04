@@ -153,6 +153,7 @@ case "$1" in
     mkdir -p "$F/boxes"
     if [ -e "$F/swallows" ]; then rm "$F/swallows"; printf '%s' "$3" > "$F/boxes/$2"; else land "$2" "$3"; fi
     echo "$2 $3" >> "$F/sent.log"
+    if [ -p "$F/sent.fifo" ]; then echo "$2 $3" > "$F/sent.fifo"; fi
     exit 0 ;;
   keys)
     echo "\${*:2}" >> "$F/keys.log"
@@ -172,7 +173,7 @@ case "$1" in
     if kill -0 "$pid" 2>/dev/null; then state=live; fi
     space=''
     if [ -e "$F/placed/$2" ]; then space=",\\"herdr.space\\":\\"$(cat "$F/placed/$2")\\""; fi
-    printf '{"state":"%s","cwd":"/","labels":{"anyhost.session":"%s"%s}}' "$state" "$owner" "$space"
+    printf '{"state":"%s","pid":%s,"cwd":"/","labels":{"anyhost.session":"%s"%s}}' "$state" "$pid" "$owner" "$space"
     exit 0 ;;
   machine) printf '{"machines":[]}'; exit 0 ;;
   label) shift; echo "$*" >> "$F/labels.log"; exit 0 ;;

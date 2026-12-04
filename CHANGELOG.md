@@ -2,6 +2,19 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.32] - 2026-12-04
+
+### Changed
+- A sleeping session stays in its own pane. anyhost ends Claude Code there and the pane reads "Asleep · Press any key to continue it", so the pane keeps its place, size and title while the session sleeps. The asleep pane runs a small program of about 4 MB instead of Claude Code.
+- Opening a sleeping session, clicking it, pressing a key in its pane or sending it a message continues it in that same pane. Nothing else in the layout moves, zooms or resizes, and focus moves only when you open or click it.
+- A fork lists beside the session it copies, at the same level, and is never a subagent of it. A fork of a top-level agent is a top-level agent.
+- A subagent never has subagents of its own. A task a subagent starts lists under that subagent's top-level agent. anyhost moves the links already saved once, keeping a copy of the old list as `shared.before-parents.json` in your R2 bucket.
+
+### Fixed
+- The right panel lists a parent's subagents in a fixed order, sleeping ones included, so a subagent that wakes fills its own block without the panel jumping.
+- `anyhost show` of a sleeping session with no pane no longer fails while the Herdr app is still placing its new terminal.
+- A terminal the Herdr app brings back as a plain shell after a restart or a crash continues its session in that terminal.
+
 ## [0.11.31] - 2026-12-04
 
 ### Fixed

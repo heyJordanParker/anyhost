@@ -106,7 +106,7 @@ const WHEEL_STEP = 48;
 const CLOSED_MOST = 20;
 const RETIRED = ["anyhost.scope", "anyhost.projectSpace", "anyhost.moving", "anyhost.menu", "anyhost.views", "anyhost.projectMachine", "anyhost.ask", "anyhost.reveal", "anyhost.openingSpace", "anyhost.discarded", "anyhost.undo", "anyhost.undone"];
 const VIEW_LABEL = "anyhost.view";
-const SLOT_LABEL = "anyhost.slot";
+const ASLEEP_LABEL = "anyhost.asleep";
 const NONE = "none";
 const SLEEP_LABEL = "anyhost.sleep";
 const ALL = "all";
@@ -971,7 +971,7 @@ export default class Anyhost extends View {
     if (view === "tags") return this.initTags(cx);
     if (view === "new") return this.initNew(cx);
     if (view === "machines") return this.initMachines(cx);
-    if (view === "remove" || view === "confirm" || view === "present" || view === "pane" || view === "slot") return;
+    if (view === "remove" || view === "confirm" || view === "present" || view === "pane") return;
     if (view === "drop") return this.initDrop();
     if (view === "subagent" || view === "subagents") return this.initStack(cx);
     if (view === "palette") return this.initPalette(cx);
@@ -1015,7 +1015,6 @@ export default class Anyhost extends View {
     if (view === "pane") return this.renderPane(t);
     if (view === "subagent") return this.renderSubagent(t);
     if (view === "subagents") return this.renderStack(t);
-    if (view === "slot") return this.renderSlot(t);
     if (view === "worktree") return this.renderWorktree(t);
     return this.renderInbox(t, cx)
       .on_mouse_move((e, cx) => {
@@ -1508,9 +1507,9 @@ export default class Anyhost extends View {
     const { since, removed = [], ...full } = read;
     const sessions = since === undefined ? read.agents : patchedSessions(this.snapshot.sessions, read.agents, removed);
     this.read = { ...full, agents: sessions };
-    const { here = "", machines: devices = [], settleAfterDays = null, purgeAfterDays = null, projectNames = {}, projectOrder = [], pinOrder = [], lastMachine, tags = {}, stages = [], worktreeOrder = {}, preferences = {}, windows = {}, slots = {}, version } = read;
+    const { here = "", machines: devices = [], settleAfterDays = null, purgeAfterDays = null, projectNames = {}, projectOrder = [], pinOrder = [], lastMachine, tags = {}, stages = [], worktreeOrder = {}, preferences = {}, windows = {}, version } = read;
     this.version = version;
-    this.snapshot = { here, devices, sessions, settleAfterDays, purgeAfterDays, projectNames, projectOrder, pinOrder, lastMachine, tags, stages, worktreeOrder, preferences, windows, slots };
+    this.snapshot = { here, devices, sessions, settleAfterDays, purgeAfterDays, projectNames, projectOrder, pinOrder, lastMachine, tags, stages, worktreeOrder, preferences, windows };
     this.data = this.snapshot;
     this.outboxSeen = "";
     this.devices = new Map(devices.map((d) => [d.name, d]));
@@ -1868,7 +1867,8 @@ export default class Anyhost extends View {
       if (viewed) viewed.views.push(x.address);
       const card = byTerminal.get(x.address) ?? cardOf.get(x.labels?.[SESSION_LABEL] ?? "");
       const agent = statusOf.get(x.address);
-      if (card && (agent || !x.program?.shell)) Object.assign(card, { address: x.address, status: card.harness === "codex" ? (agent?.status ?? card.status) : card.status, deleted: false, app: null, isRemote: x.address.includes("/") ? card.isRemote : false, machine: x.address.includes("/") ? card.machine : here });
+      if (card && x.labels?.[ASLEEP_LABEL]) card.asleepIn = x.address;
+      else if (card && (agent || !x.program?.shell)) Object.assign(card, { address: x.address, status: card.harness === "codex" ? (agent?.status ?? card.status) : card.status, deleted: false, app: null, isRemote: x.address.includes("/") ? card.isRemote : false, machine: x.address.includes("/") ? card.machine : here });
     }
     const rows = cards;
     for (const r of rows) {
@@ -2035,9 +2035,8 @@ export default class Anyhost extends View {
       return { key: p.key, name: p.name, defaultName: p.defaultName, isNamed: p.isNamed, ...this.countsOf(p.rows), worktrees: hasWorktrees(p.key) ? this.worktreesOf(p) : [], machines: onMachines, checkouts, newest: p.newest, unread };
     });
     const order = this.orderNow();
-    const slotted = new Set(Object.values(this.data.slots));
     listed.sort((a, b) => placeIn(order, a.key) - placeIn(order, b.key) || b.newest - a.newest);
-    return { here, device: this.data.here, adopted: this.adopted, projectOrder: order, pinOrder: this.pinOrderNow(), all: { ...this.countsOf(counted), machines: machinesListed }, projects: listed, workspaces: this.workspacesOf(rows), slots: this.data.slots, sessions: Object.fromEntries(rows.filter((r) => r.address || slotted.has(r.key) || (!r.isChild && OPEN_SECTIONS.has(r.section))).map((r) => [r.key, this.factsOf(r)])), closed: closedKeys().map((key) => rows.find((r) => r.key === key)).filter((r) => r?.archived && !r.deleted).map((r) => this.factsOf(r)), tags: this.data.tags, stages: this.data.stages, tagUses: Object.fromEntries(Object.keys(this.data.tags).map((id) => [id, rows.filter((r) => r.tags.includes(id)).map((r) => r.key)])), targets: this.data.devices.filter((d) => d.id !== this.data.here && d.connected).map((d) => d.name), settleAfterDays: this.data.settleAfterDays, purgeAfterDays: this.data.purgeAfterDays, pinned: this.pinnedOf(rows.filter((r) => r.section === "pinned")).map((r) => ({ key: r.key, title: r.title, harness: r.harness, state: r.state, space: this.onOf(r.machine) === null ? null : placedSpace(this.onOf(r.machine), r.space) })), known: [...new Map(rows.filter((r) => !r.deleted && r.projectKey !== TEMPORARY).map((r) => [r.projectKey, { key: r.projectKey, name: r.projectName }])).values()] };
+    return { here, device: this.data.here, adopted: this.adopted, projectOrder: order, pinOrder: this.pinOrderNow(), all: { ...this.countsOf(counted), machines: machinesListed }, projects: listed, workspaces: this.workspacesOf(rows), sessions: Object.fromEntries(rows.filter((r) => r.address || r.asleepIn ||(!r.isChild && OPEN_SECTIONS.has(r.section))).map((r) => [r.key, this.factsOf(r)])), closed: closedKeys().map((key) => rows.find((r) => r.key === key)).filter((r) => r?.archived && !r.deleted).map((r) => this.factsOf(r)), tags: this.data.tags, stages: this.data.stages, tagUses: Object.fromEntries(Object.keys(this.data.tags).map((id) => [id, rows.filter((r) => r.tags.includes(id)).map((r) => r.key)])), targets: this.data.devices.filter((d) => d.id !== this.data.here && d.connected).map((d) => d.name), settleAfterDays: this.data.settleAfterDays, purgeAfterDays: this.data.purgeAfterDays, pinned: this.pinnedOf(rows.filter((r) => r.section === "pinned")).map((r) => ({ key: r.key, title: r.title, harness: r.harness, state: r.state, space: this.onOf(r.machine) === null ? null : placedSpace(this.onOf(r.machine), r.space) })), known: [...new Map(rows.filter((r) => !r.deleted && r.projectKey !== TEMPORARY).map((r) => [r.projectKey, { key: r.projectKey, name: r.projectName }])).values()] };
   }
 
 
@@ -5846,7 +5845,6 @@ export default class Anyhost extends View {
     this.wantedId = null;
     this.wantedLive = false;
     this.adoptedFor = null;
-    this.filled = new Set();
     this.tabsKey = "";
     this.tabsInputs = "";
     this.placing = new Map();
@@ -5967,7 +5965,7 @@ export default class Anyhost extends View {
     return JSON.stringify([
       spaces(),
       panes().map((p) => [p.pane, p.tab, p.terminal, p.mod, p.focused, p.zoomed, p.program?.icon, p.program?.tint, p.program?.agent]),
-      terminals().map((x) => [x.address, x.state, x.labels?.[SESSION_LABEL], x.labels?.[SLOT_LABEL]]),
+      terminals().map((x) => [x.address, x.state, x.labels?.[SESSION_LABEL], x.labels?.[ASLEEP_LABEL]]),
       layout(),
       machines(),
       [w?.platform, w?.titlebar, w?.fullscreen, w?.buttons, at?.space, at?.tab, at?.pane, at?.terminal],
@@ -5983,7 +5981,6 @@ export default class Anyhost extends View {
     const work = this.workNow();
     if (work.focused !== null) this.lastPane = work.focused;
     stepSplit();
-    this.stepSlots();
     this.noteShown(cx);
     this.stepWanted(cx);
     const drag = shared(DRAG_TAB);
@@ -6013,13 +6010,12 @@ export default class Anyhost extends View {
     const ps = panes();
     const sessionAt = new Map(terminals().map((x) => [x.address, x.labels?.[SESSION_LABEL]]));
     const known = shared(PULSE)?.sessions ?? {};
-    const kept = shared(PULSE)?.slots ?? {};
     const isAll = filterOf().project === null;
     const groups = isAll ? this.spacesInOrder() : [work.space].filter(Boolean);
     const pills = groups.flatMap((space) =>
       space.tabs.map((tab) => {
         const inTab = ps.filter((p) => p.tab === tab.id);
-        const sessions = [...new Set(inTab.map((p) => (p.terminal ? sessionAt.get(p.terminal) : kept[p.pane])).filter(Boolean))];
+        const sessions = [...new Set(inTab.map((p) => sessionAt.get(p.terminal)).filter(Boolean))];
         const states = sessions.map((key) => known[key]?.state);
         const ofSessions = Object.keys(STATE).find((state) => states.includes(state));
         return {
@@ -6393,21 +6389,6 @@ export default class Anyhost extends View {
   resync(cx) {
     this.tabsInputs = "";
     this.syncSoon(cx);
-  }
-
-  stepSlots() {
-    const ps = panes();
-    for (const x of terminals()) {
-      const slot = x.labels?.[SLOT_LABEL];
-      const pane = slot && x.state === "live" && !String(x.address).includes("/") ? ps.find((p) => p.terminal === x.address) : undefined;
-      if (!pane || this.filled.has(`${x.address}:${slot}`)) continue;
-      this.filled.add(`${x.address}:${slot}`);
-      if (ps.some((p) => p.pane === slot && p.tab === pane.tab)) {
-        run("pane.swap", { pane: pane.pane, target: slot });
-        run("pane.close", { pane: slot });
-      }
-      void hc(["label", x.address, `${SLOT_LABEL}=`]);
-    }
   }
 
   focusTerminal(address, pane) {
@@ -6804,7 +6785,7 @@ export default class Anyhost extends View {
     const { pane } = props();
     const p = panes().find((x) => x.pane === pane);
     if (!p) return div();
-    const session = p.terminal ? terminals().find((x) => x.address === p.terminal)?.labels?.[SESSION_LABEL] : shared(PULSE)?.slots?.[pane];
+    const session = terminals().find((x) => x.address === p.terminal)?.labels?.[SESSION_LABEL];
     const name = shared(PULSE)?.sessions?.[session]?.title ?? (((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell");
     const icon = this.programIcon(p.program, t.dim);
     const button = (id, glyph, label, command, args) => this.iconButton(t, `ah-pane-${id}-${pane}`, `mods/pane/${glyph}`, label, () => run(command, args), UI.height.inline);
@@ -6901,34 +6882,6 @@ export default class Anyhost extends View {
           .child(div().flex_none().h((stack.height * stack.offset) / stack.count))
           .child(div().flex_none().w_full().h((stack.height * shown) / stack.count).rounded(UI.radius.pill).bg(t.border)),
       );
-  }
-
-  renderSlot(t) {
-    const { session } = props();
-    const r = shared(PULSE)?.sessions?.[session];
-    const where = RESTING_WORDS[r?.placed] ? `${RESTING_WORDS[r.placed]} · Click to ${r.placed === "archived" ? "restore" : "continue"} it` : r?.isRemote ? `Running on ${r.machine} · Click to show it` : r?.address ? "Open in another tab · Click to show it" : "Asleep · Click to continue it";
-    return v_flex()
-      .id("ah-slot")
-      .size_full()
-      .items_center()
-      .justify_center()
-      .gap(UI.space.xs)
-      .px(UI.space.lg)
-      .bg(t.background)
-      .text_color(t.foreground)
-      .cursor_pointer()
-      .on_click(() => {
-        if (r && !isOpening(session)) openSession(targetOf(r));
-      })
-      .child(
-        h_flex()
-          .max_w_full()
-          .gap(UI.space.sm)
-          .items_center()
-          .when(Boolean(r), (el) => el.child(this.harnessIcon(t, { key: session, harness: r.tool })))
-          .child(div().min_w(0).truncate().text_size(UI.text.body).font_medium().child(r?.title ?? "A session")),
-      )
-      .child(isOpening(session) ? this.spinnerLabel(t, "Opening") : div().text_size(UI.text.caption).text_color(t.dim).child(where));
   }
 
   initDrop() {

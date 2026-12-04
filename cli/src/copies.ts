@@ -7,7 +7,7 @@ import { jsonOf, recordedSessions } from './claude.ts'
 import type { Device, MachineRoots } from './device.ts'
 import type { Relay } from './relay.ts'
 import { titleOfPrompt } from './sessions.ts'
-import { sharedIn, SHARED_KEY, updateShared, type Shared } from './shared.ts'
+import { parented, sharedIn, SHARED_KEY, updateShared, type Shared } from './shared.ts'
 import { firstUuidIn, namesFork, ownerOf } from './transcript.ts'
 
 export type CopyMember = { readonly session: string; readonly title: string; readonly isDaemon: boolean; readonly isRunning: boolean; readonly lastTurn: string; readonly ownAfterCopy: number }
@@ -130,7 +130,7 @@ export function movedToKept(shared: Shared, sets: readonly CopySet[], now: strin
         visited: visited ? { ...next.visited, [kept]: next.visited[copy] ?? '' } : next.visited,
         tagged: tags.length > 0 ? { ...next.tagged, [kept]: [...(next.tagged[kept] ?? []), ...tags] } : next.tagged,
         staged: staged ? { ...next.staged, [kept]: next.staged[copy] ?? '' } : next.staged,
-        parents: { ...next.parents, ...(parent ? { [kept]: next.parents[copy] ?? '' } : {}), ...Object.fromEntries(children.map((child) => [child, kept])) },
+        parents: children.reduce((each, child) => parented(each, { session: child, parent: kept }), parent ? parented(next.parents, { session: kept, parent: next.parents[copy] ?? '' }) : next.parents),
         archived: { ...next.archived, [copy]: { archived: true, at: now } },
       }
     }

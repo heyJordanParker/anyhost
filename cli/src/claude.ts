@@ -5,8 +5,7 @@ import { join } from 'node:path'
 import type { AgentStatus } from '../../relay/protocol.ts'
 import { stateFolder } from './device.ts'
 import type { Capture } from './capture.ts'
-import { hcPath, labelledTerminals } from './hc.ts'
-import { closeSlot, endTerminal, type End } from './herdr.ts'
+import { endTerminal, hcPath, labelledTerminals, WAKE_LABEL, type End } from './hc.ts'
 
 const EXIT_MS = Number(process.env['ANYHOST_EXIT_MS'] ?? 10_000)
 
@@ -360,17 +359,45 @@ export async function statusOf(claudeHome: string, session: string): Promise<Age
   return record === undefined ? undefined : statusOfRecord(record.status)
 }
 
+const ASLEEP = [
+  '$SIG{USR1} = "IGNORE";',
+  'my $cooked = `stty -g 2>/dev/null`; chomp $cooked; system("stty -echo -icanon min 1 time 0 2>/dev/null");',
+  '$| = 1; print "\\e[?2004h\\e[?25l\\e[2J\\e[H\\r\\n  Asleep · Press any key to continue it";',
+  'my $heard = "";',
+  'while (sysread(STDIN, my $in, 4096)) {',
+  '  $heard .= $in;',
+  '  if ($heard =~ /^\\e\\[200~/) {',
+  '    next unless $heard =~ /^\\e\\[200~(.*?)\\e\\[201~[^\\r\\n]*[\\r\\n]/s;',
+  '    system("stty $cooked 2>/dev/null") if $cooked ne ""; print "\\e[?2004l\\e[?25h\\e[2J\\e[H"; exec "/bin/sh", "-c", $1',
+  '  }',
+  '  $heard = "";',
+  `  system("/bin/sh", "-c", 'PATH="$HOME/.local/bin:$PATH" hc label "$HC_TERMINAL_ID" "$0=$1" >/dev/null 2>&1', "${WAKE_LABEL}", time * 1000);`,
+  '  print "\\r\\e[K  Continuing…";',
+  '}',
+].join(' ')
+
 const CLAUDE_START = [
   'my ($environment, $trustsHome) = splice(@ARGV, 0, 2);',
   'if (open(my $file, "<", $environment)) { local $/; require JSON::PP; my $saved = eval { JSON::PP::decode_json(<$file>) }; @ENV{keys %{$saved->{environment}}} = values %{$saved->{environment}} if ref $saved eq "HASH" && ref $saved->{environment} eq "HASH" }',
   `delete @ENV{qw(${CLAUDE_MARKERS.join(' ')})};`,
-  'if ($trustsHome) {',
-  '  my $start;',
-  '  if ($^O eq "linux") { if (open(my $stat, "<", "/proc/$$/stat")) { my $line = <$stat>; $start = (split / /, substr($line, rindex($line, ")") + 2))[19] } }',
-  `  else { my $info = "\\0" x ${BSD_INFO_BYTES}; if ((eval { syscall(${SYS_PROC_INFO}, ${PROC_INFO_CALL_PIDINFO}, 0 + $$, ${PROC_PIDTBSDINFO}, 0, $info, ${BSD_INFO_BYTES}) } // -1) == ${BSD_INFO_BYTES}) { my @at = gmtime unpack("Q<", substr($info, ${START_SECONDS_AT}, 8)); $start = sprintf("%s %s %2d %02d:%02d:%02d %d", (qw(${DAYS.join(' ')}))[$at[6]], (qw(${MONTHS.join(' ')}))[$at[4]], $at[3], $at[2], $at[1], $at[0], $at[5] + 1900) } }`,
-  '  $ENV{CLAUDE_CODE_RELAUNCH_HOME_TRUST} = "$$:$start" if defined $start && $start ne "";',
+  'require POSIX; $SIG{TTOU} = "IGNORE";',
+  'my $pid = fork; die "fork: $!\\n" unless defined $pid;',
+  'if ($pid == 0) {',
+  '  setpgrp(0, 0); POSIX::tcsetpgrp(0, $$); $SIG{TTOU} = "DEFAULT";',
+  '  if ($trustsHome) {',
+  '    my $start;',
+  '    if ($^O eq "linux") { if (open(my $stat, "<", "/proc/$$/stat")) { my $line = <$stat>; $start = (split / /, substr($line, rindex($line, ")") + 2))[19] } }',
+  `    else { my $info = "\\0" x ${BSD_INFO_BYTES}; if ((eval { syscall(${SYS_PROC_INFO}, ${PROC_INFO_CALL_PIDINFO}, 0 + $$, ${PROC_PIDTBSDINFO}, 0, $info, ${BSD_INFO_BYTES}) } // -1) == ${BSD_INFO_BYTES}) { my @at = gmtime unpack("Q<", substr($info, ${START_SECONDS_AT}, 8)); $start = sprintf("%s %s %2d %02d:%02d:%02d %d", (qw(${DAYS.join(' ')}))[$at[6]], (qw(${MONTHS.join(' ')}))[$at[4]], $at[3], $at[2], $at[1], $at[0], $at[5] + 1900) } }`,
+  '    $ENV{CLAUDE_CODE_RELAUNCH_HOME_TRUST} = "$$:$start" if defined $start && $start ne "";',
+  '  }',
+  '  exec { $ARGV[0] } @ARGV or die "$ARGV[0]: $!\\n";',
   '}',
-  'exec { $ARGV[0] } @ARGV or die "$ARGV[0]: $!\\n";',
+  'setpgrp($pid, $pid); POSIX::tcsetpgrp(0, $pid);',
+  'my $asleep = 0; $SIG{USR1} = sub { $asleep = 1; kill "HUP", -$pid };',
+  '1 until waitpid($pid, 0) == $pid || !$!{EINTR};',
+  'my $status = $?; POSIX::tcsetpgrp(0, $$);',
+  'exit($status & 127 ? 128 + ($status & 127) : $status >> 8) unless $asleep;',
+  `exec { $^X } $^X, "-e", q{${ASLEEP}};`,
 ].join(' ')
 
 export const claudeStart = (argv: readonly string[], trustsHome: boolean): string[] => [process.platform === 'darwin' ? '/usr/bin/perl' : 'perl', '-e', CLAUDE_START, '--', environmentFile(), trustsHome ? '1' : '', ...argv]
@@ -423,20 +450,13 @@ async function ended(pids: readonly number[]): Promise<void> {
   for (const pid of stuck) if (!(await ends(pid))) throw new Error(`Claude Code, pid ${pid}, still runs ${EXIT_MS / 1000} s after its SIGKILL.`)
 }
 
-export async function stopCopy(capture: Pick<Capture, 'db' | 'roots'>, session: string, end: End): Promise<boolean> {
-  if (end === 'close') await closeSlot(capture.db, session)
+export async function stopCopy(capture: Pick<Capture, 'roots'>, session: string, end: End): Promise<void> {
   const copies = await copiesOf(capture.roots.claudeHome, session)
   const terminals = hcPath() === undefined ? [] : await labelledTerminals(session)
-  for (const terminal of terminals) {
-    const isEnded = await endTerminal(capture.db, session, terminal, end).catch((error: unknown) => {
-      console.error(`anyhost could not close terminal ${terminal} of ${session}: ${error instanceof Error ? error.message : String(error)}`)
-      return true
-    })
-    if (!isEnded) return false
-  }
+  for (const terminal of terminals)
+    await endTerminal(terminal, end).catch((error: unknown) => console.error(`anyhost could not end terminal ${terminal} of ${session}: ${error instanceof Error ? error.message : String(error)}`))
   await ended(copies)
   rmSync(pausedFile(session), { force: true })
-  return true
 }
 
 const pausedFolder = (): string => join(stateFolder(), 'paused')

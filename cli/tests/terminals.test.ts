@@ -4,13 +4,12 @@ import type { Subprocess } from 'bun'
 import { createReadStream, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { claudeStart, commandOf, currentFolderOf, openFilesOf, processes, resumeArgv, resumedOf, startOf } from '../src/claude.ts'
-import { keepSlot, openDatabase } from '../src/capture.ts'
+import { claudeStart, commandOf, currentFolderOf, isAlive, openFilesOf, processes, resumeArgv, resumedOf, startOf } from '../src/claude.ts'
 import type { Status } from '../src/serve.ts'
 import { shellsOf } from '../src/hc.ts'
 import { familyOf, lastFolderOf, transcriptTailOf } from '../src/transcript.ts'
 import { memoryRelay, until } from './memory.ts'
-import { anyhostOn, cmodServeOf, coreEvent, coreSays, decoder, hookOn, LAPTOP, logOf, machineFor, OTHER_SESSION, postTo, runningOn, script, sentOn, serveOn, SESSION, sharedIn, spawnForTest, temporaryFolder, terminalIn, withCmod, workerOn } from './program.ts'
+import { anyhostOn, cmodServeOf, coreEvent, coreSays, decoder, hookOn, LAPTOP, logOf, machineFor, OTHER_SESSION, postTo, runningOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, temporaryFolder, terminalIn, withCmod, workerOn } from './program.ts'
 
 const SHELL = ['/bin/zsh', '-l']
 const CLAUDE = ['claude']
@@ -29,6 +28,17 @@ const claudeIn = (machine: Machine, address: string, session: string, status: st
 }
 
 const hasEnded = (copy: Subprocess): boolean => copy.exitCode !== null || copy.signalCode !== null
+
+const printedUntil = async (child: { readonly stdout: ReadableStream<Uint8Array> }, end: string): Promise<string> => {
+  const reader = child.stdout.getReader()
+  let printed = ''
+  for (let read = await reader.read(); !read.done; read = await reader.read()) {
+    printed += decoder.decode(read.value)
+    if (printed.includes(end)) break
+  }
+  reader.releaseLock()
+  return printed
+}
 
 test("a program started from inside a Claude Code session runs herdr-core without that session's markers, so no terminal it reaches saves no transcript", async () => {
   const relay = await memoryRelay()
@@ -66,7 +76,7 @@ test("a herdr-core that gives its terminals a Claude Code session's markers show
   expect(marked).toContain('CLAUDECODE, CLAUDE_CODE_CHILD_SESSION')
 }, 60_000)
 
-test.serial("the launcher starts Claude Code with the saved login environment, without a Claude Code session's markers, and with the home folder's trust as its own pid and start", async () => {
+test.serial("the launcher starts Claude Code with the saved login environment, without a Claude Code session's markers, and with the home folder's trust as Claude Code's own pid and start", async () => {
   const state = temporaryFolder()
   const before = process.env['XDG_STATE_HOME']
   process.env['XDG_STATE_HOME'] = state
@@ -77,15 +87,12 @@ test.serial("the launcher starts Claude Code with the saved login environment, w
   mkdirSync(join(state, 'anyhost'))
   writeFileSync(join(state, 'anyhost', 'environment.json'), JSON.stringify({ changedAt: 0, environment: { ANYHOST_PROBE: 'login' } }))
 
-  const child = spawnForTest(claudeStart(['sh', '-c', 'echo "$ANYHOST_PROBE ${CLAUDECODE:-unmarked} trust=$CLAUDE_CODE_RELAUNCH_HOME_TRUST;"; sleep 10'], true), { env: { ...process.env, CLAUDECODE: '1' } })
-  const reader = child.stdout.getReader()
-  let printed = ''
-  for (let read = await reader.read(); !read.done; read = await reader.read()) {
-    printed += decoder.decode(read.value)
-    if (printed.includes(';')) break
-  }
+  const child = spawnForTest(claudeStart(['sh', '-c', 'echo "$$ $ANYHOST_PROBE ${CLAUDECODE:-unmarked} trust=$CLAUDE_CODE_RELAUNCH_HOME_TRUST;"; sleep 10'], true), { env: { ...process.env, CLAUDECODE: '1' } })
+  const printed = await printedUntil(child, ';')
+  const claude = Number(printed.split(' ')[0])
 
-  expect(printed).toBe(`login unmarked trust=${child.pid}:${startOf(child.pid)};\n`)
+  expect(claude).not.toBe(child.pid)
+  expect(printed).toBe(`${claude} login unmarked trust=${claude}:${startOf(claude)};\n`)
 })
 
 test('a resumed session runs as the agent it last ran as, on the model and effort its last turn ran with, in the folder it last ran in, from one read of its transcript', async () => {
@@ -149,102 +156,93 @@ test('Sleep asked while a session works, which a screen shows, puts it to sleep 
   expect(hasEnded(working)).toBe(true)
 }, 60_000)
 
-const paneIn = (machine: Machine, isRunning: boolean): void => {
-  mkdirSync(join(machine.folder, 'placed'), { recursive: true })
-  writeFileSync(join(machine.folder, 'placed', 't0'), 'sp1')
-  script(
-    join(machine.folder, 'bin', 'herdr-app'),
-    `#!/bin/sh
-F='${machine.folder}'
-read -r owner pid < "$F/terminals/t0"
-if kill -0 "$pid" 2>/dev/null; then echo "live $*" >> "$F/app.log"; else echo "ended $*" >> "$F/app.log"; fi
-if [ -p "$F/app.fifo" ]; then echo "$*" > "$F/app.fifo"; fi
-${isRunning ? '' : 'echo "herdr-app: no Herdr window" >&2; exit 2'}
-case "$1 $2" in
-  "ls ") printf '{"spaces":[{"id":"sp1","tabs":[{"id":"tb1","terminals":[{"terminal":"t0","pane":"p0"}]}]}]}' ;;
-  "do pane.split") printf '{"pane":"pslot"}' ;;
-  *) printf '{"ok":true}' ;;
-esac
-`,
-  )
-  coreSays(machine.folder, { seq: 1, terminals: [terminalIn('t0', CLAUDE, { 'anyhost.session': SESSION, 'herdr.space': 'sp1', 'herdr.tab': 'tb1' })] })
+const PLACED = { 'anyhost.session': SESSION, 'herdr.space': 'sp1', 'herdr.tab': 'tb1' }
+
+const startScriptIn = async (machine: Machine): Promise<{ readonly start: Subprocess<'pipe', 'pipe', 'inherit'>; readonly claude: number }> => {
+  const start = spawnForTest(claudeStart(['sh', '-c', 'echo "$$;"; exec sleep 600'], false), { stdin: 'pipe' })
+  const claude = Number((await printedUntil(start, ';')).split(';')[0])
+  writeFileSync(join(machine.env['CLAUDE_CONFIG_DIR'] ?? '', 'sessions', `${claude}.json`), JSON.stringify({ pid: claude, sessionId: SESSION, procStart: startOf(claude), kind: 'interactive', status: 'idle', statusUpdatedAt: Date.now() - 10_000 }))
+  mkdirSync(join(machine.folder, 'terminals'), { recursive: true })
+  writeFileSync(join(machine.folder, 'terminals', 't0'), `${SESSION} ${start.pid}\n`)
+  coreSays(machine.folder, { seq: 1, terminals: [terminalIn('t0', CLAUDE, PLACED)] })
+  return { start, claude }
 }
 
-const appCallsOn = (machine: Machine): AsyncIterator<string> => {
-  const fifo = join(machine.folder, 'app.fifo')
+const transcriptIn = (machine: Machine): string => {
+  const cwd = join(machine.env['HOME'] ?? '', 'work')
+  const transcript = join(machine.env['CLAUDE_CONFIG_DIR'] ?? '', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${SESSION}.jsonl`)
+  mkdirSync(dirname(transcript), { recursive: true })
+  mkdirSync(cwd, { recursive: true })
+  writeFileSync(transcript, `{"type":"user","cwd":"${cwd}","sessionId":"${SESSION}","message":{"role":"user","content":"Plan the trip"}}\n`)
+  return cwd
+}
+
+const sendsOn = (machine: Machine): AsyncIterator<string> => {
+  const fifo = join(machine.folder, 'sent.fifo')
   Bun.spawnSync(['mkfifo', fifo])
   const lines = createInterface({ input: createReadStream(fifo, { flags: 'r+' }) })
   whenTestEnds(() => lines.close())
   return lines[Symbol.asyncIterator]()
 }
 
-const slotsOn = async (machine: Machine): Promise<Record<string, string>> => ((await (await fetch('http://localhost/agents', { unix: machine.socket })).json()) as { slots: Record<string, string> }).slots
-
-const SLOT_CALLS = ['live ls', `live do pane.split {"pane":"p0","direction":"right","mod":"anyhost","props":{"view":"slot","session":"${SESSION}"}}`, 'live do pane.swap {"pane":"pslot","target":"p0"}']
-
-test('a session in a pane that sleeps keeps its place: anyhost puts a slot pane where its terminal is before it ends the terminal', async () => {
+test('a session that sleeps keeps its terminal, so its pane keeps its place: Claude Code ends, the asleep line takes the terminal, and an archive leaves it', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
-  const idle = claudeIn(laptop, 't0', SESSION, 'idle')
-  paneIn(laptop, true)
+  const { start, claude } = await startScriptIn(laptop)
 
   await serveOn({ ...laptop.env, ANYHOST_STOP_MS: '2000' })
-  await idle.exited
+  const shown = await printedUntil(start, 'continue it')
+  const archived = await anyhostOn(laptop.env, ['archive', SESSION])
 
-  expect(logOf(laptop.folder, 'app.log')).toEqual(SLOT_CALLS)
-  expect(logOf(laptop.folder, 'labels.log')).toEqual(['t0 anyhost.session='])
-  expect(await slotsOn(laptop)).toEqual({ pslot: SESSION })
+  expect(shown).toContain('Asleep · Press any key to continue it')
+  expect(isAlive(claude)).toBe(false)
+  expect(archived.code).toBe(0)
+  expect(hasEnded(start)).toBe(false)
+  expect(logOf(laptop.folder, 'labels.log').map((line) => line.replace(/=\d+$/, '=<ms>'))).toEqual(['t0 anyhost.asleep=<ms>'])
+  expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('kill') || call.startsWith('run'))).toEqual([])
 }, 60_000)
 
-test("an open of a session that sleeps in a slot starts it in that slot's tab, names the slot on its terminal, and forgets the slot", async () => {
+test('the asleep line runs the line pasted into it once its Enter arrives, though the paste comes in pieces', async () => {
+  const start = spawnForTest(claudeStart(['sh', '-c', 'echo "$$;"; exec sleep 600'], false), { stdin: 'pipe' })
+  await printedUntil(start, ';')
+  process.kill(start.pid, 'SIGUSR1')
+  await printedUntil(start, 'continue it')
+
+  for (const piece of ['\x1b[200~echo wo', 'ken in $$\x1b[201~', '\r']) {
+    start.stdin.write(piece)
+    await start.stdin.flush()
+  }
+
+  expect(await printedUntil(start, '\n')).toContain(`woken in ${start.pid}\n`)
+}, 60_000)
+
+test('an open of a session asleep in a terminal continues it in that terminal, so no pane opens and its place and size stay', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
-  const cwd = join(laptop.env['HOME'] ?? '', 'work')
-  const transcript = join(laptop.env['CLAUDE_CONFIG_DIR'] ?? '', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${SESSION}.jsonl`)
-  mkdirSync(dirname(transcript), { recursive: true })
-  mkdirSync(cwd, { recursive: true })
-  writeFileSync(transcript, `{"type":"user","cwd":"${cwd}","sessionId":"${SESSION}","message":{"role":"user","content":"Plan the trip"}}\n`)
-  const db = openDatabase(join(laptop.env['XDG_STATE_HOME'] ?? '', 'anyhost'))
-  keepSlot(db, SESSION, { space: 'sp1', tab: 'tb1', pane: 'pslot' })
-  db.close()
+  const cwd = transcriptIn(laptop)
+  coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t0', ['perl'], { ...PLACED, 'anyhost.asleep': '1000' })] })
   await serveOn(laptop.env)
 
   const opened = await postTo(laptop.socket, '/agents/open', { session: SESSION })
 
   expect(opened.status).toBe(200)
-  expect(logOf(laptop.folder, 'calls.log').find((call) => call.startsWith('run '))).toContain(`--label herdr.space=sp1 --label herdr.tab=tb1 --label anyhost.slot=pslot --label anyhost.session=${SESSION} --`)
-  expect(await slotsOn(laptop)).toEqual({})
+  expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('run'))).toEqual([])
+  expect(sentOn(laptop.folder)).toEqual([expect.stringMatching(new RegExp(`^t0 cd ${cwd} && exec .* claude --resume ${SESSION}$`))])
+  expect(logOf(laptop.folder, 'labels.log')).toEqual(['t0 anyhost.asleep=', 't0 anyhost.sleep='])
 }, 60_000)
 
-test('archiving a session that sleeps in a pane keeps its slot pane, as no state but Deleted changes the layout', async () => {
+test('a key pressed in an asleep terminal continues the session in that terminal', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
-  const idle = claudeIn(laptop, 't0', SESSION, 'idle')
-  paneIn(laptop, true)
-  await serveOn({ ...laptop.env, ANYHOST_STOP_MS: '2000' })
-  await idle.exited
+  const cwd = transcriptIn(laptop)
+  const asleep = { ...PLACED, 'anyhost.asleep': '1000' }
+  coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t0', ['perl'], asleep)] })
+  const sent = sendsOn(laptop)
+  await serveOn(laptop.env)
 
-  const archived = await anyhostOn(laptop.env, ['archive', SESSION])
+  coreSays(laptop.folder, coreEvent('labels', 't0', { labels: { ...asleep, 'anyhost.wake': '2000' } }))
 
-  expect(archived.code).toBe(0)
-  expect(logOf(laptop.folder, 'app.log')).toEqual(SLOT_CALLS)
-  expect(await slotsOn(laptop)).toEqual({ pslot: SESSION })
-}, 60_000)
-
-test('a session in a pane sleeps only while the Herdr app runs here, so with its window closed the session stays awake and its pane stays', async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  const idle = claudeIn(laptop, 't0', SESSION, 'idle')
-  paneIn(laptop, false)
-  const calls = appCallsOn(laptop)
-
-  await serveOn({ ...laptop.env, ANYHOST_STOP_MS: '2000', ANYHOST_DISCARD_EVERY_MS: '1000' })
-  const tries = [(await calls.next()).value, (await calls.next()).value]
-
-  expect(tries).toEqual(['ls', 'ls'])
-  expect(hasEnded(idle)).toBe(false)
-  expect(logOf(laptop.folder, 'labels.log')).toEqual([])
-  expect(await slotsOn(laptop)).toEqual({})
+  expect((await sent.next()).value).toMatch(new RegExp(`^t0 cd ${cwd} && exec .* claude --resume ${SESSION}$`))
 }, 60_000)
 
 test('an idle session counts its stop time from the later of going idle and the last time a screen showed it, so one a screen showed 100 s ago and one that went idle 100 s ago stay', async () => {
@@ -419,7 +417,7 @@ test("after a herdr-core restart gives a session's kept terminal a shell, the se
   await until(() => logOf(laptop.folder, 'calls.log').includes('kill t1') && sentOn(laptop.folder).length > 0, 'the program resuming t0 and closing t1', 15_000)
   await Bun.sleep(2000)
 
-  expect(sentOn(laptop.folder).map((line) => line.split(' ').slice(0, 2).concat(line.split(' ').slice(-2)).join(' '))).toEqual([`t0 exec --resume ${SESSION}`])
+  expect(sentOn(laptop.folder)).toEqual([expect.stringMatching(new RegExp(`^t0 cd \\S+ && exec .* --resume ${SESSION}$`))])
   expect(logOf(laptop.folder, 'calls.log').filter((line) => line.startsWith('kill'))).toEqual(['kill t1'])
   expect(Object.keys((await sharedIn(relay)).archived ?? {})).toEqual([])
 }, 60_000)

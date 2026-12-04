@@ -10,7 +10,7 @@ import { devicesOf, type Device, type MachineRoots } from '../src/device.ts'
 import { restore } from '../src/resume.ts'
 import { agentsOf, downloadJournal, listSessions } from '../src/sessions.ts'
 import type { AgentStatus } from '../../relay/protocol.ts'
-import { organize, pin, settle, sharedIn, snooze, stateOf, type Shared } from '../src/shared.ts'
+import { flattenParentsOnce, organize, pin, settle, sharedIn, sharedOf, snooze, stateOf, type Shared } from '../src/shared.ts'
 import { copyT3Marks } from '../src/t3.ts'
 import { test, whenTestEnds } from './test.ts'
 import { statusesHere } from '../src/move.ts'
@@ -324,13 +324,82 @@ test('a subagent that works keeps the session that started it out of Settled, an
 
 test('a subagent names the session that started it even while that session lists nowhere, and an empty parent makes it an agent of its own', async () => {
   const { capture, listed } = await listedWith([{ lastActivity: hoursAgo(1) }, { lastActivity: hoursAgo(1) }], { parents: { [idOf(2)]: 'ffffffff-0000-0000-0000-00000000000f' } })
-  await organize(capture.relay, mac.id, [{ op: 'parentSession', session: idOf(1), parent: idOf(2) }, { op: 'parentSession', session: idOf(2), parent: '' }])
+  await organize(capture.relay, mac.id, [{ op: 'parentSession', session: idOf(2), parent: '' }, { op: 'parentSession', session: idOf(1), parent: idOf(2) }])
   const parentsOf = (agents: readonly { readonly id: string; readonly parent: string }[]) => [idOf(1), idOf(2)].map((id) => agents.find((agent) => agent.id === id)?.parent)
 
   expect([parentsOf(listed.agents), parentsOf((await agentsOf(capture)).agents)]).toEqual([
     ['', 'ffffffff-0000-0000-0000-00000000000f'],
     [idOf(2), ''],
   ])
+})
+
+const parentsIn = async (capture: Capture): Promise<(string | undefined)[]> => {
+  const { agents } = await agentsOf(capture)
+  return [1, 2, 3, 4, 5].map((n) => agents.find(({ id }) => id === idOf(n))?.parent)
+}
+const recent = { lastActivity: hoursAgo(1) }
+
+test('a task a subagent starts lists under the agent above that subagent', async () => {
+  const { capture } = await listedWith([recent, recent, recent, recent, recent], { parents: { [idOf(2)]: idOf(1) } })
+
+  await organize(capture.relay, mac.id, [{ op: 'parentSession', session: idOf(3), parent: idOf(2) }])
+
+  expect(await parentsIn(capture)).toEqual(['', idOf(1), idOf(1), '', ''])
+})
+
+test('no parent is ever a subagent: an agent that becomes a subagent hands its own subagents to the agent above it', async () => {
+  const { capture } = await listedWith([recent, recent, recent, recent, recent], { parents: { [idOf(2)]: idOf(1), [idOf(3)]: idOf(1) } })
+
+  await organize(capture.relay, mac.id, [
+    { op: 'parentSession', session: idOf(1), parent: idOf(4) },
+    { op: 'parentSession', session: idOf(4), parent: idOf(5) },
+    { op: 'parentSession', session: idOf(5), parent: idOf(3) },
+  ])
+  const { agents } = await agentsOf(capture)
+  const parentOf = new Map(agents.map(({ id, parent }) => [id, parent]))
+
+  expect(agents.filter(({ parent }) => parent !== '').every(({ parent }) => (parentOf.get(parent) ?? '') === '')).toBe(true)
+  expect(await parentsIn(capture)).toEqual([idOf(5), idOf(5), idOf(5), idOf(5), ''])
+})
+
+test('a fork cmod reports as a task of the agent that asked for it lists as an agent of its own when it copies an agent, a fork of itself included', async () => {
+  const { capture } = await listedWith([recent, recent, recent, recent, recent], {})
+
+  await organize(capture.relay, mac.id, [
+    { op: 'parentSession', session: idOf(2), parent: idOf(1), source: idOf(1) },
+    { op: 'parentSession', session: idOf(3), parent: idOf(1), source: idOf(4) },
+  ])
+
+  expect(await parentsIn(capture)).toEqual(['', '', '', '', ''])
+})
+
+test('a fork cmod reports as a task of the agent that asked for it lists under the parent of the subagent it copies, beside it', async () => {
+  const { capture } = await listedWith([recent, recent, recent, recent, recent], { parents: { [idOf(2)]: idOf(1) } })
+
+  await organize(capture.relay, mac.id, [
+    { op: 'parentSession', session: idOf(3), parent: idOf(4), source: idOf(2) },
+    { op: 'parentSession', session: idOf(5), parent: idOf(2), source: idOf(2) },
+  ])
+
+  expect(await parentsIn(capture)).toEqual(['', idOf(1), idOf(1), '', idOf(1)])
+})
+
+test('the one-time repair moves each fork under its source\'s parent and each nested subagent under the agent at the top, saves shared.json beside it first, and runs once', async () => {
+  const { capture } = await listedWith([recent, recent, recent, recent, recent], { parents: { [idOf(2)]: idOf(1), [idOf(3)]: idOf(2), [idOf(4)]: idOf(2) } })
+  const before = await sharedOf(capture.relay)
+  const sources = async () => new Map([[idOf(4), idOf(2)]])
+
+  const moves = await flattenParentsOnce(capture.relay, sources)
+  const saved = sharedIn((await capture.relay.read(['shared.before-parents.json']))[0])
+  const again = await flattenParentsOnce(capture.relay, sources)
+
+  expect(moves).toEqual([
+    { session: idOf(3), from: idOf(2), to: idOf(1) },
+    { session: idOf(4), from: idOf(2), to: idOf(1) },
+  ])
+  expect(await parentsIn(capture)).toEqual(['', idOf(1), idOf(1), idOf(1), ''])
+  expect(saved).toEqual(before)
+  expect(again).toEqual([])
 })
 
 test("a settle mark holds through the session's own work until you prompt it or it starts waiting for you, and an unsettle mark puts the session back in the Inbox, whose settle timer starts again from then", async () => {

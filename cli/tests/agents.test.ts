@@ -2,10 +2,10 @@ import { expect } from 'bun:test'
 import { test } from './test.ts'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { watch } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
 import { WAIT_HOLD_MS } from './times.ts'
-import { CTO, isIndexed, isUploaded, LAPTOP, machineFor, PASS_MS, postTo, runningOn, runsOn, sentOn, serveOn, SESSION, tripOn, watchList, WORKER, workerOn } from './program.ts'
+import { CTO, hookOn, isIndexed, isUploaded, LAPTOP, machineFor, OTHER_SESSION, PASS_MS, postTo, runningOn, runsOn, sentOn, serveOn, SESSION, tripOn, watchList, WORKER, workerOn } from './program.ts'
 
 test('an agent started on another machine for an agent gets its first message from that agent and its machine, lists it as its parent, answers its last messages from there, and is purged once deleted', async () => {
   const relay = await memoryRelay()
@@ -167,3 +167,17 @@ test('an agent that starts waiting while its machine hears no change of Claude C
   expect(sentOn(laptop.folder)).toHaveLength(1)
   expect(served.logged()).not.toContain('could not tell')
 }, 150_000)
+
+test('a link the program writes for a fork whose caller names no source reads the source from the fork, so the fork lists beside the subagent it copies', async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay)
+  const asker = 'a0a0a0a0-0000-4000-8000-000000000000'
+  writeFileSync(join(dirname(laptop.transcript), `${OTHER_SESSION}.jsonl`), `{"type":"user","cwd":"${laptop.cwd}","sessionId":"${OTHER_SESSION}","forkedFrom":{"sessionId":"${SESSION}","messageUuid":"${crypto.randomUUID()}"},"message":{"role":"user","content":"Plan the trip"}}\n`)
+  await hookOn(laptop.socket, 'started', laptop.cwd, OTHER_SESSION)
+
+  const organized = await postTo(laptop.socket, '/organize', { changes: [{ op: 'parentSession', session: SESSION, parent: CTO }, { op: 'parentSession', session: OTHER_SESSION, parent: asker }] })
+  const { agents } = (await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as { agents: { id: string; parent: string }[] }
+
+  expect(organized.status).toBe(200)
+  expect([SESSION, OTHER_SESSION].map((session) => agents.find(({ id }) => id === session)?.parent)).toEqual([CTO, CTO])
+}, 60_000)

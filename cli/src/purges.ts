@@ -60,7 +60,7 @@ export async function purgeHere({ db, roots }: { readonly db: Database; readonly
     })
   for (const path of owned) await rm(path, { force: true })
   db.transaction(() => {
-    for (const table of ['files', 'journals', 'stored_chunks', 'doomed_chunks', 'rewrites', 'slots', 'borrowed_claims']) db.query(`delete from ${table} where session = ?`).run(session)
+    for (const table of ['files', 'journals', 'stored_chunks', 'doomed_chunks', 'rewrites', 'borrowed_claims']) db.query(`delete from ${table} where session = ?`).run(session)
     for (const path of owned) {
       db.query('delete from line_offsets where path = ?').run(path)
       db.query('delete from fork_starts where path = ?').run(path)

@@ -10,7 +10,7 @@ import { forkAgent, type MoveHere } from '../src/move.ts'
 import { restore } from '../src/resume.ts'
 import { agentsOf, downloadJournal } from '../src/sessions.ts'
 import { forkedTranscript, piecesFrom } from '../src/transcript.ts'
-import { sharedOf } from '../src/shared.ts'
+import { organize, sharedOf } from '../src/shared.ts'
 import { eventLoopDuring, failTest, memoryRelay, noCode, until, type MemoryRelay } from './memory.ts'
 import { anyhostOn, captureOn, HOST, isUploaded, machineFor, serveOn, SESSION, temporaryFolder, uploadFiles } from './program.ts'
 
@@ -32,6 +32,7 @@ function moverOf(capture: Capture): MoveHere {
     onRecordsChange: () => () => undefined,
     onStatusElsewhere: () => undefined,
     terminalNow: () => undefined,
+    asleepNow: () => undefined,
     queue: (session, _tool, path) => void queued.set(session, (queued.get(session) ?? new Set()).add(path)),
     flush: async (session) => {
       const paths = queued.get(session) ?? new Set()
@@ -180,6 +181,18 @@ test('anyhost fork asks the program, which forks the session it holds into one t
   expect(brief.agents.find(({ id }) => id === session)?.source).toBe(SESSION)
   expect(shared.parents?.[session]).toBeUndefined()
 }, 60_000)
+
+test('a fork anyhost makes of a subagent lists under that subagent\'s parent, beside it', async () => {
+  const relay = await memoryRelay()
+  const { a } = await parentOn(relay, 4)
+  const top = 'a0a0a0a0-0000-4000-8000-000000000000'
+  await organize(a.capture.relay, mac.id, [{ op: 'parentSession', session: PARENT, parent: top }])
+
+  const { session } = await forkAgent(a.capture, PARENT, '', moverOf(a.capture))
+  const { agents } = await agentsOf(a.capture)
+
+  expect([PARENT, session].map((id) => agents.find((agent) => agent.id === id)?.parent)).toEqual([top, top])
+})
 
 test('a fork moves to another machine and back, and its later turns append as ordinary records', async () => {
   const relay = await memoryRelay()

@@ -1,13 +1,13 @@
 import { homedir } from 'node:os'
-import { join } from 'node:path'
-import type { Slot } from './capture.ts'
+import { basename, join } from 'node:path'
 import { run } from './claude.ts'
 import { rootsHere } from './device.ts'
 import { isTemporary } from './transcript.ts'
 
 export const SESSION_LABEL = 'anyhost.session'
 export const SLEEP_LABEL = 'anyhost.sleep'
-const SLOT_LABEL = 'anyhost.slot'
+export const ASLEEP_LABEL = 'anyhost.asleep'
+export const WAKE_LABEL = 'anyhost.wake'
 const SPACE_LABEL = 'herdr.space'
 const SESSIONS_SLICE = 'anyhost-sessions.slice'
 
@@ -26,9 +26,8 @@ const hex12 = (text: string): string => new Bun.CryptoHasher('sha256').update(te
 
 export const spaceOf = (cwd: string, checkout: string): string => (isTemporary(cwd, rootsHere()) ? 'anyhost-temporary' : checkout === '' ? 'anyhost-none' : `anyhost-w-${hex12(checkout)}`)
 
-export async function openTerminal(cwd: string, session: string, argv: readonly string[], checkout: string, isSubagent: boolean, slot: Slot | undefined): Promise<string> {
-  const into = slot === undefined ? { [SPACE_LABEL]: spaceOf(cwd, checkout), 'herdr.tab': session.slice(0, 8) } : { [SPACE_LABEL]: slot.space, 'herdr.tab': slot.tab, [SLOT_LABEL]: slot.pane }
-  const placed = isSubagent ? { [SESSION_LABEL]: session } : { ...into, [SESSION_LABEL]: session }
+export async function openTerminal(cwd: string, session: string, argv: readonly string[], checkout: string, isSubagent: boolean): Promise<string> {
+  const placed = isSubagent ? { [SESSION_LABEL]: session } : { [SPACE_LABEL]: spaceOf(cwd, checkout), 'herdr.tab': session.slice(0, 8), [SESSION_LABEL]: session }
   const labels = Object.entries(placed).flatMap(([key, value]) => ['--label', `${key}=${value}`])
   const { address } = JSON.parse(await run(inScope([hcHere(), 'run', '--bg', '--json', '--no-parent', '--cwd', cwd, ...labels, '--', ...argv]), { cwd })) as { readonly address: string }
   return address
@@ -53,10 +52,31 @@ export const coreEnvironment = (): Promise<string> => run([hcHere(), 'exec', 'en
 
 export const label = async (address: string, key: string, value: string): Promise<void> => void (await run([hcHere(), 'label', address, `${key}=${value}`]))
 
-export async function killTerminal(address: string): Promise<void> {
+async function killTerminal(address: string): Promise<void> {
   await label(address, SESSION_LABEL, '')
   await run([hcHere(), 'kill', address])
 }
+
+export type End = 'close' | 'sleep'
+
+async function startScriptOf(address: string): Promise<number | undefined> {
+  if (address.includes('/')) return undefined
+  const { state, pid } = JSON.parse(await run([hcHere(), 'get', address, '--json'])) as { readonly state: string; readonly pid: number | null }
+  if (state !== 'live' || pid === null) return undefined
+  const program = (await run(['ps', '-o', 'comm=', '-p', String(pid)]).catch(() => '')).trim()
+  return basename(program).startsWith('perl') ? pid : undefined
+}
+
+export async function endTerminal(address: string, end: End): Promise<void> {
+  const pid = end === 'sleep' ? await startScriptOf(address) : undefined
+  if (pid === undefined) return await killTerminal(address)
+  await label(address, ASLEEP_LABEL, String(Date.now()))
+  process.kill(pid, 'SIGUSR1')
+}
+
+export const isAsleep = (labels: Readonly<Record<string, string>>): boolean => (labels[ASLEEP_LABEL] ?? '') !== ''
+
+export const isWakeAsked = (labels: Readonly<Record<string, string>>): boolean => isAsleep(labels) && Number(labels[WAKE_LABEL] ?? 0) > Number(labels[ASLEEP_LABEL])
 
 export const SHOWN_LABEL = 'anyhost.shown.'
 export const SHOWN_MS = 90_000

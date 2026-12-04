@@ -73,6 +73,30 @@ test("anyhost show puts a session's terminal on this machine's Herdr app with He
   ])
 }, 60_000)
 
+test("anyhost show of a sleeping session with no pane starts its terminal and focuses it once the Herdr app lists it, so the open never fails", async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const asked = join(laptop.folder, 'asked.log')
+  script(
+    join(laptop.folder, 'bin', 'herdr-app'),
+    `#!/bin/sh\ncase "$1" in\n  ls) echo ls >> '${asked}'; if [ "$(wc -l < '${asked}')" -gt 2 ]; then printf '{"spaces":[{"tabs":[{"terminals":[{"terminal":"t0","pane":"p1"}]}]}]}'; else printf '{"spaces":[]}'; fi ;;\n  do) shift; echo "$*" >> '${join(laptop.folder, 'herdr.log')}' ;;\nesac\n`,
+  )
+  mkdirSync(join(laptop.folder, 'placed'), { recursive: true })
+  writeFileSync(join(laptop.folder, 'placed', 't0'), 'sp1')
+  const cwd = join(laptop.env['HOME'] ?? '', 'trip')
+  const transcript = join(laptop.env['CLAUDE_CONFIG_DIR'] ?? '', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${SESSION}.jsonl`)
+  mkdirSync(dirname(transcript), { recursive: true })
+  mkdirSync(cwd, { recursive: true })
+  writeFileSync(transcript, `{"type":"user","cwd":"${cwd}","sessionId":"${SESSION}","message":{"role":"user","content":"Plan the trip"}}\n`)
+  await serveOn(laptop.env)
+
+  const shown = await anyhostOn(laptop.env, ['show', SESSION])
+
+  expect({ code: shown.code, out: shown.out }).toEqual({ code: 0, out: `${SESSION.slice(0, 8)} of ${LAPTOP.name} shows in terminal t0.\n` })
+  expect(logOf(laptop.folder, 'asked.log')).toEqual(['ls', 'ls', 'ls'])
+  expect(logOf(laptop.folder, 'herdr.log')).toEqual(['agent.focus {"terminal":"t0"}'])
+}, 60_000)
+
 test('anyhost tell to a session its machine holds in no live terminal opens one there that resumes it with its command, and types into it', async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)

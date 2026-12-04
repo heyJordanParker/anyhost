@@ -13,8 +13,8 @@ import { changedFiles, countedRelay, forgetUnstarted, indexForkStarts, recordNam
 import { loginEnvironment, markersIn, pausedSessions, recordedSessions, saveLoginEnvironment, stopCopy, type OnRecordsChange } from './claude.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
 import { cmod, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, removeMachine, rootsHere, stateFolder, type DataFolder, type Device } from './device.ts'
-import { coreEnvironment, followTerminals, hcPath, isKeptShell, isShown, shownAt, label, machinesReached, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SLEEP_LABEL, type Terminal, type TerminalChange } from './hc.ts'
-import { endTerminal, PLACES, type Place } from './herdr.ts'
+import { coreEnvironment, endTerminal, followTerminals, hcPath, isAsleep, isKeptShell, isShown, isWakeAsked, shownAt, label, machinesReached, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SLEEP_LABEL, type Terminal, type TerminalChange } from './hc.ts'
+import { PLACES, type Place } from './herdr.ts'
 import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machines.ts'
 import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiveFork, receiveList, receiveReleased, receiveTell, openHere, resumeInPlace, showAgent, startNew, statusesElsewhere, statusesHere, tell, type MoveHere, type Moving } from './move.ts'
 import { connectRelay, isRowsLimit, ROWS_LIMIT, waitAfter, type Login, type Read, type Relay, type RelayState, type Written } from './relay.ts'
@@ -22,7 +22,7 @@ import { readSession } from './resume.ts'
 import { HOOK_EVENTS, type AgentStatus, type DeviceRef, type HookEvent, type Routed } from '../../relay/protocol.ts'
 import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listingOf, listSessions, type Agent, type Agents, type Listing, type ListRead } from './sessions.ts'
 import { hasCopyHere, markOldDeletesOnce, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
-import { archive, askPurge, markDeleted, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, stateOf, LEFT_SCREEN_MS, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
+import { archive, askPurge, flattenParentsOnce, markDeleted, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, stateOf, LEFT_SCREEN_MS, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
 import { copyT3Marks } from './t3.ts'
 import { codexSessionOf, codexState, familyOf, filesUnder, isCodexRun, transcriptOf, watchedFolders, type Tool } from './transcript.ts'
 
@@ -575,6 +575,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       for (const { from, to, what } of moves) console.error(`${new Date().toISOString()} anyhost moved ${what} of the copy ${from} to ${to}.`)
       if (moves.length > 0) sessionsChanged()
     })
+    void settle('parents', async () => {
+      const moves = await flattenParentsOnce(relay, async () => new Map((await listSessions(capture)).flatMap(({ id, source }) => (source === '' ? [] : [[id, source] as const]))))
+      for (const { session, from, to } of moves) console.error(`${new Date().toISOString()} anyhost moved the subagent ${session} from ${from} to ${to === '' ? 'the top level' : to}.`)
+      if (moves.length > 0) sessionsChanged()
+    })
   })
   const records = join(roots.claudeHome, 'sessions')
   const recordsHeard = new Set<() => void>()
@@ -609,6 +614,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       sessionsChanged()
     },
     terminalNow: (session) => sessionTerminals().get(session),
+    asleepNow: (session) => asleepTerminals().get(session),
   }
   const noteChildren = noteWaiting(capture, mover, () => {
     activityChanged()
@@ -658,11 +664,13 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   let terminals: ReadonlyMap<string, Terminal> = new Map()
   const isHere = (address: string): boolean => !address.includes('/')
   const sessionIn = (address: string): string => terminals.get(address)?.labels[SESSION_LABEL] ?? ''
-  const sessionTerminals = (): Map<string, string> => {
-    const running = new Map<string, string>()
-    for (const [address, terminal] of terminals) if (isHere(address) && terminal.state === 'live' && sessionIn(address) !== '') running.set(sessionIn(address), address)
-    return running
+  const terminalsOf = (isAsleepNow: boolean): Map<string, string> => {
+    const found = new Map<string, string>()
+    for (const [address, terminal] of terminals) if (isHere(address) && terminal.state === 'live' && sessionIn(address) !== '' && isAsleep(terminal.labels) === isAsleepNow) found.set(sessionIn(address), address)
+    return found
   }
+  const sessionTerminals = (): Map<string, string> => terminalsOf(false)
+  const asleepTerminals = (): Map<string, string> => terminalsOf(true)
   const shownSessionsAt = (): Map<string, number> => {
     const shown = new Map<string, number>()
     for (const [address, terminal] of terminals) if (sessionIn(address) !== '') shown.set(sessionIn(address), Math.max(shown.get(sessionIn(address)) ?? 0, shownAt(terminal.labels)))
@@ -696,11 +704,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   const keepSessionIn = async (address: string, session: string): Promise<void> => {
     if (Date.now() - (resumedIn.get(address) ?? 0) < RESUME_IN_PLACE_MS) return
     const isHeldHere = (journalOf(capture.db, session)?.holder ?? '') === ''
-    if (!isHeldHere) return void (await endTerminal(capture.db, session, address, 'leave'))
+    if (!isHeldHere) return void (await endTerminal(address, 'close'))
     resumedIn.set(address, Date.now())
     await resumeInPlace(capture, session, address).catch(async (error: unknown) => {
       console.error(`${new Date().toISOString()} anyhost closes ${address}, as ${session.slice(0, 8)} could not resume in it: ${error instanceof Error ? error.message : String(error)}`)
-      await endTerminal(capture.db, session, address, 'leave')
+      await endTerminal(address, 'close')
     })
   }
   const discardIdle = async (): Promise<void> => {
@@ -715,7 +723,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         continue
       }
       if (isAsleepRunner(terminal, record)) {
-        await endTerminal(capture.db, session, address, 'leave')
+        await endTerminal(address, 'close')
         continue
       }
       if (record === undefined || mover.activity.of(record) !== 'idle') continue
@@ -804,8 +812,21 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     if (markers.length === 0) return problems.clear(CORE_MARKERS)
     problems.set(CORE_MARKERS, `herdr-core gives every terminal it starts ${markers.join(', ')}, which it took from the Claude Code session that started it, so a claude typed into one of its shells saves no transcript and anyhost backs up nothing of that session.`)
   }
+  const showSession = async (session: string, place: Place): Promise<{ readonly session: string; readonly machine: string; readonly terminal: string }> => {
+    const shown = await showAgent(capture, session, place, mover, async (id) => (await machinesListed()).machines.find((machine) => machine.id === id)?.herdr ?? null)
+    if (place !== 'peek' && place !== 'hide') restoreOpened(shown.session)
+    return shown
+  }
+  const waking = new Set<string>()
+  const wakeAsked = (address: string): void => {
+    const session = sessionIn(address)
+    if (!isHere(address) || session === '' || waking.has(address) || !isWakeAsked(terminals.get(address)?.labels ?? {})) return
+    waking.add(address)
+    void settle('wake', async () => void (await showSession(session, 'focus'))).finally(() => waking.delete(address))
+  }
   const stopFollowing = followTerminals((now, change) => {
     terminals = now
+    for (const address of change === undefined ? now.keys() : change.type === 'labels' ? [change.address] : []) wakeAsked(address)
     if (change === undefined) void settle('herdr-core environment', checkCoreMarkers)
     if (change === undefined || change.type === 'created' || change.type === 'restarted' || (change.type === 'foreground' && isCodexRun(now.get(change.address)?.foreground?.argv ?? []))) labelNow()
     if (change === undefined || (change.type === 'labels' && (now.get(change.address)?.labels[SLEEP_LABEL] ?? '') !== '')) discardNow()
@@ -1080,7 +1101,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     }
     const states = new Map((await listedAgents()).map(({ id, state }) => [id, state]))
     for (const { sessionId } of records) if (GONE.has(states.get(sessionId) ?? 'inbox')) await stopCopy(capture, sessionId, 'close')
-    for (const session of unseen) if (RESTING.has(states.get(session) ?? 'inbox')) await stopCopy(capture, session, 'leave')
+    for (const session of unseen) if (RESTING.has(states.get(session) ?? 'inbox')) await stopCopy(capture, session, 'sleep')
   }
   const listedAgents = async (): Promise<readonly Agent[]> => {
     const { devices } = await machinesForList()
@@ -1266,10 +1287,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     sessionsChanged()
   })
   const failed = (status: number, error: unknown): Response => Response.json({ message: error instanceof Error ? error.message : String(error) }, { status })
-  const agentsEverywhere = async (): Promise<Agents & { readonly machines: Awaited<ReturnType<typeof machinesForList>>['machines'] }> => {
+  const agentsEverywhere = async (): Promise<Agents & { readonly asleep: readonly string[]; readonly machines: Awaited<ReturnType<typeof machinesForList>>['machines'] }> => {
     const [elsewhere, here, { devices, machines }] = await Promise.all([statusesElsewhereNow(), statusesHere(capture, mover.activity), machinesForList()])
     const known = new Map(devices.map((machine) => [machine.id, machine]))
-    return { ...(await agentsOf(capture, { statuses: { ...elsewhere.statuses, ...here.statuses }, since: { ...elsewhere.since, ...here.since }, background: [...elsewhere.background, ...here.background] }, sessionTerminals(), shownSessionsAt(), await listOf(known))), machines }
+    return { ...(await agentsOf(capture, { statuses: { ...elsewhere.statuses, ...here.statuses }, since: { ...elsewhere.since, ...here.since }, background: [...elsewhere.background, ...here.background] }, sessionTerminals(), shownSessionsAt(), await listOf(known))), asleep: [...asleepTerminals().keys()], machines }
   }
   const listings = new Map<string, Listing>()
   const listNow = async (after?: string): Promise<object> => {
@@ -1290,7 +1311,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   const purgeRead = async (): Promise<{ readonly shared: Shared; readonly agents: readonly Agent[]; readonly onScreen: ReadonlySet<string> }> => {
     const [listed, shared] = await Promise.all([agentsEverywhere(), sharedOf(relay)])
-    return { shared, agents: listed.agents, onScreen: new Set(Object.values(listed.slots)) }
+    return { shared, agents: listed.agents, onScreen: new Set(listed.asleep) }
   }
   const purgesNext = async (): Promise<void> => {
     if (!isDeletesMarked) {
@@ -1299,7 +1320,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     }
     const listed = await agentsEverywhere()
     const shared = sharedIn(relay.cached([SHARED_KEY])[0])
-    const due = purgesDue(shared, listed.agents, new Set(Object.values(listed.slots)), Date.now())
+    const due = purgesDue(shared, listed.agents, new Set(listed.asleep), Date.now())
     nextPurges = due
     for (const { id } of due.filter(({ machine }) => machine === device.name)) await purgeSession(capture, id, purgeRead)
     for (const session of Object.keys(shared.purged)) if (hasCopyHere(capture.db, session)) await purgeHere(capture, session)
@@ -1393,11 +1414,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         return Response.json({})
       case '/agents/show':
         if (!PLACES.some((each) => each === place)) return failed(400, `/agents/show takes place, one of ${PLACES.join(', ')}, not ${place}.`)
-        return await throughRelay(async () => {
-          const shown = await showAgent(capture, session, place as Place, mover, async (id) => (await machinesListed()).machines.find((machine) => machine.id === id)?.herdr ?? null)
-          if (place !== 'peek' && place !== 'hide') restoreOpened(shown.session)
-          return shown
-        }).catch((error: unknown) => failed(400, error))
+        return await throughRelay(() => showSession(session, place as Place)).catch((error: unknown) => failed(400, error))
       case '/sessions/changed': {
         if (!(HOOK_EVENTS as readonly string[]).includes(event)) return failed(400, `/sessions/changed takes event, one of ${HOOK_EVENTS.join(', ')}, not ${JSON.stringify(event)}.`)
         if (Number.isNaN(Date.parse(at))) return failed(400, `/sessions/changed takes at, the ISO time its hook fired, not ${JSON.stringify(at)}.`)
@@ -1433,7 +1450,8 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       case '/organize':
         return await throughRelay(async () => {
           const resolved = await Promise.all(changes.map(async (change) => ('session' in change ? { ...change, session: await sessionOf(capture, change.session) } : change)))
-          await organize(relay, device.id, resolved)
+          const sourced = await Promise.all(resolved.map(async (change) => (change.op !== 'parentSession' || change.parent === '' || change.source !== undefined ? change : { ...change, source: (await agentsOf(capture)).agents.find(({ id }) => id === change.session)?.source ?? '' })))
+          await organize(relay, device.id, sourced)
         }).catch((error: unknown) => failed(400, error))
       case '/agents/visit':
         if (Number.isNaN(Date.parse(at))) return failed(400, `/agents/visit takes at, an ISO time, not ${at}.`)

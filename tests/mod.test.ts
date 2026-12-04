@@ -134,6 +134,25 @@ test('each background session this session starts, on any machine, lists as its 
   expect(new Set(organized.map(({ op, session, parent }) => `${op} ${session} ${parent}`))).toEqual(new Set([`parentSession ${earlier} test-session`, `parentSession ${later} test-session`]))
 })
 
+test('a background fork this session starts tells the program the session it copies, so the program lists it beside that session', async () => {
+  const tested = testMod(anyhost, { files: instance })
+  const organized: { readonly op: string; readonly session: string; readonly parent: string; readonly source?: string }[] = []
+  tested.fakes.process.spawn = () => held()
+  tested.fakes.http.fetch = async (url, init) => {
+    if (url.endsWith('/organize')) organized.push(...(JSON.parse(textOf(init?.body ?? '')) as { changes: typeof organized }).changes)
+    return { status: 200, ok: true, headers: {}, text: '{}' }
+  }
+
+  const fork = await tested.startTask({ title: 'Try SQL instead', isBackground: true, forkedFrom: 'test-session' })
+  const task = await tested.startTask({ title: 'Book the train', isBackground: true })
+  await tested.settle()
+
+  expect(organized).toEqual([
+    { op: 'parentSession', session: fork, parent: 'test-session', source: 'test-session' },
+    { op: 'parentSession', session: task, parent: 'test-session' },
+  ])
+})
+
 test("a turn's start and end tell the program the times of the turn's own lines in Claude Code's transcript, not when the mod heard them", async () => {
   const tested = testMod(anyhost, { files: instance })
   const posted: string[] = []

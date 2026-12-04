@@ -2,7 +2,7 @@ import { closeSync, ftruncateSync, mkdirSync, openSync, rmSync, writeSync } from
 import { join } from 'node:path'
 import type * as Protocol from '../../relay/protocol.ts'
 import type { Shown } from './activity.ts'
-import { bytesOfChunks, chainOf, chunkReader, chunksIn, decompressDelta, downloadBase, framesOf, journalPrefix, ownIndex, slotsHere, type Capture, type ChunkReader, type IndexedSession, type RecordHeader } from './capture.ts'
+import { bytesOfChunks, chainOf, chunkReader, chunksIn, decompressDelta, downloadBase, framesOf, journalPrefix, ownIndex, type Capture, type ChunkReader, type IndexedSession, type RecordHeader } from './capture.ts'
 import { devicesOf } from './device.ts'
 import type { Read, Relay } from './relay.ts'
 import { sharedOf, stateOf, windowsIn, windowsKeyOf, type AgentState, type Shared, type Stage, type Tag, type Windows, type Worktree } from './shared.ts'
@@ -95,7 +95,6 @@ export type Agents = {
   readonly worktreeOrder: Readonly<Record<string, readonly Worktree[]>>
   readonly preferences: Readonly<Record<string, unknown>>
   readonly windows: Windows
-  readonly slots: Readonly<Record<string, string>>
 }
 export type Listing = ReadonlyMap<string, number | bigint>
 
@@ -188,7 +187,7 @@ export async function agentsOf(
       stage: shared.staged[session.id] ?? '',
     }
   })
-  return { agents, changesAt, settleAfterDays: shared.settleAfterDays, purgeAfterDays: shared.purgeAfterDays, projectNames: shared.projectNames, projectOrder: shared.projectOrder, pinOrder: shared.pinOrder, lastMachine: shared.lastMachine, tags: shared.tags, stages: shared.stages, worktreeOrder: shared.worktreeOrder, preferences: shared.preferences, windows, slots: slotsHere(capture.db) }
+  return { agents, changesAt, settleAfterDays: shared.settleAfterDays, purgeAfterDays: shared.purgeAfterDays, projectNames: shared.projectNames, projectOrder: shared.projectOrder, pinOrder: shared.pinOrder, lastMachine: shared.lastMachine, tags: shared.tags, stages: shared.stages, worktreeOrder: shared.worktreeOrder, preferences: shared.preferences, windows }
 }
 
 export class Replay {

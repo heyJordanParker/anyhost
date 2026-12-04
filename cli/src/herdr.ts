@@ -43,10 +43,8 @@ import pane from '../../herdr/anyhost/main.js' with { type: 'text' }
 import paneLists from '../../herdr/anyhost/lists.js' with { type: 'text' }
 import panePreferences from '../../herdr/anyhost/preferences.js' with { type: 'text' }
 import placement from '../../herdr/anyhost/mod.json'
-import type { Database } from 'bun:sqlite'
-import { dropSlot, keepSlot, slotOf, type Slot } from './capture.ts'
 import { claudeStart, run } from './claude.ts'
-import { killTerminal, terminalAt } from './hc.ts'
+import { terminalAt } from './hc.ts'
 
 const ICONS: Record<string, string> = {
   'alarm-clock-off.svg': alarmClockOff,
@@ -361,54 +359,37 @@ export const PLACES = ['focus', 'peek', 'tab', 'right', 'down', 'hide'] as const
 export type Place = (typeof PLACES)[number]
 type Shown = { readonly spaces: readonly { readonly id: string; readonly tabs: readonly { readonly id: string; readonly terminals: readonly { readonly terminal: string; readonly pane: string | null }[] }[] }[] }
 
-export type End = 'close' | 'leave' | 'sleep'
+const VIEW = 'export PATH="$HOME/.local/bin:$PATH"; hc label "$HC_TERMINAL_ID" "anyhost.view=$1"; exec hc attach "$2"'
+const UNKNOWN = 'no running terminal'
+const KNOWN_MS = Number(process.env['ANYHOST_KNOWN_MS'] ?? 10_000)
+const KNOWN_EVERY_MS = 100
 
-async function holdSlot(session: string, terminal: string): Promise<Slot | null | undefined> {
-  const app = herdrApp()
-  if (app === undefined || !(await terminalAt(terminal))?.labels['herdr.space']) return null
-  const shown = await run([app, 'ls']).then((listed) => JSON.parse(listed) as Shown, () => undefined)
-  if (shown === undefined) return undefined
-  for (const space of shown.spaces) {
-    for (const tab of space.tabs) {
-      const pane = tab.terminals.find((each) => each.terminal === terminal)?.pane ?? null
-      if (pane === null) continue
-      const split = JSON.parse(await run([app, 'do', 'pane.split', JSON.stringify({ pane, direction: 'right', mod: 'anyhost', props: { view: 'slot', session } })])) as { readonly pane: string }
-      await run([app, 'do', 'pane.swap', JSON.stringify({ pane: split.pane, target: pane })])
-      return { space: space.id, tab: tab.id, pane: split.pane }
-    }
-  }
-  return null
-}
-
-export async function endTerminal(db: Database, session: string, terminal: string, end: End): Promise<boolean> {
-  if (end !== 'close') {
-    const slot = await holdSlot(session, terminal).catch((error: unknown) => void console.error(`${new Date().toISOString()} anyhost could not keep the pane of ${session.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`))
-    if (slot === undefined && end === 'sleep') return false
-    if (slot) keepSlot(db, session, slot)
-  }
-  await killTerminal(terminal)
+async function showOnce(app: string, session: string, terminal: string, place: Place, isPlaced: boolean): Promise<boolean> {
+  const say = async (command: string, args: Record<string, unknown>): Promise<void> => void (await run([app, 'do', command, JSON.stringify(args)]))
+  const shown = JSON.parse(await run([app, 'ls'])) as Shown
+  const listed = shown.spaces.flatMap(({ tabs }) => tabs).flatMap(({ terminals }) => terminals).find((each) => each.terminal === terminal)
+  if (listed === undefined && isPlaced) return false
+  const pane = listed?.pane ?? null
+  if (place === 'peek') await say('terminal.peek', { terminal })
+  else if (place === 'hide') {
+    if (pane !== null) await say('terminal.park', { terminal })
+  } else if (pane === null) await say('terminal.keep', { terminal, place: place === 'focus' ? 'tab' : place })
+  else if (place === 'focus' || place === 'tab') await say('agent.focus', { terminal })
+  else await say('pane.split', { direction: place, argv: ['sh', '-c', VIEW, 'view', session, terminal] })
   return true
 }
-
-export async function closeSlot(db: Database, session: string): Promise<void> {
-  const slot = slotOf(db, session)
-  if (slot === undefined) return
-  dropSlot(db, session)
-  const app = herdrApp()
-  if (app !== undefined) await run([app, 'do', 'pane.close', JSON.stringify({ pane: slot.pane })]).catch((error: unknown) => console.error(`${new Date().toISOString()} anyhost could not close the pane of ${session.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`))
-}
-
-const VIEW = 'export PATH="$HOME/.local/bin:$PATH"; hc label "$HC_TERMINAL_ID" "anyhost.view=$1"; exec hc attach "$2"'
 
 export async function showTerminal(session: string, terminal: string, place: Place): Promise<void> {
   const app = herdrApp()
   if (app === undefined) throw new Error('The Herdr app is not installed on this machine, so no screen here shows the session.')
-  const say = async (command: string, args: Record<string, unknown>): Promise<void> => void (await run([app, 'do', command, JSON.stringify(args)]))
-  const shown = JSON.parse(await run([app, 'ls'])) as Shown
-  const pane = shown.spaces.flatMap(({ tabs }) => tabs).flatMap(({ terminals }) => terminals).find((each) => each.terminal === terminal)?.pane ?? null
-  if (place === 'peek') return await say('terminal.peek', { terminal })
-  if (place === 'hide') return pane === null ? undefined : await say('terminal.park', { terminal })
-  if (pane === null) return await say('terminal.keep', { terminal, place: place === 'focus' ? 'tab' : place })
-  if (place === 'focus' || place === 'tab') return await say('agent.focus', { terminal })
-  await say('pane.split', { direction: place, argv: ['sh', '-c', VIEW, 'view', session, terminal] })
+  const isPlaced = (await terminalAt(terminal))?.labels['herdr.space'] !== undefined
+  for (const started = Date.now(); ; await Bun.sleep(KNOWN_EVERY_MS)) {
+    const isLate = Date.now() - started > KNOWN_MS
+    const isShown = await showOnce(app, session, terminal, place, isPlaced).catch((error: unknown) => {
+      if (isLate || !String(error).includes(UNKNOWN)) throw error
+      return false
+    })
+    if (isShown) return
+    if (isLate) throw new Error(`The Herdr app did not list ${terminal} within ${KNOWN_MS / 1000} s of its start, so anyhost showed it nowhere.`)
+  }
 }

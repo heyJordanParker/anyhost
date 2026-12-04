@@ -73,7 +73,7 @@ test("the cleanup moves an archived session's pin, parent and subagents to the s
 
   expect(moved.pinned).toEqual({ [SOURCE]: '2026-12-01T00:00:00.000Z', [COPY]: '2026-12-01T00:00:00.000Z' })
   expect(moved.pinOrder).toEqual([COPY])
-  expect(moved.parents).toEqual({ [SOURCE]: PARENT, [COPY]: PARENT, [CHILD]: COPY })
+  expect(moved.parents).toEqual({ [SOURCE]: PARENT, [COPY]: PARENT, [CHILD]: PARENT })
   expect(moved.archived).toEqual({ [SOURCE]: { archived: true, at: '2026-12-01T06:00:00.000Z' } })
   expect(moves.map(({ what }) => what)).toEqual(['pin', `parent ${PARENT}`, `subagent ${CHILD}`, 'archived'])
 })
