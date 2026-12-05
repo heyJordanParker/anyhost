@@ -22,7 +22,7 @@ import { readSession } from './resume.ts'
 import { HOOK_EVENTS, type AgentStatus, type DeviceRef, type HookEvent, type Routed } from '../../relay/protocol.ts'
 import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listingOf, listSessions, type Agent, type Agents, type Listing, type ListRead } from './sessions.ts'
 import { hasCopyHere, markOldDeletesOnce, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
-import { archive, askPurge, flattenParentsOnce, markDeleted, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, LEFT_SCREEN_MS, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
+import { archive, askPurge, checkLabels, flattenParentsOnce, markDeleted, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, LEFT_SCREEN_MS, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
 import { copyT3Marks } from './t3.ts'
 import { codexSessionOf, codexState, familyOf, filesUnder, isCodexRun, transcriptOf, watchedFolders, type Tool } from './transcript.ts'
 
@@ -1472,7 +1472,15 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         return await throughRelay(async () => {
           const resolved = await Promise.all(changes.map(async (change) => ('session' in change ? { ...change, session: await sessionOf(capture, change.session) } : change)))
           const sourced = await Promise.all(resolved.map(async (change) => (change.op !== 'parentSession' || change.parent === '' || change.source !== undefined ? change : { ...change, source: (await agentsOf(capture)).agents.find(({ id }) => id === change.session)?.source ?? '' })))
-          await organize(relay, device.id, sourced)
+          for (const change of sourced) if (change.op === 'labelSession') checkLabels(change.labels)
+        const { agents } = await agentsOf(capture)
+        const toolOf = (session: string): string => agents.find(({ id }) => id === session)?.tool ?? 'claude'
+        const dropped = sourced.flatMap((change) => (change.op === 'dropTag' ? [change.id] : []))
+        const unlabelled = dropped.flatMap((key) => agents.filter(({ labels }) => labels[key] !== undefined).map(({ id }): Organize => ({ op: 'labelSession', session: id, labels: { [key]: null } })))
+        const asked = [...sourced, ...unlabelled]
+        const isCmodLabel = (change: Organize): change is Extract<Organize, { op: 'labelSession' }> => change.op === 'labelSession' && toolOf(change.session) !== 'codex'
+        await organize(relay, device.id, asked.filter((change) => !isCmodLabel(change)))
+        for (const { session: labelled, labels } of asked.filter(isCmodLabel)) await cmod(['sessions', 'label', labelled, ...Object.entries(labels).map(([key, value]) => (value === null ? `${key}-` : `${key}=${value}`))])
         }).catch((error: unknown) => failed(400, error))
       case '/agents/visit':
         if (Number.isNaN(Date.parse(at))) return failed(400, `/agents/visit takes at, an ISO time, not ${at}.`)
@@ -1658,6 +1666,14 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           if (target === undefined || target.id === device.id || relay.connectedMachines().some(({ id }) => id === target.id)) throw new NotHeld(session)
           const started = await startNew(capture, target.name, cwd, prompt, mover, caller)
           return { id: started, title, openedBy: caller, openedAt: new Date().toISOString() }
+        },
+        harnesses: () => [],
+        label: async (session, { changes }) => {
+          const { agent, machine } = await ownedSession(session)
+          if (agent.tool !== 'codex') throw new Error(`${session.slice(0, 8)} is a Claude Code session of ${machine.name}, which is off, so it takes a label once ${machine.name} connects.`)
+          await organize(relay, device.id, [{ op: 'labelSession', session, labels: changes }])
+          sessionsChanged()
+          sessions.tell('Change', { session, part: 'indexed' })
         },
         callTool: async (session) => {
           const { machine } = await offSession(session)

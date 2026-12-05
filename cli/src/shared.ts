@@ -1,3 +1,4 @@
+import { labelProblem } from '@cmodjs/core/records.js'
 import type { AgentStatus } from '../../relay/protocol.ts'
 import type { IndexedSession } from './capture.ts'
 import type { Read, Relay } from './relay.ts'
@@ -20,7 +21,7 @@ export type Shared = {
   readonly pinned: Readonly<Record<string, string>>
   readonly pinOrder: readonly string[]
   readonly tags: Readonly<Record<string, Tag>>
-  readonly tagged: Readonly<Record<string, readonly string[]>>
+  readonly codexLabels: Readonly<Record<string, Readonly<Record<string, string>>>>
   readonly stages: readonly Stage[]
   readonly staged: Readonly<Record<string, string>>
   readonly worktreeOrder: Readonly<Record<string, readonly Worktree[]>>
@@ -59,7 +60,7 @@ export type Stage = { readonly id: string; readonly name: string }
 export type Organize =
   | { readonly op: 'defineTag'; readonly id: string; readonly name: string; readonly color: string }
   | { readonly op: 'dropTag'; readonly id: string }
-  | { readonly op: 'tagSession'; readonly session: string; readonly tag: string; readonly on: boolean }
+  | { readonly op: 'labelSession'; readonly session: string; readonly labels: Readonly<Record<string, string | null>> }
   | { readonly op: 'defineStages'; readonly stages: readonly Stage[] }
   | { readonly op: 'defineRules'; readonly rules: readonly Rule[] }
   | { readonly op: 'stageSession'; readonly session: string; readonly stage: string }
@@ -76,7 +77,7 @@ const DAY_MS = 86_400_000
 const SUBAGENT_SETTLE_MS = 3_600_000
 export const SETTLE_MOST_DAYS = 90
 export const PURGE_AFTER_DAYS = [7, 30, 90]
-const EMPTY: Shared = { archived: {}, settled: {}, snoozed: {}, deleted: {}, purgeAsked: {}, purged: {}, settleAfterDays: 7, purgeAfterDays: 30, projectNames: {}, projectOrder: [], visited: {}, lastMachine: '', reach: {}, parents: {}, pinned: {}, pinOrder: [], tags: {}, tagged: {}, stages: [], staged: {}, worktreeOrder: {}, preferences: {}, rules: [] }
+const EMPTY: Shared = { archived: {}, settled: {}, snoozed: {}, deleted: {}, purgeAsked: {}, purged: {}, settleAfterDays: 7, purgeAfterDays: 30, projectNames: {}, projectOrder: [], visited: {}, lastMachine: '', reach: {}, parents: {}, pinned: {}, pinOrder: [], tags: {}, codexLabels: {}, stages: [], staged: {}, worktreeOrder: {}, preferences: {}, rules: [] }
 
 const decodedOnce = new WeakMap<Read, Shared>()
 const LISTED_PREFERENCES = ['shelves', 'unfolded', 'closed']
@@ -241,18 +242,25 @@ const preferred = (preferences: Readonly<Record<string, unknown>>, key: string, 
   return Object.keys(next).length === 0 ? without(preferences, key) : { ...preferences, [key]: next }
 }
 
+export function checkLabels(labels: Readonly<Record<string, string | null>>): void {
+  const problem = Object.entries(labels).map(([key, value]) => labelProblem(key, value)).find((found) => found !== undefined)
+  if (problem !== undefined) throw new Error(`anyhost labels nothing, as ${problem}`)
+}
+
 function organized(shared: Shared, change: Exclude<Organize, { op: 'window' }>): Shared {
   switch (change.op) {
-    case 'defineTag':
+    case 'defineTag': {
       if (change.name.trim() === '') throw new Error('A tag needs a name.')
+      const problem = labelProblem(change.id, '')
+      if (problem !== undefined) throw new Error(`A tag is a label, and ${problem}`)
       return { ...shared, tags: { ...shared.tags, [change.id]: { name: change.name.trim(), color: change.color } } }
+    }
     case 'dropTag':
-      return { ...shared, tags: without(shared.tags, change.id), tagged: Object.fromEntries(Object.entries(shared.tagged).flatMap(([session, tags]) => { const kept = tags.filter((tag) => tag !== change.id); return kept.length === 0 ? [] : [[session, kept] as const] })) }
-    case 'tagSession': {
-      if (shared.tags[change.tag] === undefined) throw new Error(`No tag has the id ${change.tag}.`)
-      const tags = (shared.tagged[change.session] ?? []).filter((tag) => tag !== change.tag)
-      const next = change.on ? [...tags, change.tag] : tags
-      return { ...shared, tagged: next.length === 0 ? without(shared.tagged, change.session) : { ...shared.tagged, [change.session]: next } }
+      return { ...shared, tags: without(shared.tags, change.id) }
+    case 'labelSession': {
+      checkLabels(change.labels)
+      const labels = Object.entries(change.labels).reduce<Record<string, string>>((each, [key, value]) => (value === null ? without(each, key) : { ...each, [key]: value }), { ...shared.codexLabels[change.session] })
+      return { ...shared, codexLabels: Object.keys(labels).length === 0 ? without(shared.codexLabels, change.session) : { ...shared.codexLabels, [change.session]: labels } }
     }
     case 'defineStages': {
       const kept = new Set(change.stages.map(({ id }) => id))

@@ -109,14 +109,12 @@ export function movedToKept(shared: Shared, sets: readonly CopySet[], now: strin
       const pinned = next.pinned[copy] !== undefined && next.pinned[kept] === undefined
       const marks = (['settled', 'snoozed'] as const).filter((mark) => next[mark][copy] !== undefined && newer(next[mark][copy], next[mark][kept]) === next[mark][copy])
       const visited = (next.visited[copy] ?? '') > (next.visited[kept] ?? '')
-      const tags = (next.tagged[copy] ?? []).filter((tag) => !(next.tagged[kept] ?? []).includes(tag))
       const staged = next.staged[copy] !== undefined && next.staged[kept] === undefined
       const parent = (next.parents[copy] ?? '') !== '' && next.parents[kept] === undefined
       const children = Object.keys(next.parents).filter((child) => next.parents[child] === copy)
       if (pinned) moved('pin')
       for (const mark of marks) moved(mark)
       if (visited) moved('visited')
-      if (tags.length > 0) moved(`tags ${tags.join(', ')}`)
       if (staged) moved('stage')
       if (parent) moved(`parent ${next.parents[copy] ?? ''}`)
       for (const child of children) moved(`subagent ${child}`)
@@ -128,7 +126,6 @@ export function movedToKept(shared: Shared, sets: readonly CopySet[], now: strin
         settled: marks.includes('settled') ? { ...next.settled, [kept]: next.settled[copy] ?? { settled: false, at: now } } : next.settled,
         snoozed: marks.includes('snoozed') ? { ...next.snoozed, [kept]: next.snoozed[copy] ?? { until: now, at: now } } : next.snoozed,
         visited: visited ? { ...next.visited, [kept]: next.visited[copy] ?? '' } : next.visited,
-        tagged: tags.length > 0 ? { ...next.tagged, [kept]: [...(next.tagged[kept] ?? []), ...tags] } : next.tagged,
         staged: staged ? { ...next.staged, [kept]: next.staged[copy] ?? '' } : next.staged,
         parents: children.reduce((each, child) => parented(each, { session: child, parent: kept }), parent ? parented(next.parents, { session: kept, parent: next.parents[copy] ?? '' }) : next.parents),
         archived: { ...next.archived, [copy]: { archived: true, at: now } },

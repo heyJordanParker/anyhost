@@ -416,6 +416,14 @@ export const transcriptsReadOn = (machine: { readonly env: Record<string, string
   return seen
 }
 
+export const labelsOn = (machine: { readonly env: Record<string, string> }): string => {
+  const log = join(temporaryFolder(), 'labels.log')
+  const cmod = join(machine.env['XDG_DATA_HOME'] ?? '', 'cmod', 'programs', 'cmod')
+  const label = `echo "$*" >> '${log}'; case "$4" in *-) labels='{}' ;; *) labels="{\\\\\\"\${4%%=*}\\\\\\":\\\\\\"\${4#*=}\\\\\\"}" ;; esac; row="{\\"type\\":\\"system\\",\\"subtype\\":\\"informational\\",\\"content\\":\\"<cmod_session_metadata>{\\\\\\"harness\\\\\\":\\\\\\"claude-code\\\\\\",\\\\\\"isHeadless\\\\\\":false,\\\\\\"labels\\\\\\":$labels}</cmod_session_metadata>\\"}"; echo "$row" >> "$(find "$CLAUDE_CONFIG_DIR/projects" -name "$3.jsonl" | head -n 1)"`
+  writeFileSync(cmod, readFileSync(cmod, 'utf8').replace(UNKNOWN_CMOD_COMMAND, `"sessions label "*) ${label} ;;\n  ${UNKNOWN_CMOD_COMMAND}`))
+  return log
+}
+
 type Rpc = { readonly jsonrpc: '2.0'; readonly id?: number | string; readonly method?: string; readonly params?: unknown; readonly result?: unknown; readonly error?: { readonly code: number; readonly message: string } }
 export type Heard = { readonly event: string; readonly payload: unknown }
 

@@ -262,6 +262,12 @@ const titleOf = (s) => s.title || s.id.slice(0, 8);
 const repoOf = (s) => (s.repo ? s.repo.replace(/\.git$/, "").split(/[/:]/).slice(-2).join("/").toLowerCase() : "");
 const repoNameOf = (s) => s.repo.replace(/\.git$/, "").split(/[/:]/).slice(-1)[0];
 const checkoutOf = (s) => (s.repoFolder ? s.cwd.slice(0, -(s.repoFolder.length + 1)) : s.cwd);
+const labelKeyOf = (name, taken) => {
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 56) || "tag";
+  let key = base;
+  for (let n = 2; taken[key]; n += 1) key = `${base}-${n}`;
+  return key;
+};
 const isUnder = (path, root) => Boolean(root) && (path === root || path.startsWith(`${root}/`));
 const hashed = new Map();
 const hex12 = (text) => hashed.get(text) ?? hashed.set(text, createHash("sha256").update(text).digest("hex").slice(0, 12)).get(text);
@@ -4695,7 +4701,7 @@ export default class Anyhost extends View {
       const tagged = this.tagged ?? p.tagged;
       const isOn = !tagged.includes(item.toggle);
       this.tagged = isOn ? [...tagged, item.toggle] : tagged.filter((x) => x !== item.toggle);
-      this.organize(cx, [{ op: "tagSession", session: p.key, tag: item.toggle, on: isOn }], [[p.key, { tags: this.tagged }]]);
+      this.organize(cx, [{ op: "labelSession", session: p.key, labels: { [item.toggle]: isOn ? "" : null } }], [[p.key, { tags: this.tagged }]]);
       return cx.notify();
     }
     closeOverlay(p.overlay);
@@ -5213,12 +5219,12 @@ export default class Anyhost extends View {
       return this.organize(null, [{ op: "stageSession", session: p.key, stage }], [[p.key, { stage }]]);
     }
     this.tagged = isOn ? [...this.tagged, id] : this.tagged.filter((x) => x !== id);
-    this.organize(null, [{ op: "tagSession", session: p.key, tag: id, on: isOn }], [[p.key, { tags: this.tagged }]]);
+    this.organize(null, [{ op: "labelSession", session: p.key, labels: { [id]: isOn ? "" : null } }], [[p.key, { tags: this.tagged }]]);
   }
 
   createTag(name) {
     const p = props();
-    const id = idOf();
+    const id = this.isStage ? idOf() : labelKeyOf(name, this.catalog);
     if (this.isStage) {
       this.catalog[id] = { name };
       this.tagged = [id];
@@ -5228,7 +5234,7 @@ export default class Anyhost extends View {
     const color = colors[Object.keys(this.catalog).length % colors.length];
     this.catalog[id] = { name, color };
     this.tagged = [...this.tagged, id];
-    this.organize(null, [{ op: "defineTag", id, name, color }, { op: "tagSession", session: p.key, tag: id, on: true }], [[p.key, { tags: this.tagged }]]);
+    this.organize(null, [{ op: "defineTag", id, name, color }, { op: "labelSession", session: p.key, labels: { [id]: "" } }], [[p.key, { tags: this.tagged }]]);
   }
 
   saveTag(id, change) {

@@ -1193,3 +1193,18 @@ test('a session follows the first rule that matches it, a rule you define before
   expect(Object.fromEntries(agents.map(({ id, rule }) => [id.slice(0, 8), rule.name]))).toEqual({ aaaaaaaa: 'Agents', bbbbbbbb: 'Background', cccccccc: 'Nightly' })
   await expect(organize(capture.relay, mac.id, [{ op: 'defineRules', rules: [{ name: 'Odd', match: {}, list: 'sideways' as 'inbox', open: 'tab', notify: true }] }])).rejects.toThrow('A rule lists a session in inbox, background or hidden, and opens it as a tab or a peek.')
 })
+
+test("a Codex session keeps its labels in anyhost's own record, which a tag sets and takes off", async () => {
+  const relay = await memoryRelay()
+  const { capture } = captureOn(mac, relay)
+  const codex = { tool: 'codex', title: '', cwd: '/work', repo: '', repoFolder: '', entrypoint: 'codex-tui', size: 10, lastActivity: new Date().toISOString(), firstPrompt: 'Find the osprey', parent: '', isHeadless: false, labels: {}, id: 'dddddddd-0000-0000-0000-000000000004' }
+  await relay.objects.put(`sessions/${mac.id}/index.json`, new TextEncoder().encode(JSON.stringify([codex])))
+  const listed = async (): Promise<{ readonly tags: readonly string[]; readonly labels: Readonly<Record<string, string>> } | undefined> => (await agentsOf(capture)).agents.find(({ id }) => id === codex.id)
+
+  await organize(capture.relay, mac.id, [{ op: 'defineTag', id: 'bug', name: 'Bug', color: 'red' }, { op: 'labelSession', session: codex.id, labels: { bug: '', team: 'ops' } }])
+  const tagged = await listed()
+  await organize(capture.relay, mac.id, [{ op: 'labelSession', session: codex.id, labels: { bug: null } }])
+
+  expect(tagged).toMatchObject({ tags: ['bug'], labels: { bug: '', team: 'ops' } })
+  expect(await listed()).toMatchObject({ tags: [], labels: { team: 'ops' } })
+})

@@ -2,7 +2,7 @@ import { closeSync, ftruncateSync, mkdirSync, openSync, rmSync, writeSync } from
 import { join } from 'node:path'
 import type * as Protocol from '../../relay/protocol.ts'
 import type { Shown } from './activity.ts'
-import { bytesOfChunks, chainOf, chunkReader, chunksIn, decompressDelta, downloadBase, framesOf, journalPrefix, ownIndex, type Capture, type ChunkReader, type IndexedSession, type RecordHeader } from './capture.ts'
+import { bytesOfChunks, indexEntriesOf, chainOf, chunkReader, chunksIn, decompressDelta, downloadBase, framesOf, journalPrefix, ownIndex, type Capture, type ChunkReader, type IndexedSession, type RecordHeader } from './capture.ts'
 import { devicesOf } from './device.ts'
 import type { Read, Relay } from './relay.ts'
 import { ruleOf, sharedOf, stateOf, windowsIn, windowsKeyOf, type AgentState, type Rule, type Shared, type Stage, type Tag, type Windows, type Worktree } from './shared.ts'
@@ -19,7 +19,6 @@ export type Replayed = {
   readonly sealedEnd: number
 }
 
-const decoded = (body: Uint8Array): unknown => JSON.parse(new TextDecoder().decode(body))
 const decodedOnce = new WeakMap<Read, IndexedSession[]>()
 
 export const indexKeyOf = (device: string): string => `sessions/${device}/index.json`
@@ -28,7 +27,7 @@ export const indexesIn = (ids: readonly string[], read: readonly (Read | undefin
   new Map(ids.flatMap((device, at) => {
     const index = read[at]
     if (index === undefined || !('bytes' in index)) return []
-    const sessions = decodedOnce.get(index) ?? (decoded(index.bytes) as IndexedSession[])
+    const sessions = decodedOnce.get(index) ?? indexEntriesOf(new TextDecoder().decode(index.bytes))
     decodedOnce.set(index, sessions)
     return [[device, sessions] as const]
   }))
@@ -149,6 +148,7 @@ export async function agentsOf(
   const statusOf = (id: string): Agent['status'] => (background.has(id) ? 'working' : (shown.statuses[id] ?? ''))
   const sinceOf = (id: string): string => (shown.since[id] === undefined ? '' : new Date(shown.since[id] ?? now).toISOString())
   const latest = (times: readonly string[]): string => times.reduce((most, each) => (each > most ? each : most), '')
+  const labelsOf = (session: IndexedSession): Readonly<Record<string, string>> => (session.tool === 'codex' ? (shared.codexLabels[session.id] ?? {}) : session.labels)
   let changesAt = ''
   const agents = listed.map((session): Agent => {
     const status = statusOf(session.id)
@@ -184,9 +184,10 @@ export async function agentsOf(
       parent: parentOf(session.id),
       source: session.source ?? '',
       pinned: shared.pinned[session.id] ?? '',
-      tags: shared.tagged[session.id] ?? [],
+      labels: labelsOf(session),
+      tags: Object.keys(labelsOf(session)).filter((key) => shared.tags[key] !== undefined),
       stage: shared.staged[session.id] ?? '',
-      rule: ruleOf(shared, { parent: parentOf(session.id), isHeadless: session.isHeadless, labels: session.labels, harness: session.tool === 'codex' ? 'codex' : 'claude-code' }),
+      rule: ruleOf(shared, { parent: parentOf(session.id), isHeadless: session.isHeadless, labels: labelsOf(session), harness: session.tool === 'codex' ? 'codex' : 'claude-code' }),
     }
   })
   return { agents, changesAt, settleAfterDays: shared.settleAfterDays, purgeAfterDays: shared.purgeAfterDays, projectNames: shared.projectNames, projectOrder: shared.projectOrder, pinOrder: shared.pinOrder, lastMachine: shared.lastMachine, tags: shared.tags, stages: shared.stages, worktreeOrder: shared.worktreeOrder, preferences: shared.preferences, windows }
