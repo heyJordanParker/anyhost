@@ -2,6 +2,14 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.38] - 2026-12-05
+
+### Added
+- Each group of sessions follows a rule you can edit. A rule picks sessions by their labels, whether an agent started them, whether they ran with no terminal and which program runs them. It says where they list (your list, Background, or nowhere), whether a click opens them as a tab or a peek, and whether they notify you. `anyhost organize '[{"op":"defineRules","rules":[...]}]'` sets yours, and the first rule that matches wins. Two rules apply to the rest: Background peeks at runs with no terminal and never notifies, and Agents opens everything else as a tab.
+
+### Changed
+- The Temporary group is gone. A session in a temporary folder lists like any other, by who started it and how.
+
 ## [0.11.37] - 2026-12-05
 
 ### Changed
