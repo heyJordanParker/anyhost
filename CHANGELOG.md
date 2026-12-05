@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.36] - 2026-12-05
+
+### Added
+- A project's group in the tab bar folds. Click its name and its tabs slide closed behind it, leaving the name, how many tabs it holds and the state of the one that needs you most. The tab you're on stays open beside it. Click the name again and the tabs slide back. Each fold is kept.
+
 ## [0.11.35] - 2026-12-04
 
 ### Fixed
