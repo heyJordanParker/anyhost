@@ -12,7 +12,6 @@ const TICK_MS = 30_000;
 const LONG_MS = 600_000;
 const FRESH_MS = 48 * 3_600_000;
 const FRESH_TICK_MS = 600_000;
-const TEMP_ROOTS = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"];
 const SHELF_FIRST = 10;
 const SHELF_MORE = 25;
 const FOUND_MAX = 40;
@@ -110,7 +109,6 @@ const ASLEEP_LABEL = "anyhost.asleep";
 const NONE = "none";
 const SLEEP_LABEL = "anyhost.sleep";
 const ALL = "all";
-const TEMPORARY = "temporary";
 const NO_FILTER = { project: null, worktree: null, machine: null, tags: [], states: [], include: [] };
 const STATE = {
   blocked: { name: "Needs you", icon: "mods/anyhost/icons/circle-help", colors: ["#d97706", "#fbbf24"] },
@@ -135,7 +133,6 @@ const liveStateOf = (known, terminal) => {
 };
 const INCLUDES = [
   ["background", "Background", "layers"],
-  ["temporary", "Temporary", "folder"],
   ["deleted", "Deleted", "mods/anyhost/icons/trash"],
 ];
 const SHELVES = [
@@ -143,7 +140,6 @@ const SHELVES = [
   ["snoozed", "Snoozed"],
   ["settled", "Settled"],
   ["background", "Background"],
-  ["temporary", "Temporary"],
   ["deleted", "Deleted"],
 ];
 const SHELVES_WHOLE = new Set(["working", "snoozed"]);
@@ -267,12 +263,11 @@ const repoOf = (s) => (s.repo ? s.repo.replace(/\.git$/, "").split(/[/:]/).slice
 const repoNameOf = (s) => s.repo.replace(/\.git$/, "").split(/[/:]/).slice(-1)[0];
 const checkoutOf = (s) => (s.repoFolder ? s.cwd.slice(0, -(s.repoFolder.length + 1)) : s.cwd);
 const isUnder = (path, root) => Boolean(root) && (path === root || path.startsWith(`${root}/`));
-const isTemporaryIn = (cwd, roots) => !isUnder(cwd, roots?.home ?? "") && [...TEMP_ROOTS, roots?.claudeTmp ?? ""].some((root) => isUnder(cwd, root));
 const hashed = new Map();
 const hex12 = (text) => hashed.get(text) ?? hashed.set(text, createHash("sha256").update(text).digest("hex").slice(0, 12)).get(text);
-const hasWorktrees = (key) => key !== NONE && key !== TEMPORARY;
-const spaceOf = (key, checkout) => (key === TEMPORARY ? "anyhost-temporary" : key === NONE ? "anyhost-none" : `anyhost-w-${hex12(checkout)}`);
-const isWorkspace = (space) => space === "anyhost-temporary" || space === "anyhost-none" || space.startsWith("anyhost-w-");
+const hasWorktrees = (key) => key !== NONE;
+const spaceOf = (key, checkout) => (key === NONE ? "anyhost-none" : `anyhost-w-${hex12(checkout)}`);
+const isWorkspace = (space) => space === "anyhost-none" || space.startsWith("anyhost-w-");
 const placedSpace = (on, id) => (on ? `${on}/${id}` : id);
 const byKey = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 const sameWorktree = (a, b) => Boolean(a) && Boolean(b) && a.machine === b.machine && a.folder === b.folder;
@@ -314,7 +309,7 @@ const menuSizeOf = (groups) => {
   return Math.max(main, ...shown.flat().filter((item) => item.sub).map((item) => menuPanelOf(subBodyOf(item.sub))));
 };
 const subTopOf = (groups, item) => Math.max(0, Math.min(menuOffsetOf(groups, item), menuSizeOf(groups) - menuPanelOf(subBodyOf(item.sub))));
-const projectNameOf = (key, names = {}, repoName = key.split("/").pop()) => (key === NONE ? "No project" : key === TEMPORARY ? "Temporary" : (names?.[key] ?? prettyName(repoName)));
+const projectNameOf = (key, names = {}, repoName = key.split("/").pop()) => (key === NONE ? "No project" : (names?.[key] ?? prettyName(repoName)));
 
 const isFuture = (at, now = Date.now()) => Boolean(at) && Date.parse(at) > now;
 const clockOf = (date) => `${date.getHours()}:${String(date.getMinutes()).padStart(2, "0")}`;
@@ -753,7 +748,7 @@ const reachOf = (machine) => {
   if (!pulse || machine === pulse.here) return "";
   return pulse.all.machines.find((m) => m.name === machine)?.on ?? null;
 };
-const targetOf = (r) => ({ key: r.key, title: r.title, tool: r.tool ?? r.session?.tool ?? r.harness ?? "claude", machine: r.machine, space: r.space, checkout: r.checkout ?? null, address: r.address ?? null, archived: Boolean(r.archived), deleted: Boolean(r.deleted), isRemote: Boolean(r.isRemote), isChild: Boolean(r.isChild) });
+const targetOf = (r) => ({ key: r.key, title: r.title, tool: r.tool ?? r.session?.tool ?? r.harness ?? "claude", machine: r.machine, space: r.space, checkout: r.checkout ?? null, address: r.address ?? null, archived: Boolean(r.archived), deleted: Boolean(r.deleted), isRemote: Boolean(r.isRemote), isChild: Boolean(r.isChild), opens: r.opens ?? "tab" });
 const openStepOf = (s, on) =>
   s.tool === "claude"
     ? { args: ["open", s.key, "--json"], timeout: LONG_MS, on: on || null }
@@ -770,7 +765,7 @@ const openSession = (s, how = {}) => {
   const now = Date.now();
   setShared(OPENED, { ...Object.fromEntries(Object.entries(shared(OPENED) ?? {}).filter(([, at]) => now - at < OPEN_QUIET_MS)), [s.key]: now });
   if (!s.address) startOpening(s, on ?? "");
-  want({ session: s.key, space, title: s.title, machine: s.machine, folder: s.checkout, ...how });
+  want({ session: s.key, space, title: s.title, machine: s.machine, folder: s.checkout, ...(s.opens === "peek" ? { act: "peek" } : {}), ...how });
 };
 const startSession = (machine, folder, on, failed, space = null, project = null) => {
   if (on !== null) want({ starting: true, space, title: "New session", machine, folder, project });
@@ -946,7 +941,7 @@ export default class Anyhost extends View {
   init(_props, cx) {
     const given = props() ?? {};
     const view = given.view ?? (given.tab === "pane" ? "terminal-menu" : given.overlay && typeof given.title === "string" ? "toast" : "inbox");
-    this.kind = view;
+    this.view = view;
     this.unfinished = new Set();
     this.unborn = new Map();
     if (view === "terminal-menu") return this.handOffTerminalMenu(given);
@@ -980,7 +975,7 @@ export default class Anyhost extends View {
   }
 
   render(cx) {
-    const view = this.kind;
+    const view = this.view;
     const t = theme();
     this.isDark = cx.theme().is_dark;
     this.isLiveStale = true;
@@ -1052,8 +1047,8 @@ export default class Anyhost extends View {
   isPressGone() {
     const id = this.pressed?.id;
     if (id === undefined) return false;
-    if (this.kind === "tabs") return this.closing.has(id) || !(this.tabsView?.slots ?? []).some((slot) => slot.id === id);
-    if (this.kind !== "inbox" && this.kind !== "board") return false;
+    if (this.view === "tabs") return this.closing.has(id) || !(this.tabsView?.slots ?? []).some((slot) => slot.id === id);
+    if (this.view !== "inbox" && this.view !== "board") return false;
     const r = this.model?.byKey.get(id);
     return !r || r.archived || r.deleted;
   }
@@ -1093,9 +1088,9 @@ export default class Anyhost extends View {
     const was = this.cursor;
     this.cursor = key;
     const at = this.childAt?.get(key);
-    if (this.kind === "inbox") this.scrollTo = key;
+    if (this.view === "inbox") this.scrollTo = key;
     else if (at !== undefined) this.projectsScroll.scroll_to_item(at);
-    if (this.kind === "inbox" && this.listView) cx.notify(this.listView);
+    if (this.view === "inbox" && this.listView) cx.notify(this.listView);
     for (const each of [was, key]) {
       const view = this.partViews.get(each);
       if (view) cx.notify(view);
@@ -1131,10 +1126,10 @@ export default class Anyhost extends View {
   }
 
   sync(cx) {
-    if (this.kind === "projects") return this.syncProjects(cx);
-    if (this.kind === "footer") return this.syncFooter(cx);
-    if (this.kind === "tabs") return this.syncTabs(cx);
-    if (this.kind === "inbox" && this.listView === undefined) {
+    if (this.view === "projects") return this.syncProjects(cx);
+    if (this.view === "footer") return this.syncFooter(cx);
+    if (this.view === "tabs") return this.syncTabs(cx);
+    if (this.view === "inbox" && this.listView === undefined) {
       this.listView = this.newPart(cx, LIST_PART);
       this.headView = this.newPart(cx, HEAD_PART);
       cx.notify();
@@ -1186,20 +1181,20 @@ export default class Anyhost extends View {
   redrawRebuilt(cx, live, isRebuilt, isOpeningMoved) {
     const isPlaced = this.placeParts(cx);
     if (isRebuilt || isPlaced || isOpeningMoved) this.redrawChanged(cx, isPlaced);
-    if (this.kind === "board") return this.boardReconcile(cx);
+    if (this.view === "board") return this.boardReconcile(cx);
     cx.timer.after(0, (cx) => this.reconcileWhenDue(cx, live));
   }
 
   partsOf() {
-    if (this.kind === "projects") return this.projectsView?.byId;
-    if (this.kind === "tabs") return this.tabsView?.slotById;
-    return (this.kind === "board" ? this.board : this.shown)?.model.byKey;
+    if (this.view === "projects") return this.projectsView?.byId;
+    if (this.view === "tabs") return this.tabsView?.slotById;
+    return (this.view === "board" ? this.board : this.shown)?.model.byKey;
   }
 
   partKeys() {
-    if (this.kind === "projects") return this.entries.map((entry) => entry.id);
-    if (this.kind === "tabs") return this.tabsView.slots.map((slot) => slot.id);
-    if (this.kind === "board") return this.board.cards.map((r) => r.key);
+    if (this.view === "projects") return this.entries.map((entry) => entry.id);
+    if (this.view === "tabs") return this.tabsView.slots.map((slot) => slot.id);
+    if (this.view === "board") return this.board.cards.map((r) => r.key);
     const { sectionKeys, onScreen } = this.shown;
     const keys = [...sectionKeys.pinned, ...sectionKeys.active, ...sectionKeys.working, ...sectionKeys.snoozed, ...(this.found === null ? [] : this.foundShown().filter((r) => !r.shelf)).map((r) => r.key), ...Object.values(onScreen).flat().map((r) => r.key)];
     for (const [id] of SHELVES) if (this.opened.has(id)) keys.push(...(sectionKeys[id] ?? []).slice(0, this.shelfShown[id] ?? SHELF_FIRST));
@@ -1252,7 +1247,7 @@ export default class Anyhost extends View {
   }
 
   redrawList(cx) {
-    if (this.kind === "inbox") this.refreshList();
+    if (this.view === "inbox") this.refreshList();
     cx.notify();
     if (this.listView) cx.notify(this.listView);
     if (this.headView) cx.notify(this.headView);
@@ -1272,7 +1267,7 @@ export default class Anyhost extends View {
   }
 
   redrawChanged(cx, isPlaced) {
-    if (this.kind === "board" ? this.board === null || this.board.isStart || this.board.loading !== null : this.kind === "projects" ? this.projectsView === null || this.projectsView.isNarrow : this.kind === "inbox" && this.shown === null) return this.redrawAll(cx);
+    if (this.view === "board" ? this.board === null || this.board.isStart || this.board.loading !== null : this.view === "projects" ? this.projectsView === null || this.projectsView.isNarrow : this.view === "inbox" && this.shown === null) return this.redrawAll(cx);
     const drawn = new Map();
     for (const [key, view] of this.partViews) {
       const now = this.drawnOf(key);
@@ -1300,26 +1295,26 @@ export default class Anyhost extends View {
     const part = this.partsOf()?.get(key);
     if (!part) return null;
     const isDragged = this.pressed?.isMoving === true && this.pressed.id === key;
-    if (this.kind === "tabs") return { slot: JSON.stringify(part), isPicked: this.picked === key, isShownable: this.picked === null, isHovered: this.hovered === key || this.hovered === `discarded-${key}`, isDragged, isOpening: isOpening(key) };
-    if (this.kind === "projects") {
+    if (this.view === "tabs") return { slot: JSON.stringify(part), isPicked: this.picked === key, isShownable: this.picked === null, isHovered: this.hovered === key || this.hovered === `discarded-${key}`, isDragged, isOpening: isOpening(key) };
+    if (this.view === "projects") {
       const { pulse, filter } = this.projectsView;
       const hoverId = part.worktree ? `worktree:${hex12(`${part.worktree.machine}\0${part.worktree.folder}`)}` : `project:${part.project.key}`;
       return { entry: JSON.stringify(part), filter: JSON.stringify(filter), places: part.worktree ? JSON.stringify([pulse.here, pulse.all.machines]) : "", isHovered: this.hovered === hoverId, isCursor: this.isCursorOn(key), isCarrying: Boolean(shared(DRAG_TAB)), isMoving: this.pressed?.isMoving === true };
     }
-    if (this.kind === "board") return { ...part, extra: JSON.stringify([part.tags.map((id) => this.data.tags[id] ?? null), isOpening(part.key), isDragged, this.groupBy]) };
+    if (this.view === "board") return { ...part, extra: JSON.stringify([part.tags.map((id) => this.data.tags[id] ?? null), isOpening(part.key), isDragged, this.groupBy]) };
     return this.cardDrawnOf(this.shown, part);
   }
 
   framesOf() {
-    if (this.kind === "board") {
+    if (this.view === "board") {
       const board = this.board;
       return { root: JSON.stringify([board.name, board.cards.length, this.groupBy, board[this.groupBy].map((column) => [column.id, column.name, column.isStage, column.cards.map((r) => r.key)]), this.data.stages]), list: "", head: "" };
     }
-    if (this.kind === "projects") {
+    if (this.view === "projects") {
       const { pulse, filter } = this.projectsView;
       return { root: JSON.stringify([pulse.all, filter.project === null, this.isCursorOn(ALL)]), list: JSON.stringify(this.entries.map((entry) => entry.id)), head: "" };
     }
-    if (this.kind === "tabs") {
+    if (this.view === "tabs") {
       const { isLoaded, isAll, labels, project, slots, lights, hasViews, hasButtons, openPanel, work } = this.tabsView;
       return { root: JSON.stringify([isLoaded, lights, hasViews, hasButtons, project, openPanel, work.mode, work.id, work.settings, work.workspace?.key ?? null]), list: JSON.stringify([isLoaded, isAll, labels, project, slots.map((slot) => [slot.id, slot.lane, slot.isPinned, this.isHidden(slot) && (slot.pill?.state ?? "")])]), head: "" };
     }
@@ -1383,20 +1378,20 @@ export default class Anyhost extends View {
 
   renderPart(key, cx) {
     const t = theme();
-    if (key === LIST_PART) return this.kind === "tabs" ? this.renderTabList(t) : this.kind === "projects" ? this.renderProjectList(t) : this.renderList(t, cx);
+    if (key === LIST_PART) return this.view === "tabs" ? this.renderTabList(t) : this.view === "projects" ? this.renderProjectList(t) : this.renderList(t, cx);
     if (key === HEAD_PART) return this.renderHead(t);
     if (key === LIFTED_PART) return this.renderLifted(t);
     const part = this.partsOf()?.get(key);
     if (!part) return div();
-    if (this.kind === "tabs") return this.slotElement(t, part);
-    if (this.kind === "projects") return this.entryElement(t, part);
-    if (this.kind === "board") return this.cardElement({ t }, part);
+    if (this.view === "tabs") return this.slotElement(t, part);
+    if (this.view === "projects") return this.entryElement(t, part);
+    if (this.view === "board") return this.cardElement({ t }, part);
     const { terminal, model, filter } = this.shown;
     return this.cardElement({ t, shown: terminal, model, filter }, part);
   }
 
   cardElement(ctx, r) {
-    if (this.kind === "board") return this.boardCard(ctx.t, r, this.groupBy === "stage");
+    if (this.view === "board") return this.boardCard(ctx.t, r, this.groupBy === "stage");
     return this.row(ctx, r, { withShelf: this.found !== null });
   }
 
@@ -1554,8 +1549,8 @@ export default class Anyhost extends View {
 
   modelInputsOf(live) {
     if (this.data === null || this.building) return null;
-    const filter = this.kind === "board" ? this.boardFilter() : filterOf();
-    const work = this.kind === "board" ? this.workNow() : null;
+    const filter = this.view === "board" ? this.boardFilter() : filterOf();
+    const work = this.view === "board" ? this.workNow() : null;
     const isStart = work?.mode === "start";
     const loading = work?.mode === "opening" ? loadingOf() : null;
     return { key: `${this.signatureOf(live, filter)}|${isStart}|${loading?.id ?? ""}|${loading?.session ?? ""}`, filter, isStart, loading };
@@ -1577,7 +1572,7 @@ export default class Anyhost extends View {
     this.signature = signature;
     this.live = live;
     this.model = this.computeModel(live, filter);
-    if (this.kind === "board") this.boardInputs = { filter, isStart, loading };
+    if (this.view === "board") this.boardInputs = { filter, isStart, loading };
     else {
       this.shown = this.shownOf(this.model, live, filter);
       this.refreshList();
@@ -1595,8 +1590,7 @@ export default class Anyhost extends View {
   cardOf(s, here, names) {
     const change = this.pending.get(s.id) ?? {};
     const machine = s.holder || s.machine;
-    const kind = isTemporaryIn(s.cwd, this.deviceOf(machine)?.roots) ? TEMPORARY : s.isHeadless ? "background" : "own";
-    const projectKey = kind === TEMPORARY ? TEMPORARY : s.repo ? repoOf(s) : NONE;
+    const projectKey = s.repo ? repoOf(s) : NONE;
     const checkout = checkoutOf(s);
     const atMs = Date.parse(s.lastActivity);
     const snoozedUntil = change.snoozedUntil ?? s.snoozedUntil ?? "";
@@ -1615,7 +1609,9 @@ export default class Anyhost extends View {
       machine,
       projectKey,
       projectName: projectNameOf(projectKey, names, s.repo ? repoNameOf(s) : undefined),
-      kind,
+      type: s.rule?.list ?? "inbox",
+      opens: s.rule?.open ?? "tab",
+      notifies: s.rule?.notify !== false,
       app: APPS[s.entrypoint] ?? null,
       harness: s.tool,
       checkout,
@@ -1694,7 +1690,7 @@ export default class Anyhost extends View {
         if (op.op === "defineStages") stages = op.stages;
       }
     }
-    if (this.snapshot && this.kind === "inbox") {
+    if (this.snapshot && this.view === "inbox") {
       const windows = [...pending].filter(([key]) => key.startsWith("window:")).reduce((each, [key, fields]) => withWindow(each, key.slice("window:".length), fields), this.snapshot.windows ?? {});
       if (JSON.stringify(windows) !== JSON.stringify(windowsNow())) setShared(WINDOWS, windows);
       const preferences = { ...this.snapshot.preferences };
@@ -1718,11 +1714,11 @@ export default class Anyhost extends View {
   }
 
   readPreferences() {
-    const seen = JSON.stringify(this.kind === "board" ? [preference("groupBy", "stage")] : [entriesOf("shelves"), entriesOf("unfolded"), preference(ALL_SUBAGENTS, false)]);
+    const seen = JSON.stringify(this.view === "board" ? [preference("groupBy", "stage")] : [entriesOf("shelves"), entriesOf("unfolded"), preference(ALL_SUBAGENTS, false)]);
     if (seen === this.preferencesSeen) return false;
     const isFirst = this.preferencesSeen === undefined;
     this.preferencesSeen = seen;
-    if (this.kind === "board") this.groupBy = preference("groupBy", "stage");
+    if (this.view === "board") this.groupBy = preference("groupBy", "stage");
     else {
       this.opened = new Set(Object.keys(entriesOf("shelves")));
       this.unfolded = new Set(Object.keys(entriesOf("unfolded")));
@@ -1733,7 +1729,7 @@ export default class Anyhost extends View {
   movePreferencesHere() {
     if (this.snapshot === null || this.isMoved) return;
     this.isMoved = true;
-    const local = this.kind === "board" ? [["groupBy", "groupBy"]] : [["shelves", "shelves"], ["unfolded", "unfolded"], ["closed", "closed"]];
+    const local = this.view === "board" ? [["groupBy", "groupBy"]] : [["shelves", "shelves"], ["unfolded", "unfolded"], ["closed", "closed"]];
     for (const [stored, key] of local) {
       const value = saved(stored, null);
       if (value !== null && this.snapshot.preferences[key] === undefined) prefer(key, value);
@@ -1741,7 +1737,7 @@ export default class Anyhost extends View {
         localStorage.removeItem(stored);
       } catch {}
     }
-    if (this.kind === "board") return;
+    if (this.view === "board") return;
     for (const [stored, key] of [[WORKSPACES, "workspaces"], [PICKED_WORKTREE, "pickedWorktree"]]) {
       const value = shared(stored);
       if (value != null && this.snapshot.preferences[key] === undefined) prefer(key, value);
@@ -1838,7 +1834,7 @@ export default class Anyhost extends View {
     this.cardBySession = bySession;
     const worktrees = new Map();
     for (const c of cards) {
-      if (c.kind !== "own" || c.deleted) continue;
+      if (c.type !== "inbox" || c.deleted) continue;
       const at = `${c.projectKey}\0${c.machine}`;
       worktrees.set(at, (worktrees.get(at) ?? new Set()).add(c.checkout));
     }
@@ -1883,7 +1879,7 @@ export default class Anyhost extends View {
     }
     for (const r of rows) {
       r.isChild = rowByKey.has(r.parent);
-      if (r.parent && !r.isChild) r.kind = "background";
+      if (r.parent && !r.isChild && r.type === "inbox") r.type = "background";
     }
     const childrenOf = new Map();
     const descendantsOf = new Map();
@@ -1906,23 +1902,22 @@ export default class Anyhost extends View {
       if (waiting) Object.assign(r, { state: "blocked", label: `Subagent: ${waiting.label}`, since: waiting.since });
       else if (working.length > 0 && !isRunning(r.state)) Object.assign(r, { state: "tasks", label: STATE.tasks.name, since: Math.min(...working.map((c) => c.since)) });
     }
-    const isShownKind = (r) => r.kind === "own" || filter.include.includes(r.kind);
+    const isShownType = (r) => r.type === "inbox" || filter.include.includes(r.type);
     const passes = (r) =>
       (filter.project === null || r.projectKey === filter.project) &&
       (filter.worktree === null || sameWorktree({ machine: r.machine, folder: r.checkout }, filter.worktree)) &&
       (filter.machine === null || r.machine === filter.machine) &&
       (filter.tags.length === 0 || r.tags.some((tag) => filter.tags.includes(tag))) &&
       (filter.states.length === 0 || filter.states.includes(r.state));
-    const sections = { pinned: [], active: [], working: [], snoozed: [], settled: [], background: [], temporary: [], deleted: [] };
+    const sections = { pinned: [], active: [], working: [], snoozed: [], settled: [], background: [], deleted: [] };
     for (const r of rows) {
-      r.section = this.sectionOf(r, isShownKind(r), filter);
+      r.section = this.sectionOf(r, isShownType(r), filter);
       if (r.section && passes(r)) sections[r.section].push(r);
     }
     sections.pinned = this.pinnedOf(sections.pinned);
     for (const section of ["active", "working", "snoozed", "settled"]) sections[section].sort(byStateSince);
     sections.deleted.sort(byRecent);
     sections.background.sort(byRecent);
-    sections.temporary.sort(byRecent);
     const kidsOf = programsUnder(live.all);
     let pulse = null;
     const model = { rows, byKey: rowByKey, childrenOf, worktrees, sections, now, kidsOf, statusOf };
@@ -1948,11 +1943,11 @@ export default class Anyhost extends View {
     return { state, label, since, isUnread, isOffline, isAsleep: !c.address && !c.session.status, seenAt: isOffline ? (holder.seenAt ?? null) : null };
   }
 
-  sectionOf(r, isShownKind, filter) {
-    if (r.isChild || r.placed === "purged") return null;
+  sectionOf(r, isShownType, filter) {
+    if (r.isChild || r.placed === "purged" || r.type === "hidden") return null;
     if (r.deleted) return filter.include.includes("deleted") ? "deleted" : null;
     if (r.archived) return null;
-    if (r.kind !== "own") return r.state === "blocked" && !r.isOffline ? "active" : isShownKind ? r.kind : null;
+    if (r.type !== "inbox") return r.state === "blocked" && !r.isOffline ? "active" : isShownType ? r.type : null;
     if (r.placed === "snoozed") return "snoozed";
     if (r.placed === "settled") return "settled";
     if (r.pinned) return "pinned";
@@ -2010,17 +2005,17 @@ export default class Anyhost extends View {
   }
 
   factsOf(r) {
-    return { ...targetOf(r), isChild: Boolean(r.isChild), parent: r.parent, placed: r.placed, state: r.state, since: r.statusSinceMs, background: r.background, pinned: r.pinned, section: r.section, snoozedUntil: r.snoozedUntil, projectKey: r.projectKey, projectName: r.projectName, kind: r.kind, isUnread: r.isUnread, cwd: r.session.cwd, tags: r.tags, stage: r.stage, views: r.views, at: r.at };
+    return { ...targetOf(r), isChild: Boolean(r.isChild), parent: r.parent, placed: r.placed, state: r.state, since: r.statusSinceMs, background: r.background, pinned: r.pinned, section: r.section, snoozedUntil: r.snoozedUntil, projectKey: r.projectKey, projectName: r.projectName, type: r.type, notifies: r.notifies, isUnread: r.isUnread, cwd: r.session.cwd, tags: r.tags, stage: r.stage, views: r.views, at: r.at };
   }
 
   pulseOf(rows) {
     const here = this.hereName();
     const machinesListed = [...this.data.devices]
       .sort((a, b) => (a.name === here ? -1 : b.name === here ? 1 : a.name.localeCompare(b.name)))
-      .map((d) => ({ name: d.name, place: this.placeOf(d.name), home: d.roots?.home ?? "", on: this.onOf(d.name), connected: d.id === this.data.here || d.connected, seenAt: d.seenAt ?? null, working: rows.filter((r) => r.machine === d.name && r.kind === "own" && !r.isChild && isRunning(r.state)).length }));
+      .map((d) => ({ name: d.name, place: this.placeOf(d.name), home: d.roots?.home ?? "", on: this.onOf(d.name), connected: d.id === this.data.here || d.connected, seenAt: d.seenAt ?? null, working: rows.filter((r) => r.machine === d.name && r.type === "inbox" && !r.isChild && isRunning(r.state)).length }));
     const projects = new Map();
     const names = this.cardsNow().names;
-    const counted = rows.filter((r) => LISTED_SECTIONS.has(r.section) && r.projectKey !== TEMPORARY);
+    const counted = rows.filter((r) => LISTED_SECTIONS.has(r.section));
     for (const r of counted) {
       const p = projects.get(r.projectKey) ?? { key: r.projectKey, name: r.projectName, defaultName: projectNameOf(r.projectKey, {}, r.session.repo ? repoNameOf(r.session) : undefined), isNamed: names[r.projectKey] !== undefined, rows: [], newest: 0 };
       p.rows.push(r);
@@ -2035,7 +2030,7 @@ export default class Anyhost extends View {
     });
     const order = this.orderNow();
     listed.sort((a, b) => placeIn(order, a.key) - placeIn(order, b.key) || b.newest - a.newest);
-    return { here, device: this.data.here, adopted: this.adopted, projectOrder: order, pinOrder: this.pinOrderNow(), all: { ...this.countsOf(counted), machines: machinesListed }, projects: listed, workspaces: this.workspacesOf(rows), sessions: Object.fromEntries(rows.filter((r) => r.address || r.asleepIn ||(!r.isChild && OPEN_SECTIONS.has(r.section))).map((r) => [r.key, this.factsOf(r)])), closed: closedKeys().map((key) => rows.find((r) => r.key === key)).filter((r) => r?.archived && !r.deleted).map((r) => this.factsOf(r)), tags: this.data.tags, stages: this.data.stages, tagUses: Object.fromEntries(Object.keys(this.data.tags).map((id) => [id, rows.filter((r) => r.tags.includes(id)).map((r) => r.key)])), targets: this.data.devices.filter((d) => d.id !== this.data.here && d.connected).map((d) => d.name), settleAfterDays: this.data.settleAfterDays, purgeAfterDays: this.data.purgeAfterDays, pinned: this.pinnedOf(rows.filter((r) => r.section === "pinned")).map((r) => ({ key: r.key, title: r.title, harness: r.harness, state: r.state, space: this.onOf(r.machine) === null ? null : placedSpace(this.onOf(r.machine), r.space) })), known: [...new Map(rows.filter((r) => !r.deleted && r.projectKey !== TEMPORARY).map((r) => [r.projectKey, { key: r.projectKey, name: r.projectName }])).values()] };
+    return { here, device: this.data.here, adopted: this.adopted, projectOrder: order, pinOrder: this.pinOrderNow(), all: { ...this.countsOf(counted), machines: machinesListed }, projects: listed, workspaces: this.workspacesOf(rows), sessions: Object.fromEntries(rows.filter((r) => r.address || r.asleepIn ||(!r.isChild && OPEN_SECTIONS.has(r.section))).map((r) => [r.key, this.factsOf(r)])), closed: closedKeys().map((key) => rows.find((r) => r.key === key)).filter((r) => r?.archived && !r.deleted).map((r) => this.factsOf(r)), tags: this.data.tags, stages: this.data.stages, tagUses: Object.fromEntries(Object.keys(this.data.tags).map((id) => [id, rows.filter((r) => r.tags.includes(id)).map((r) => r.key)])), targets: this.data.devices.filter((d) => d.id !== this.data.here && d.connected).map((d) => d.name), settleAfterDays: this.data.settleAfterDays, purgeAfterDays: this.data.purgeAfterDays, pinned: this.pinnedOf(rows.filter((r) => r.section === "pinned")).map((r) => ({ key: r.key, title: r.title, harness: r.harness, state: r.state, space: this.onOf(r.machine) === null ? null : placedSpace(this.onOf(r.machine), r.space) })), known: [...new Map(rows.filter((r) => !r.deleted).map((r) => [r.projectKey, { key: r.projectKey, name: r.projectName }])).values()] };
   }
 
 
@@ -2471,7 +2466,7 @@ export default class Anyhost extends View {
     if (asked.action === "unread") return this.markUnread(cx, r);
     if (asked.action === "read") return this.markRead(cx, r);
     if (asked.action === "confirmDelete") return this.confirmDelete(r);
-    if (asked.action === "filterProject") return setFilter({ project: r.projectKey, include: r.kind === "own" || filterOf().include.includes(r.kind) ? filterOf().include : [...filterOf().include, r.kind] });
+    if (asked.action === "filterProject") return setFilter({ project: r.projectKey, include: r.type === "inbox" || filterOf().include.includes(r.type) ? filterOf().include : [...filterOf().include, r.type] });
     if (asked.action === "showHere") return this.showHere(r, asked.direction);
     if (asked.action === "moveToTab") return this.moveToTab(r, asked.tab);
     if (asked.action === "startHere") return this.startIn(shared(PULSE)?.projects.find((p) => p.key === r.projectKey) ?? null, { machine: r.machine, folder: r.checkout });
@@ -2605,7 +2600,7 @@ export default class Anyhost extends View {
   readBranches(cx, model) {
     if (this.branchesReading) return;
     const isLooking = window()?.active === true;
-    const worktrees = new Map(model.rows.filter((r) => !r.deleted && r.kind === "own" && r.projectKey !== NONE && this.onOf(r.machine) !== null).map((r) => [`${r.machine}\0${r.checkout}`, { machine: r.machine, folder: r.checkout }]));
+    const worktrees = new Map(model.rows.filter((r) => !r.deleted && r.type === "inbox" && r.projectKey !== NONE && this.onOf(r.machine) !== null).map((r) => [`${r.machine}\0${r.checkout}`, { machine: r.machine, folder: r.checkout }]));
     const isBack = isLooking && !this.wasLooking;
     this.wasLooking = isLooking;
     const due = [...worktrees].filter(([at]) => !this.branches.has(at) || isBack);
@@ -2647,7 +2642,7 @@ export default class Anyhost extends View {
       const tab = x.labels["herdr.tab"] || idOf();
       const machine = this.machineAt(x.address);
       const folder = folderAt.get(x.address) ?? "";
-      const holder = model.rows.filter((r) => r.kind === "own" && !r.deleted && hasWorktrees(r.projectKey) && r.machine === machine && isUnder(folder, r.checkout)).sort((a, b) => b.checkout.length - a.checkout.length)[0];
+      const holder = model.rows.filter((r) => r.type === "inbox" && !r.deleted && hasWorktrees(r.projectKey) && r.machine === machine && isUnder(folder, r.checkout)).sort((a, b) => b.checkout.length - a.checkout.length)[0];
       const space = (model.byKey.get(x.labels[SESSION_LABEL] || x.labels[VIEW_LABEL] || "") ?? holder)?.space;
       if (!space) continue;
       if (spaceOfTerminal(x.address) === live.activeSpace) shownFrom.push({ terminal: x.address, space: placedSpace(this.onOf(machine) ?? "", space), title: x.title || "a terminal" });
@@ -3426,6 +3421,7 @@ export default class Anyhost extends View {
     const key = terminal ? (terminals().find((x) => x.address === terminal)?.labels?.[SESSION_LABEL] ?? null) : null;
     if (key !== null && (wantedOf()?.session === key || Date.now() - ((shared(OPENED) ?? {})[key] ?? 0) < OPEN_QUIET_MS)) return;
     const facts = key === null ? null : (shared(PULSE)?.sessions?.[key] ?? null);
+    if (facts?.notifies === false) return;
     const toast = {
       id: idOf(),
       at: Date.now(),
@@ -3547,8 +3543,7 @@ export default class Anyhost extends View {
       isUnread: f.isUnread,
       isFiltered: filterOf().project === f.projectKey,
       projectName: f.projectName,
-      canStartHere: f.projectKey !== TEMPORARY,
-      cwd: f.cwd,
+        cwd: f.cwd,
       tabs,
       targets: f.tool === "claude" && !f.isRemote && !f.archived && !f.deleted ? (pulse?.targets ?? []) : [],
       tags: this.data?.tags ?? pulse?.tags ?? {},
@@ -4197,7 +4192,7 @@ export default class Anyhost extends View {
   }
 
   boardOf(model, { project, worktree }) {
-    const cards = model.rows.filter((r) => r.kind === "own" && !r.isChild && !r.archived && !r.deleted && (project === null || r.projectKey === project) && (worktree === null || sameWorktree(worktree, { machine: r.machine, folder: r.checkout }))).sort((a, b) => (b.state === "blocked") - (a.state === "blocked") || b.since - a.since);
+    const cards = model.rows.filter((r) => r.type === "inbox" && !r.isChild && !r.archived && !r.deleted && (project === null || r.projectKey === project) && (worktree === null || sameWorktree(worktree, { machine: r.machine, folder: r.checkout }))).sort((a, b) => (b.state === "blocked") - (a.state === "blocked") || b.since - a.since);
     const stages = this.data.stages;
     const pulse = shared(PULSE);
     const workspaceName = worktree === null ? null : (pulse?.workspaces ?? []).find((w) => sameWorktree(w, worktree))?.name;
@@ -4656,7 +4651,7 @@ export default class Anyhost extends View {
         ...(p.isChild ? [{ id: "promote", icon: `${OWN}/app-window`, label: "Make it an agent", ask: { action: "present", shape: "tab" } }] : []),
         { id: "peek", icon: `${OWN}/eye`, label: "Peek", ask: { action: "peek" } },
         ...(p.canSleep ? [{ id: "sleep", icon: `${OWN}/moon`, label: "Sleep", ask: { action: "sleep" } }] : []),
-        ...(!w && p.canStartHere ? [{ id: "start-here", icon: "square-pen", label: "New session in its folder", ask: { action: "startHere" } }] : []),
+        ...(!w ? [{ id: "start-here", icon: "square-pen", label: "New session in its folder", ask: { action: "startHere" } }] : []),
       ],
       p.archived || p.deleted
         ? []
@@ -5799,7 +5794,7 @@ export default class Anyhost extends View {
       }));
     const item = (s) => ({ id: `s-${s.key}`, session: s, title: s.title, run: close(() => this.open(s, null)) });
     const sessions = p.sessions
-      .filter((s) => !s.archived && (text === "" ? s.kind === "own" : has(s.title, s.projectName)))
+      .filter((s) => !s.archived && (text === "" ? s.type === "inbox" : has(s.title, s.projectName)))
       .slice(0, text === "" ? 12 : 40)
       .map(item);
     const archived = text === "" ? [] : p.sessions.filter((s) => s.archived && has(s.title, s.projectName)).slice(0, 40).map(item);
@@ -5823,7 +5818,7 @@ export default class Anyhost extends View {
     return rows
       .filter((r) => !r.deleted && !r.isChild)
       .sort(byRecent)
-      .map((r) => ({ ...targetOf(r), harness: r.harness, state: r.state, label: r.label, at: r.at, since: r.since, isOffline: r.isOffline, seenAt: r.seenAt, section: r.section, snoozedUntil: r.snoozedUntil, stateSinceMs: r.stateSinceMs, kind: r.kind, projectKey: r.projectKey, projectName: r.projectName }));
+      .map((r) => ({ ...targetOf(r), harness: r.harness, state: r.state, label: r.label, at: r.at, since: r.since, isOffline: r.isOffline, seenAt: r.seenAt, section: r.section, snoozedUntil: r.snoozedUntil, stateSinceMs: r.stateSinceMs, type: r.type, projectKey: r.projectKey, projectName: r.projectName }));
   }
 
   initTabs(cx) {
@@ -6567,15 +6562,15 @@ export default class Anyhost extends View {
 
   renderLifted(t) {
     const drag = this.pressed?.isMoving && this.pressed.bounds ? this.pressed : null;
-    if (drag !== null && this.kind === "tabs" && this.barBounds) {
+    if (drag !== null && this.view === "tabs" && this.barBounds) {
       const slot = this.tabsView.slotById.get(drag.id);
       if (slot) return this.liftedAt(this.tabSized(div()).child(this.slotElement(t, slot, true)), drag.bounds, this.barBounds, drag.shift, 0);
     }
-    if (drag !== null && this.kind === "board" && this.paneAt) {
+    if (drag !== null && this.view === "board" && this.paneAt) {
       const r = this.board?.model.byKey.get(drag.id);
       if (r) return this.liftedAt(this.boardCard(t, r, false, true), drag.bounds, this.paneAt, drag.at.x - drag.down.x, drag.at.y - drag.down.y);
     }
-    if (drag !== null && this.kind === "projects" && this.paneAt) {
+    if (drag !== null && this.view === "projects" && this.paneAt) {
       const lifted = this.entries.filter((entry) => this.isLiftedEntry(drag, entry));
       if (lifted.length > 0) return this.liftedAt(lifted.length === 1 ? this.entryElement(t, lifted[0], true) : v_flex().gap(1).rounded(UI.radius.control).bg(t.raised).shadow_md().cursor_grabbing().children(lifted.map((entry) => this.entryElement(t, entry))), drag.bounds, this.paneAt, 0, drag.shift);
     }

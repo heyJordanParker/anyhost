@@ -1,8 +1,6 @@
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { run } from './claude.ts'
-import type { MachineRoots } from './device.ts'
-import { isTemporary } from './transcript.ts'
 
 export const SESSION_LABEL = 'anyhost.session'
 export const SLEEP_LABEL = 'anyhost.sleep'
@@ -24,7 +22,7 @@ const inScope = (command: readonly string[]): string[] =>
 
 const hex12 = (text: string): string => new Bun.CryptoHasher('sha256').update(text).digest('hex').slice(0, 12)
 
-export const spaceOf = (cwd: string, checkout: string, roots: Pick<MachineRoots, 'home' | 'claudeTmp'>): string => (isTemporary(cwd, roots) ? 'anyhost-temporary' : checkout === '' ? 'anyhost-none' : `anyhost-w-${hex12(checkout)}`)
+export const spaceOf = (checkout: string): string => (checkout === '' ? 'anyhost-none' : `anyhost-w-${hex12(checkout)}`)
 
 export async function openTerminal(cwd: string, session: string, argv: readonly string[]): Promise<string> {
   const { address } = JSON.parse(await run(inScope([hcHere(), 'run', '--bg', '--json', '--no-parent', '--cwd', cwd, '--label', `${SESSION_LABEL}=${session}`, '--', ...argv]), { cwd })) as { readonly address: string }

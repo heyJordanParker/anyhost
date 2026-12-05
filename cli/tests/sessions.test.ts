@@ -1176,3 +1176,20 @@ test("a session lists with the parent, labels, and headless flag cmod last wrote
     cccccccc: { parent: '', isHeadless: true, labels: {} },
   })
 })
+
+test('a session follows the first rule that matches it, a rule you define before the defaults, Background for a headless run and Agents for every other', async () => {
+  const relay = await memoryRelay()
+  const { capture } = captureOn(mac, relay)
+  const entry = { tool: 'claude', title: '', cwd: '/work', repo: '', repoFolder: '', entrypoint: 'cli', size: 10, lastActivity: new Date().toISOString(), firstPrompt: 'Plan the trip', parent: '', isHeadless: false, labels: {} }
+  await relay.objects.put(`sessions/${mac.id}/index.json`, new TextEncoder().encode(JSON.stringify([
+    { ...entry, id: 'aaaaaaaa-0000-0000-0000-000000000001' },
+    { ...entry, id: 'bbbbbbbb-0000-0000-0000-000000000002', isHeadless: true },
+    { ...entry, id: 'cccccccc-0000-0000-0000-000000000003', isHeadless: true, labels: { team: 'nightly' } },
+  ])))
+  await organize(capture.relay, mac.id, [{ op: 'defineRules', rules: [{ name: 'Nightly', match: { labels: { team: 'nightly' } }, list: 'hidden', open: 'peek', notify: false }] }])
+
+  const { agents } = await agentsOf(capture)
+
+  expect(Object.fromEntries(agents.map(({ id, rule }) => [id.slice(0, 8), rule.name]))).toEqual({ aaaaaaaa: 'Agents', bbbbbbbb: 'Background', cccccccc: 'Nightly' })
+  await expect(organize(capture.relay, mac.id, [{ op: 'defineRules', rules: [{ name: 'Odd', match: {}, list: 'sideways' as 'inbox', open: 'tab', notify: true }] }])).rejects.toThrow('A rule lists a session in inbox, background or hidden, and opens it as a tab or a peek.')
+})

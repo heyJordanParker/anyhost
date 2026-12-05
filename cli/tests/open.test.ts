@@ -99,7 +99,7 @@ const placedOn = (folder: string): Map<string, string> =>
     return space === undefined || tab === undefined ? [] : [[tab, space] as const]
   }))
 
-test('each worktree of a repository shows its sessions in a Herdr space of its own, keyed by its root folder, while sessions outside git and in a temporary folder keep their one space each, and an open alone places none', async () => {
+test('each worktree of a repository shows its sessions in a Herdr space of its own, keyed by its root folder, while sessions outside git share one space, and an open alone places none', async () => {
   const relay = await memoryRelay()
   const worker = await machineFor(relay, WORKER, { uploadEvery: 3600 })
   herdrAppOn(worker.folder)
@@ -134,7 +134,7 @@ test('each worktree of a repository shows its sessions in a Herdr space of its o
 
   const keyOf = (checkout: string): string => `anyhost-w-${new Bun.CryptoHasher('sha256').update(checkout).digest('hex').slice(0, 12)}`
   expect(placedByOpen).toEqual(new Map())
-  expect(sessions.map(({ id }) => placedOn(worker.folder).get(id.slice(0, 8)))).toEqual([keyOf(main), keyOf(main), keyOf(fix), 'anyhost-none', 'anyhost-temporary'])
+  expect(sessions.map(({ id }) => placedOn(worker.folder).get(id.slice(0, 8)))).toEqual([keyOf(main), keyOf(main), keyOf(fix), 'anyhost-none', 'anyhost-none'])
 }, 60_000)
 
 test("a sleeping session whose row in anyhost.db names its worktree shows in that worktree's space, as git names it", async () => {

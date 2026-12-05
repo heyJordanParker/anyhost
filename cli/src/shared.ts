@@ -25,7 +25,30 @@ export type Shared = {
   readonly staged: Readonly<Record<string, string>>
   readonly worktreeOrder: Readonly<Record<string, readonly Worktree[]>>
   readonly preferences: Readonly<Record<string, unknown>>
+  readonly rules: readonly Rule[]
 }
+
+export type Rule = {
+  readonly name: string
+  readonly match: { readonly labels?: Readonly<Record<string, string>>; readonly hasParent?: boolean; readonly isHeadless?: boolean; readonly harness?: string }
+  readonly list: 'inbox' | 'background' | 'hidden'
+  readonly open: 'tab' | 'peek'
+  readonly notify: boolean
+}
+export type RuleFacts = { readonly parent: string; readonly isHeadless: boolean; readonly labels: Readonly<Record<string, string>>; readonly harness: string }
+
+export const DEFAULT_RULES: readonly Rule[] = [
+  { name: 'Background', match: { isHeadless: true }, list: 'background', open: 'peek', notify: false },
+  { name: 'Agents', match: {}, list: 'inbox', open: 'tab', notify: true },
+]
+
+const matches = ({ match }: Rule, facts: RuleFacts): boolean =>
+  Object.entries(match.labels ?? {}).every(([key, value]) => facts.labels[key] === value) &&
+  (match.hasParent === undefined || match.hasParent === (facts.parent !== '')) &&
+  (match.isHeadless === undefined || match.isHeadless === facts.isHeadless) &&
+  (match.harness === undefined || match.harness === facts.harness)
+
+export const ruleOf = (shared: Shared, facts: RuleFacts): Rule => [...shared.rules, ...DEFAULT_RULES].find((rule) => matches(rule, facts)) ?? (DEFAULT_RULES.at(-1) as Rule)
 
 export type Worktree = { readonly machine: string; readonly folder: string }
 export type Window = { readonly layout?: Readonly<Record<string, unknown>>; readonly zoomed?: string | null }
@@ -38,6 +61,7 @@ export type Organize =
   | { readonly op: 'dropTag'; readonly id: string }
   | { readonly op: 'tagSession'; readonly session: string; readonly tag: string; readonly on: boolean }
   | { readonly op: 'defineStages'; readonly stages: readonly Stage[] }
+  | { readonly op: 'defineRules'; readonly rules: readonly Rule[] }
   | { readonly op: 'stageSession'; readonly session: string; readonly stage: string }
   | { readonly op: 'parentSession'; readonly session: string; readonly parent: string; readonly source?: string }
   | { readonly op: 'moveProjects'; readonly projects: readonly string[]; readonly before: string | null }
@@ -52,7 +76,7 @@ const DAY_MS = 86_400_000
 const SUBAGENT_SETTLE_MS = 3_600_000
 export const SETTLE_MOST_DAYS = 90
 export const PURGE_AFTER_DAYS = [7, 30, 90]
-const EMPTY: Shared = { archived: {}, settled: {}, snoozed: {}, deleted: {}, purgeAsked: {}, purged: {}, settleAfterDays: 7, purgeAfterDays: 30, projectNames: {}, projectOrder: [], visited: {}, lastMachine: '', reach: {}, parents: {}, pinned: {}, pinOrder: [], tags: {}, tagged: {}, stages: [], staged: {}, worktreeOrder: {}, preferences: {} }
+const EMPTY: Shared = { archived: {}, settled: {}, snoozed: {}, deleted: {}, purgeAsked: {}, purged: {}, settleAfterDays: 7, purgeAfterDays: 30, projectNames: {}, projectOrder: [], visited: {}, lastMachine: '', reach: {}, parents: {}, pinned: {}, pinOrder: [], tags: {}, tagged: {}, stages: [], staged: {}, worktreeOrder: {}, preferences: {}, rules: [] }
 
 const decodedOnce = new WeakMap<Read, Shared>()
 const LISTED_PREFERENCES = ['shelves', 'unfolded', 'closed']
@@ -234,6 +258,12 @@ function organized(shared: Shared, change: Exclude<Organize, { op: 'window' }>):
       const kept = new Set(change.stages.map(({ id }) => id))
       if (kept.size !== change.stages.length || change.stages.some(({ name }) => name.trim() === '')) throw new Error('Each stage needs a name and an id of its own.')
       return { ...shared, stages: change.stages.map(({ id, name }) => ({ id, name: name.trim() })), staged: Object.fromEntries(Object.entries(shared.staged).filter(([, stage]) => kept.has(stage))) }
+    }
+    case 'defineRules': {
+      const names = new Set(change.rules.map(({ name }) => name))
+      if (names.size !== change.rules.length || change.rules.some(({ name }) => name.trim() === '')) throw new Error('Each rule needs a name of its own.')
+      if (change.rules.some(({ list, open }) => !['inbox', 'background', 'hidden'].includes(list) || !['tab', 'peek'].includes(open))) throw new Error('A rule lists a session in inbox, background or hidden, and opens it as a tab or a peek.')
+      return { ...shared, rules: change.rules }
     }
     case 'stageSession':
       if (change.stage !== '' && !shared.stages.some(({ id }) => id === change.stage)) throw new Error(`No stage has the id ${change.stage}.`)

@@ -766,15 +766,12 @@ async function placeOnScreen(terminal: string, session: string, place: Place, sp
 async function spaceHere(capture: Capture, session: string, cwd: string): Promise<string> {
   const row = capture.db.query<{ cwd: string; repo: string; repo_folder: string }, [string]>('select cwd, repo, repo_folder from sessions where id = ?').get(session)
   const { repo, folder } = row?.cwd === cwd ? { repo: row.repo, folder: row.repo_folder } : await checkoutOf(cwd)
-  return spaceOf(cwd, repo === '' ? '' : checkoutOfEntry({ cwd, repo, repoFolder: folder }, ''), capture.roots)
+  return spaceOf(repo === '' ? '' : checkoutOfEntry({ cwd, repo, repoFolder: folder }, ''))
 }
 
-async function spaceThere(capture: Capture, session: string, holder: DeviceRef): Promise<string> {
-  const [listed, devices] = await Promise.all([listSessions(capture), devicesOf(capture.relay)])
-  const entry = listed.find(({ id }) => id === session)
-  const roots = devices.get(holder.id)?.roots
-  if (entry === undefined || roots === undefined) return 'anyhost-none'
-  return spaceOf(entry.cwd, entry.repo === '' ? '' : checkoutOfEntry(entry, ''), roots)
+async function spaceThere(capture: Capture, session: string): Promise<string> {
+  const entry = (await listSessions(capture)).find(({ id }) => id === session)
+  return spaceOf(entry === undefined || entry.repo === '' ? '' : checkoutOfEntry(entry, ''))
 }
 
 export async function showAgent(capture: Capture, asked: string, place: Place, here: MoveHere, reachOf: (machine: string) => Promise<string | null>): Promise<{ readonly session: string; readonly machine: string; readonly terminal: string }> {
@@ -790,7 +787,7 @@ export async function showAgent(capture: Capture, asked: string, place: Place, h
   const told = await tell(capture, session, { text: '', keys: [], lines: 0, sender: '' }, here)
   if (told.terminal === undefined) throw new Error(`${holder.name} answered no terminal of ${session.slice(0, 8)}: it runs there in none, or its anyhost is older than this one.`)
   const terminal = `${reach}/${told.terminal}`
-  await placeOnScreen(terminal, session, place, () => spaceThere(capture, session, holder))
+  await placeOnScreen(terminal, session, place, () => spaceThere(capture, session))
   await showTerminal(session, terminal, place)
   return { session, machine: holder.name, terminal }
 }
