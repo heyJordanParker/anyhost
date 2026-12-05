@@ -245,6 +245,30 @@ test('a key pressed in an asleep terminal continues the session in that terminal
   expect((await sent.next()).value).toMatch(new RegExp(`^t0 cd ${cwd} && exec .* claude --resume ${SESSION}$`))
 }, 60_000)
 
+test('a settled session kept in a tab sleeps in its pane once no screen shows it, and an open wakes it in that pane and leaves it settled', async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const cwd = transcriptIn(laptop)
+  const { start, claude } = await startScriptIn(laptop)
+  await serveOn({ ...laptop.env, ANYHOST_BACKUP_MS: '1000', ANYHOST_LEFT_SCREEN_MS: '0' })
+  await hookOn(laptop.socket, 'started', cwd, SESSION)
+
+  const settled = await postTo(laptop.socket, '/agents/settle', { session: SESSION, settled: true })
+  const asleep = await printedUntil(start, 'continue it')
+  coreSays(laptop.folder, coreEvent('labels', 't0', { labels: { ...PLACED, 'anyhost.asleep': '1000' } }))
+  const opened = await postTo(laptop.socket, '/agents/open', { session: SESSION })
+  const listed = JSON.parse((await anyhostOn(laptop.env, ['list', '--json'])).out) as { readonly agents: readonly { readonly id: string; readonly state: string }[] }
+
+  expect(settled.status).toBe(200)
+  expect(asleep).toContain('Asleep · Press any key to continue it')
+  expect(isAlive(claude)).toBe(false)
+  expect(hasEnded(start)).toBe(false)
+  expect(opened.status).toBe(200)
+  expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('run') || call.startsWith('kill'))).toEqual([])
+  expect(sentOn(laptop.folder)).toEqual([expect.stringMatching(new RegExp(`^t0 cd ${cwd} && exec .* claude --resume ${SESSION}$`))])
+  expect(listed.agents.find(({ id }) => id === SESSION)?.state).toBe('settled')
+}, 60_000)
+
 test('an idle session counts its stop time from the later of going idle and the last time a screen showed it, so one a screen showed 100 s ago and one that went idle 100 s ago stay', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)

@@ -1322,7 +1322,7 @@ export default class Anyhost extends View {
     }
     if (this.kind === "tabs") {
       const { isLoaded, isAll, labels, project, slots, lights, hasViews, hasButtons, openPanel, work } = this.tabsView;
-      return { root: JSON.stringify([isLoaded, lights, hasViews, hasButtons, project, openPanel, work.mode, work.id, work.settings, work.workspace?.key ?? null]), list: JSON.stringify([isLoaded, isAll, labels, project, slots.map((slot) => [slot.id, slot.lane, slot.isPinned])]), head: "" };
+      return { root: JSON.stringify([isLoaded, lights, hasViews, hasButtons, project, openPanel, work.mode, work.id, work.settings, work.workspace?.key ?? null]), list: JSON.stringify([isLoaded, isAll, labels, project, slots.map((slot) => [slot.id, slot.lane, slot.isPinned, this.isHidden(slot) && (slot.pill?.state ?? "")])]), head: "" };
     }
     const shown = this.shown;
     return {
@@ -5837,6 +5837,7 @@ export default class Anyhost extends View {
     this.pointerY = 0;
     this.barBounds = null;
     this.widths = new Map();
+    this.sliding = new Map();
     this.closing = new Set();
     this.leaving = new Set();
     this.recent = saved("recent", []);
@@ -5969,7 +5970,7 @@ export default class Anyhost extends View {
       layout(),
       machines(),
       [w?.platform, w?.titlebar, w?.fullscreen, w?.buttons, at?.space, at?.tab, at?.pane, at?.terminal],
-      [shared(PULSE), filterOf(), preference("workspaces", {}), windowsNow(), outboxOf(), shared(DRAG_TAB), wantedOf(), shared(SPLIT), openingOf(), shared("layout"), presentedOf(), w?.active],
+      [shared(PULSE), filterOf(), preference("workspaces", {}), entriesOf("foldedGroups"), windowsNow(), outboxOf(), shared(DRAG_TAB), wantedOf(), shared(SPLIT), openingOf(), shared("layout"), presentedOf(), w?.active],
       [this.width, this.focusTarget, stackOf(), [...this.closing], this.pressed?.isMoving === true, this.picked],
     ]);
   }
@@ -6039,8 +6040,10 @@ export default class Anyhost extends View {
     const slots = this.slotsOf(pills.filter((pill) => !isLeaving(pill)), discarded);
     const at = slots.findIndex((slot) => slot.pill?.isShown);
     const active = at < 0 || !isAll ? at : at + slots.slice(0, at + 1).filter((slot, i) => this.startsGroup(slots, i)).length;
-    if (active >= 0 && active !== this.shownIndex) this.tabScroll.scroll_to_item(active);
+    const folds = JSON.stringify(isAll ? entriesOf("foldedGroups") : {});
+    if (active >= 0 && (active !== this.shownIndex || folds !== this.shownFolds)) this.tabScroll.scroll_to_item(active);
     this.shownIndex = active;
+    this.shownFolds = folds;
     const w = window();
     const sidebar = find(root, "sidebar");
     const isLoaded = isLayoutLoaded();
@@ -6057,9 +6060,10 @@ export default class Anyhost extends View {
       project: isAll ? null : (work.workspace?.name ?? (work.workspace?.key ? (shared(PULSE)?.known.find((p) => p.key === work.workspace.key)?.name ?? projectNameOf(work.workspace.key)) : null)),
       isAll,
       labels: isAll ? Object.fromEntries(groups.map((space) => [space.id, this.groupName(space)])) : {},
+      folded: isAll ? entriesOf("foldedGroups") : {},
       openPanel: panelShown(root),
     };
-    const signature = JSON.stringify([this.tabsView.isLoaded, [...this.leaving], pills.map((pill) => [pill.tab.id, pill.space, pill.tab.name, pill.tab.index, pill.program?.icon ?? null, pill.program?.tint ?? null, pill.sessions, pill.state, pill.isPinned, pill.isShown]), discarded, work.mode, work.id, work.settings, work.focused, work.terminals, this.tabsView.lights, this.tabsView.hasViews, this.tabsView.hasButtons, this.tabsView.project, this.tabsView.labels, this.tabsView.openPanel, pinsInOrder()]);
+    const signature = JSON.stringify([this.tabsView.isLoaded, this.tabsView.folded, [...this.leaving], pills.map((pill) => [pill.tab.id, pill.space, pill.tab.name, pill.tab.index, pill.program?.icon ?? null, pill.program?.tint ?? null, pill.sessions, pill.state, pill.isPinned, pill.isShown]), discarded, work.mode, work.id, work.settings, work.focused, work.terminals, this.tabsView.lights, this.tabsView.hasViews, this.tabsView.hasButtons, this.tabsView.project, this.tabsView.labels, this.tabsView.openPanel, pinsInOrder()]);
     if (signature === this.tabsSignature) return false;
     this.tabsSignature = signature;
     return true;
@@ -6473,16 +6477,93 @@ export default class Anyhost extends View {
     const offsets = drag?.sortable ? drag.offsets() : new Map();
     const mounted = new Set();
     this.mounted = mounted;
+    const items = slots.flatMap((slot, i) => [...(isAll && this.startsGroup(slots, i) ? [{ lane: slot.lane }] : []), { slot }]);
     return h_flex()
       .id("ah-tab-list")
       .size_full()
       .min_w(0)
-      .gap(UI.space.xs)
       .items_center()
       .overflow_x_scroll()
       .track_scroll(this.tabScroll)
       .when(isLoaded && slots.length === 0, (el) => el.child(div().px(UI.space.sm).text_size(UI.text.caption).text_color(t.dim).child(project ? `No open sessions in ${project}` : "No open sessions")))
-      .children(slots.flatMap((slot, i) => [...(isAll && this.startsGroup(slots, i) ? [this.chip(t, labels[slot.lane] ?? "", this.hueFor(labels[slot.lane]))] : []), this.slide(this.tabSized(div().id(`ah-slot-${slot.id}`)).child(this.partFor(slot.id, mounted, () => this.slotElement(t, slot))), "x", offsets.get(slot.id) ?? 0, drag !== null)]));
+      .children(
+        items.map(({ lane, slot }, i) => {
+          const lead = i === 0 ? 0 : UI.space.xs;
+          if (slot === undefined) return h_flex().flex_none().child(div().w(lead).flex_none()).child(this.groupLabel(t, lane, labels[lane] ?? ""));
+          const isHidden = this.isHidden(slot);
+          const width = (this.widths.get(slot.id) ?? TAB_LEAST) + lead;
+          return h_flex()
+            .id(`ah-tab-fold-${slot.id}`)
+            .flex_none()
+            .overflow_hidden()
+            .when(isHidden || this.sliding.has(slot.lane), (el) => el.w(isHidden ? 0 : width).transition("width", UI.motion))
+            .opacity(isHidden ? 0 : 1)
+            .transition("opacity", UI.motion)
+            .child(div().w(lead).flex_none())
+            .child(this.slide(this.tabSized(div().id(`ah-slot-${slot.id}`)).child(this.partFor(slot.id, mounted, () => this.slotElement(t, slot))), "x", offsets.get(slot.id) ?? 0, drag !== null));
+        }),
+      );
+  }
+
+  isHidden(slot) {
+    return !slot.isPinned && this.tabsView.folded[slot.lane] === true && slot.pill?.isShown !== true;
+  }
+
+  groupLabel(t, lane, name) {
+    const isFolded = this.tabsView.folded[lane] === true;
+    const hidden = this.tabsView.slots.filter((slot) => slot.lane === lane && this.isHidden(slot));
+    const states = hidden.map((slot) => slot.pill?.state);
+    const state = Object.keys(STATE).find((each) => states.includes(each));
+    const color = this.hueFor(name);
+    return h_flex()
+      .id(`ah-group-${lane}`)
+      .h(UI.height.inline)
+      .px(UI.space.xs)
+      .gap(UI.space.xs)
+      .flex_none()
+      .max_w(140)
+      .items_center()
+      .rounded(UI.radius.pill)
+      .text_size(UI.text.caption)
+      .font_medium()
+      .text_color(color)
+      .bg(color + "24")
+      .cursor_pointer()
+      .hover((s) => s.bg(color + "33"))
+      .tooltip(isFolded ? `Show the tabs of ${name}` : `Fold the tabs of ${name}`)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.toggleGroup(cx, lane);
+      })
+      .when(isFolded && this.stateLead(state) !== null, (el) => el.child(svg(iconPath(STATE[state].icon)).size(UI.icon.small).flex_none().text_color(this.stateColor(state))))
+      .child(div().min_w(0).truncate().child(name))
+      .when(isFolded && hidden.length > 0, (el) => el.child(div().flex_none().font_normal().child(String(hidden.length))))
+      .when(isFolded, (el) => el.child(svg(`${ICON}/chevron-right.svg`).size(UI.icon.small).flex_none()));
+  }
+
+  toggleGroup(cx, lane) {
+    const isFolding = this.tabsView.folded[lane] !== true;
+    const slid = Date.now();
+    this.sliding.set(lane, slid);
+    const fold = (cx) => {
+      preferEntry("foldedGroups", lane, isFolding ? true : null);
+      this.refreshTabs(this.workNow());
+      this.placeParts(cx);
+      this.redrawList(cx);
+      cx.timer.after(UI.motion.duration + FRAME_MS, (cx) => {
+        if (this.sliding.get(lane) === slid) this.sliding.delete(lane);
+        if (this.shownIndex >= 0) this.tabScroll.scroll_to_item(this.shownIndex);
+        this.redrawList(cx);
+      });
+    };
+    if (!isFolding) return fold(cx);
+    this.redrawList(cx);
+    cx.timer.after(FRAME_MS, fold);
+  }
+
+  measure(slot, width) {
+    if (this.tabsView?.folded[slot.lane] !== true && !this.sliding.has(slot.lane)) this.widths.set(slot.id, width);
   }
 
   renderLifted(t) {
@@ -6511,7 +6592,7 @@ export default class Anyhost extends View {
     const slots = this.tabsView.slots;
     const slot = slots.find((each) => each.id === drag.id);
     if (!slot) return;
-    const lane = slots.filter((each) => each.lane === slot.lane);
+    const lane = slots.filter((each) => each.lane === slot.lane && !this.isHidden(each));
     drag.sortable = { ids: lane.map((each) => each.id), sizes: lane.map((each) => this.widths.get(each.id) ?? TAB_LEAST), gap: UI.space.xs, axis: "x" };
     this.dragKeys.focus();
     if (slot.pill) setShared(DRAG_TAB, { tab: slot.id, title: slot.pill.tab.name, space: slot.pill.space, terminals: panes().filter((x) => x.tab === slot.id && x.terminal).map((x) => x.terminal), overlay: null, lifted: false });
@@ -6659,7 +6740,7 @@ export default class Anyhost extends View {
       .id(`ah-tab-${id}`)
       .h_full()
       .max_w_full()
-      .on_size_change((size) => this.widths.set(slot.id, size.width))
+      .on_size_change((size) => this.measure(slot, size.width))
       .px(UI.space.sm)
       .gap(UI.space.sm)
       .items_center()
@@ -6740,7 +6821,7 @@ export default class Anyhost extends View {
       .id(`ah-tab-${tab.id}`)
       .h_full()
       .max_w_full()
-      .on_size_change((size) => this.widths.set(slot.id, size.width))
+      .on_size_change((size) => this.measure(slot, size.width))
       .px(UI.space.sm)
       .gap(UI.space.sm)
       .items_center()
