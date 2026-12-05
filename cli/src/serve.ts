@@ -468,7 +468,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   let activityChanged = (): void => undefined
   let announceWrite: (written: Written) => void = () => undefined
-  const changedAfter = (version: string): Promise<void> =>
+  const changedAfter = (version: string, waitMs: number): Promise<void> =>
     version !== sessionsVersion()
       ? Promise.resolve()
       : new Promise((resolve) => {
@@ -477,7 +477,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
             clearTimeout(timer)
             resolve()
           }
-          const timer = setTimeout(wake, LIST_WAIT_MS)
+          const timer = setTimeout(wake, waitMs)
           versionWaits.add(wake)
         })
   const runJob = async (work: Work, what: string): Promise<JobLine> => {
@@ -1299,7 +1299,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     const known = new Map(devices.map((machine) => [machine.id, machine]))
     return { ...(await agentsOf(capture, { statuses: { ...elsewhere.statuses, ...here.statuses }, since: { ...elsewhere.since, ...here.since }, background: [...elsewhere.background, ...here.background] }, sessionTerminals(), shownSessionsAt(), await listOf(known))), asleep: [...asleepTerminals().keys()], machines }
   }
-  const listings = new Map<string, Listing>()
+  const listings = new Map<string, { readonly agents: Listing; readonly rest: number | bigint }>()
   const listNow = async (after?: string): Promise<object> => {
     for (;;) {
       const version = sessionsVersion()
@@ -1307,13 +1307,27 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       if (version !== sessionsVersion()) continue
       changeAt(agents.changesAt)
       const listing = listingOf(agents.agents)
+      const rest = Bun.hash(JSON.stringify({ ...agents, agents: [] }))
       const named = listings.get(version)
-      if (named !== undefined && !isSameListing(named, listing)) sessionsChanged()
-      listings.set(sessionsVersion(), listing)
+      if (named !== undefined && (!isSameListing(named.agents, listing) || named.rest !== rest)) sessionsChanged()
+      listings.set(sessionsVersion(), { agents: listing, rest })
       for (const old of [...listings.keys()].slice(0, -LISTINGS_KEPT)) listings.delete(old)
       const listed = { ...agents, here: device.id, version: sessionsVersion() }
       const before = after === undefined ? undefined : listings.get(after)
-      return before === undefined ? listed : { ...listed, since: after, ...changesSince(listed.agents, listing, before) }
+      return before === undefined ? listed : { ...listed, since: after, ...changesSince(listed.agents, listing, before.agents) }
+    }
+  }
+  const isSameAnswer = (before: string, now: string): boolean => {
+    const [was, is] = [listings.get(before), listings.get(now)]
+    return was !== undefined && is !== undefined && was.rest === is.rest && isSameListing(was.agents, is.agents)
+  }
+  const listChangedAfter = async (after: string): Promise<object> => {
+    const deadline = Date.now() + LIST_WAIT_MS
+    for (let version = after; ; ) {
+      await changedAfter(version, deadline - Date.now())
+      const listed = (await listNow(after)) as { readonly version: string }
+      if (Date.now() >= deadline || !isSameAnswer(after, listed.version)) return listed
+      version = listed.version
     }
   }
   const purgeRead = async (): Promise<{ readonly shared: Shared; readonly agents: readonly Agent[]; readonly onScreen: ReadonlySet<string> }> => {
@@ -1716,8 +1730,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         })
       if (request.method === 'GET' && pathname === '/agents') {
         const after = new URL(request.url).searchParams.get('after')
-        if (after !== null) await changedAfter(after)
-        return await throughRelay(() => listNow(after ?? undefined))
+        return await throughRelay(() => (after === null ? listNow() : listChangedAfter(after)))
       }
       const claim = /^\/claims\/([\w-]+)$/.exec(pathname)?.[1]
       if (request.method === 'GET' && claim !== undefined) return Response.json(await holderOf(claim))
