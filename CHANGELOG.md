@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.39] - 2026-12-05
+
+### Changed
+- Your tags are labels. A tag you put on a session in the pane is a label cmod keeps in the session, so `cmod sessions list --json` and every mod read it, and `cmod sessions label` sets one the pane shows as a tag. A tag keeps its name and color. Deleting a tag takes its label off every session. A Codex session keeps its labels in anyhost's own record until anyhost runs Codex through cmod.
+
 ## [0.11.38] - 2026-12-05
 
 ### Added
