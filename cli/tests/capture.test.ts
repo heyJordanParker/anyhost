@@ -1274,7 +1274,7 @@ test('a database of a newer anyhost is refused whole, so an older anyhost drops 
   capture.db.run('pragma user_version = 99')
   capture.db.close()
 
-  expect(() => openDatabase(join(folder, 'state'))).toThrow(`${join(folder, 'state', 'anyhost.db')} is a database of a newer anyhost, at version 99, and this anyhost reads version 14, so it changes nothing there. Update anyhost on this machine.`)
+  expect(() => openDatabase(join(folder, 'state'))).toThrow(`${join(folder, 'state', 'anyhost.db')} is a database of a newer anyhost, at version 99, and this anyhost reads version 15, so it changes nothing there. Update anyhost on this machine.`)
   const kept = new Database(join(folder, 'state', 'anyhost.db'))
   expect(kept.query<{ count: number }, []>('select count(*) as count from sessions').get()?.count).toBe(1)
 })
@@ -1290,7 +1290,7 @@ test('a command opens the database while another process writes to it, waiting f
   await writer.exited
 })
 
-test('a database of version 4 to 13 opens at version 14 with every row it held, its holders gaining what each session wants and its journals sealing at the next pass, one stamped 12 without its columns gains them, one with the hook_states of a 0.9.0 working tree or the slots of 0.11.31 loses those tables alone, and one older than version 4 starts over', () => {
+test('a database of version 4 to 14 opens at version 15 with every row it held, its holders gaining what each session wants and its journals sealing at the next pass, one stamped 12 without its columns gains them, one with the hook_states of a 0.9.0 working tree or the slots of 0.11.31 loses those tables alone, and one older than version 4 starts over', () => {
   const databaseAt = (version: number): string => {
     const folder = join(temporaryFolder(), 'state')
     mkdirSync(folder)
@@ -1319,16 +1319,16 @@ test('a database of version 4 to 13 opens at version 14 with every row it held, 
     db.query('pragma user_version').get(),
     db.query('select session, end, sealed, written_at, compacted_end, compacted_kept, compact_after, replaced, sealed_at from journals').all(),
     db.query('select session, path, journal_size from files').all(),
-    db.query('select id, title, last_said, titled, last_prompt_at, source from sessions').all(),
+    db.query('select id, title, last_said, titled, last_prompt_at, source, metadata from sessions').all(),
     db.query("select name from sqlite_master where name in ('hook_states', 'slots')").all(),
     db.query('select session, device, wanted, spec, error from holders').all(),
   ]
 
   expect(rowsOf(openDatabase(databaseAt(4)))).toEqual([
-    { user_version: 14 },
+    { user_version: 15 },
     [{ session: SESSION, end: 900, sealed: 600, written_at: 1700000000000, compacted_end: 0, compacted_kept: 0, compact_after: 0, replaced: 0, sealed_at: 0 }],
     [{ session: SESSION, path: '/home/ada/.claude/projects/-work-trip/s.jsonl', journal_size: 900 }],
-    [{ id: SESSION, title: 'trip', last_said: '', titled: 0, last_prompt_at: '', source: '' }],
+    [{ id: SESSION, title: 'trip', last_said: '', titled: 0, last_prompt_at: '', source: '', metadata: '' }],
     [],
     [{ session: SESSION, device: 'device-laptop', wanted: '', spec: '', error: '' }],
   ])
@@ -1341,5 +1341,6 @@ test('a database of version 4 to 13 opens at version 14 with every row it held, 
   expect(rowsOf(openDatabase(databaseAt(11)))).toEqual(rowsOf(openDatabase(databaseAt(4))))
   expect(rowsOf(openDatabase(databaseAt(12)))).toEqual(rowsOf(openDatabase(databaseAt(4))))
   expect(rowsOf(openDatabase(databaseAt(13)))).toEqual(rowsOf(openDatabase(databaseAt(4))))
-  expect(rowsOf(openDatabase(databaseAt(3)))).toEqual([{ user_version: 14 }, [], [], [], [], []])
+  expect(rowsOf(openDatabase(databaseAt(14)))).toEqual(rowsOf(openDatabase(databaseAt(4))))
+  expect(rowsOf(openDatabase(databaseAt(3)))).toEqual([{ user_version: 15 }, [], [], [], [], []])
 })

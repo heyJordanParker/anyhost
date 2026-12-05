@@ -12,7 +12,7 @@ import { devicesOf, stateFolder, type DataFolder, type Device, type MachineRoots
 import type { Call, RanOf, Read, ReadsKept, Relay } from './relay.ts'
 import { relocate } from './relocate.ts'
 import { Replay } from './sessions.ts'
-import { codexNameOf, codexState, cutsOf, filesOf, filesUnder, firstUuidIn, forkedTranscript, forkIn, forkStartsIn, historyOf, isTemporary, linesFiles, NAMED_RANK, namedIn, namesFork, oneLine, ownerOf, parentOf, piecesFrom, RENAMED_RANK, summarize, TITLE_RULES, transcriptOf, transcriptsOn, uuidsIn, type Fork, type Summary, type Tool } from './transcript.ts'
+import { codexNameOf, codexState, cutsOf, filesOf, filesUnder, firstUuidIn, forkedTranscript, forkIn, forkStartsIn, historyOf, isTemporary, linesFiles, NAMED_RANK, namedIn, namesFork, oneLine, ownerOf, parentOf, piecesFrom, RENAMED_RANK, summarize, TITLE_RULES, transcriptOf, transcriptsOn, uuidsIn, factsOf, type Facts, type Fork, type Summary, type Tool } from './transcript.ts'
 
 export const FRAME_BYTES = 64 * 2 ** 20
 const SCAN_READ_BYTES = 2 ** 20
@@ -53,6 +53,7 @@ const MIGRATIONS: readonly (readonly Migration[])[] = [
   ],
   [{ droppedTable: 'chunks' }],
   [{ droppedTable: 'slots' }],
+  [['sessions', 'metadata', "text not null default ''"]],
 ]
 const SCHEMA = OLDEST_SCHEMA + MIGRATIONS.length
 
@@ -72,7 +73,7 @@ export type IndexedSession = {
   readonly source: string
   readonly size: number
   readonly deleted: boolean
-}
+} & Facts
 export type Code = { readonly captureCode: typeof captureCode; readonly restoreCode: typeof restoreCode }
 export type Capture = Code & {
   readonly relay: Relay
@@ -120,7 +121,7 @@ export type Journal = { readonly session: string; readonly tool: Tool; readonly 
 
 type FileRow = { session: string; path: string; journal_size: number; local_size: number; tail: Uint8Array; sha256: string; mtime: number }
 type JournalRow = { session: string; tool: Tool; end: number; sealed: number; written_at: number; stopped: string; holder: string }
-type SessionRow = { id: string; tool: Tool; title: string; title_rank: number; first_prompt: string; cwd: string; repo: string; repo_folder: string; entrypoint: string; last_said: string; last_activity: string; last_prompt_at: string; source: string; size: number }
+type SessionRow = { id: string; tool: Tool; title: string; title_rank: number; first_prompt: string; cwd: string; repo: string; repo_folder: string; entrypoint: string; last_said: string; last_activity: string; last_prompt_at: string; source: string; metadata: string; size: number }
 type Source = { readonly size: number; readonly mtime: number; read(from: number, to: number): Promise<Uint8Array> }
 type Change = { readonly header: RecordHeader; readonly bytes: Uint8Array; readonly region?: { readonly from: number; readonly to: number }; readonly state: FileState; readonly hasher: Bun.CryptoHasher; readonly isPartial: boolean }
 
@@ -2078,7 +2079,7 @@ export function checkoutOf(cwd: string): Promise<Checkout> {
 function sessionRow(db: Database, id: string, tool: Tool): SessionRow {
   return (
     db.query<SessionRow, [string]>('select * from sessions where id = ?').get(id) ?? {
-      id, tool, title: '', title_rank: 0, first_prompt: '', cwd: '', repo: '', repo_folder: '', entrypoint: '', last_said: '', last_activity: '', last_prompt_at: '', source: '', size: 0,
+      id, tool, title: '', title_rank: 0, first_prompt: '', cwd: '', repo: '', repo_folder: '', entrypoint: '', last_said: '', last_activity: '', last_prompt_at: '', source: '', metadata: '', size: 0,
     }
   )
 }
@@ -2086,19 +2087,19 @@ function sessionRow(db: Database, id: string, tool: Tool): SessionRow {
 export async function recordSummary(capture: Pick<Capture, 'db' | 'roots'>, id: string, tool: Tool, texts: AsyncIterable<Uint8Array | string> | Iterable<Uint8Array | string>, size: number, writtenAt: string): Promise<boolean> {
   const { db } = capture
   const row = sessionRow(db, id, tool)
-  let after: Summary = { title: row.title, titleRank: row.title_rank, firstPrompt: row.first_prompt, cwd: row.cwd, repo: tool === 'codex' ? row.repo : '', entrypoint: row.entrypoint, lastSaid: row.last_said, lastActivity: row.last_activity, lastPromptAt: row.last_prompt_at, source: row.source }
+  let after: Summary = { title: row.title, titleRank: row.title_rank, firstPrompt: row.first_prompt, cwd: row.cwd, repo: tool === 'codex' ? row.repo : '', entrypoint: row.entrypoint, lastSaid: row.last_said, lastActivity: row.last_activity, lastPromptAt: row.last_prompt_at, source: row.source, metadata: row.metadata }
   for await (const text of texts) after = summarize(after, text, tool)
   const lastActivity = after.lastActivity || writtenAt
   const checkout = await checkoutOf(after.cwd)
   const title = (tool === 'codex' ? await codexNameOf(id, capture.roots.codexHome) : undefined) ?? after.title
   const repo = checkout.repo || after.repo
   db.query(
-    `insert into sessions (id, tool, title, title_rank, first_prompt, cwd, repo, repo_folder, entrypoint, last_said, last_activity, last_prompt_at, source, size) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `insert into sessions (id, tool, title, title_rank, first_prompt, cwd, repo, repo_folder, entrypoint, last_said, last_activity, last_prompt_at, source, metadata, size) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      on conflict (id) do update set title = excluded.title, title_rank = excluded.title_rank, first_prompt = excluded.first_prompt, cwd = excluded.cwd,
      repo = excluded.repo, repo_folder = excluded.repo_folder, entrypoint = excluded.entrypoint, last_said = excluded.last_said, last_activity = excluded.last_activity,
-     last_prompt_at = excluded.last_prompt_at, source = excluded.source, size = excluded.size`,
-  ).run(id, tool, title, after.titleRank, after.firstPrompt, after.cwd, repo, checkout.folder, after.entrypoint, after.lastSaid, lastActivity, after.lastPromptAt, after.source, size)
-  return row.last_activity === '' || after.cwd !== row.cwd || repo !== row.repo || checkout.folder !== row.repo_folder
+     last_prompt_at = excluded.last_prompt_at, source = excluded.source, metadata = excluded.metadata, size = excluded.size`,
+  ).run(id, tool, title, after.titleRank, after.firstPrompt, after.cwd, repo, checkout.folder, after.entrypoint, after.lastSaid, lastActivity, after.lastPromptAt, after.source, after.metadata, size)
+  return row.last_activity === '' || after.cwd !== row.cwd || repo !== row.repo || checkout.folder !== row.repo_folder || after.metadata !== row.metadata
 }
 
 export async function recordSummaryFrom(capture: Pick<Capture, 'db' | 'roots'>, id: string, tool: Tool, paths: readonly string[]): Promise<boolean> {
@@ -2157,6 +2158,7 @@ function indexOf(db: Database): IndexedSession[] {
     .map((row) => ({
       id: row.id, tool: row.tool, title: row.title, named: row.title_rank >= NAMED_RANK, firstPrompt: row.first_prompt, cwd: row.cwd, repo: row.repo, repoFolder: row.repo_folder,
       entrypoint: row.entrypoint, lastSaid: row.last_said, lastActivity: row.last_activity, lastPromptAt: row.last_prompt_at, source: row.source, size: row.size, deleted: isGone(transcripts.get(row.id)),
+      ...factsOf(row.metadata, row.entrypoint),
     }))
 }
 

@@ -18,6 +18,6 @@
     "src"
   ],
   "dependencies": {
-    "@cmodjs/core": "^8.14.4"
+    "@cmodjs/core": "^9.0.2"
   }
 }

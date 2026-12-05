@@ -266,7 +266,6 @@ const titleOf = (s) => s.title || s.id.slice(0, 8);
 const repoOf = (s) => (s.repo ? s.repo.replace(/\.git$/, "").split(/[/:]/).slice(-2).join("/").toLowerCase() : "");
 const repoNameOf = (s) => s.repo.replace(/\.git$/, "").split(/[/:]/).slice(-1)[0];
 const checkoutOf = (s) => (s.repoFolder ? s.cwd.slice(0, -(s.repoFolder.length + 1)) : s.cwd);
-const isBackground = (entrypoint) => entrypoint.startsWith("sdk") || entrypoint === "codex_exec" || entrypoint === "mcp";
 const isUnder = (path, root) => Boolean(root) && (path === root || path.startsWith(`${root}/`));
 const isTemporaryIn = (cwd, roots) => !isUnder(cwd, roots?.home ?? "") && [...TEMP_ROOTS, roots?.claudeTmp ?? ""].some((root) => isUnder(cwd, root));
 const hashed = new Map();
@@ -1596,7 +1595,7 @@ export default class Anyhost extends View {
   cardOf(s, here, names) {
     const change = this.pending.get(s.id) ?? {};
     const machine = s.holder || s.machine;
-    const kind = isTemporaryIn(s.cwd, this.deviceOf(machine)?.roots) ? TEMPORARY : isBackground(s.entrypoint ?? "") ? "background" : "own";
+    const kind = isTemporaryIn(s.cwd, this.deviceOf(machine)?.roots) ? TEMPORARY : s.isHeadless ? "background" : "own";
     const projectKey = kind === TEMPORARY ? TEMPORARY : s.repo ? repoOf(s) : NONE;
     const checkout = checkoutOf(s);
     const atMs = Date.parse(s.lastActivity);

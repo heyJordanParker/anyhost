@@ -7,12 +7,12 @@ import { captureAgainFrom, chainOf, changedFiles, checkoutOf, checkoutOfEntry, f
 import { claimsOf, HeldElsewhere, takeClaim, type Placement } from './claims.ts'
 import { claudeStart, pauseCopy, pausedSessions, recordedSessions, resumeArgv, resumedOf, resumeCopy, run, statusOf, statusOfRecord, stopCopy, whenSessions, type OnRecordsChange, type RunningSession } from './claude.ts'
 import { devicesOf, otherMachine } from './device.ts'
-import { ASLEEP_LABEL, askToSleep, hcPath, label, labelledTerminals, openTerminal, pressKeys, readTerminal, sendTo, SLEEP_LABEL } from './hc.ts'
+import { ASLEEP_LABEL, askToSleep, hcPath, label, labelledTerminals, openTerminal, placeTerminal, pressKeys, readTerminal, sendTo, SLEEP_LABEL, spaceOf, terminalAt } from './hc.ts'
 import { showTerminal, type Place } from './herdr.ts'
 import type { Relay } from './relay.ts'
 import { cloneMissing, localFolder, restore } from './resume.ts'
-import { agentsOf, titleOfPrompt } from './sessions.ts'
-import { organize, SHARED_KEY, sharedIn, sharedOf } from './shared.ts'
+import { agentsOf, listSessions, titleOfPrompt } from './sessions.ts'
+import { organize, sharedOf } from './shared.ts'
 import { filesOf, FORK_VERSION, forkedTranscript, lastFolderOf, lastMessageIn, messagesOf, transcriptOf, transcriptTailOf, type Tool } from './transcript.ts'
 
 const RUNNING_MS = 60_000
@@ -485,8 +485,8 @@ async function startIn(capture: Capture, cwd: string, prompt: string, here: Move
   }
   let isOpened = false
   try {
-    const [isTrusted, checkout] = await Promise.all([trusts(capture, cwd), checkoutAt(capture, session, cwd)])
-    await openTerminal(cwd, session, claudeStart(['claude', '--session-id', session], false), checkout, parent.session !== '')
+    const isTrusted = await trusts(capture, cwd)
+    await openTerminal(cwd, session, claudeStart(['claude', '--session-id', session], false))
     isOpened = true
     const running = whenSessions(roots.claudeHome, (sessions) => sessions.find((entry) => entry.sessionId === session), isTrusted ? RUNNING_MS : TRUST_ANSWER_MS, here.onRecordsChange)
     if (!isTrusted) {
@@ -533,12 +533,6 @@ async function newestTranscript(capture: Capture, session: string): Promise<stri
     .map(({ path }) => path)
     .filter((path) => dirname(dirname(path)) === projects)
   return (await newestOf(known)) ?? (await newestOf((await Array.fromAsync(new Bun.Glob(`*/${session}.jsonl`).scan({ cwd: projects })).catch(() => [])).map((path) => join(projects, path))))
-}
-
-async function checkoutAt(capture: Capture, session: string, cwd: string): Promise<string> {
-  const row = capture.db.query<{ cwd: string; repo: string; repo_folder: string }, [string]>('select cwd, repo, repo_folder from sessions where id = ?').get(session)
-  const { repo, folder } = row?.cwd === cwd ? { repo: row.repo, folder: row.repo_folder } : await checkoutOf(cwd)
-  return repo === '' ? '' : checkoutOfEntry({ cwd, repo, repoFolder: folder }, '')
 }
 
 async function messagesHere(capture: Capture, session: string, count: number, skip: number): Promise<Message[]> {
@@ -630,16 +624,13 @@ async function placeInTerminal(capture: Capture, session: string, here: MoveHere
   return await runHere(capture, session, placed.cwd, here)
 }
 
-const isSubagentOf = (capture: Capture, session: string): boolean => (sharedIn(capture.relay.cached([SHARED_KEY])[0]).parents[session] ?? '') !== ''
-
 async function runHere(capture: Capture, session: string, cwd: string, here: MoveHere): Promise<string> {
   const asleep = await here.asleepNow(session)
   if (asleep !== undefined) {
     await resumeInPlace(capture, session, asleep)
     return asleep
   }
-  const [tail, checkout] = await Promise.all([newestTail(capture, session), checkoutAt(capture, session, cwd)])
-  return await openTerminal(cwd, session, claudeOf(capture, session, tail), checkout, isSubagentOf(capture, session))
+  return await openTerminal(cwd, session, claudeOf(capture, session, await newestTail(capture, session)))
 }
 
 async function placeHere(capture: Capture, session: string, here: MoveHere, status: AgentStatus | undefined, read: LastRun): Promise<LastRun> {
@@ -764,10 +755,33 @@ export async function tell(capture: Capture, asked: string, told: Tell, here: Mo
   return { machine: holder.name, session, status: answer.status, screen: answer.screen, ...(answer.messages === undefined ? {} : { messages: answer.messages }), ...(answer.terminal === undefined ? {} : { terminal: answer.terminal }) }
 }
 
+const PLACING: ReadonlySet<Place> = new Set(['focus', 'tab'])
+
+async function placeOnScreen(terminal: string, session: string, place: Place, spaceOfRun: (cwd: string) => Promise<string>): Promise<void> {
+  const run = PLACING.has(place) ? await terminalAt(terminal) : undefined
+  if (run === undefined || run.labels['herdr.space'] !== undefined) return
+  await placeTerminal(terminal, session, await spaceOfRun(run.cwd))
+}
+
+async function spaceHere(capture: Capture, session: string, cwd: string): Promise<string> {
+  const row = capture.db.query<{ cwd: string; repo: string; repo_folder: string }, [string]>('select cwd, repo, repo_folder from sessions where id = ?').get(session)
+  const { repo, folder } = row?.cwd === cwd ? { repo: row.repo, folder: row.repo_folder } : await checkoutOf(cwd)
+  return spaceOf(cwd, repo === '' ? '' : checkoutOfEntry({ cwd, repo, repoFolder: folder }, ''), capture.roots)
+}
+
+async function spaceThere(capture: Capture, session: string, holder: DeviceRef): Promise<string> {
+  const [listed, devices] = await Promise.all([listSessions(capture), devicesOf(capture.relay)])
+  const entry = listed.find(({ id }) => id === session)
+  const roots = devices.get(holder.id)?.roots
+  if (entry === undefined || roots === undefined) return 'anyhost-none'
+  return spaceOf(entry.cwd, entry.repo === '' ? '' : checkoutOfEntry(entry, ''), roots)
+}
+
 export async function showAgent(capture: Capture, asked: string, place: Place, here: MoveHere, reachOf: (machine: string) => Promise<string | null>): Promise<{ readonly session: string; readonly machine: string; readonly terminal: string }> {
   const { session, holder } = await heldOf(capture, asked)
   if (holder === undefined || holder.id === capture.device.id) {
     const terminal = await terminalOf(capture, session, here, { movesCopy: true })
+    await placeOnScreen(terminal, session, place, (cwd) => spaceHere(capture, session, cwd))
     await showTerminal(session, terminal, place)
     return { session, machine: capture.device.name, terminal }
   }
@@ -776,6 +790,7 @@ export async function showAgent(capture: Capture, asked: string, place: Place, h
   const told = await tell(capture, session, { text: '', keys: [], lines: 0, sender: '' }, here)
   if (told.terminal === undefined) throw new Error(`${holder.name} answered no terminal of ${session.slice(0, 8)}: it runs there in none, or its anyhost is older than this one.`)
   const terminal = `${reach}/${told.terminal}`
+  await placeOnScreen(terminal, session, place, () => spaceThere(capture, session, holder))
   await showTerminal(session, terminal, place)
   return { session, machine: holder.name, terminal }
 }

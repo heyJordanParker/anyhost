@@ -3,7 +3,7 @@ import { expect } from 'bun:test'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { Activity } from '../src/activity.ts'
-import { compressHot, forgetUnstarted, FRAME_BYTES, journalOf, openCapture, openDatabase, QUIET_MS, recordFolder, recordSummary, recordSummaryFrom, relistSessions, seal, sealQuiet, untoldOf, uploadSessions, writeIndex, type Capture } from '../src/capture.ts'
+import { compressHot, forgetUnstarted, FRAME_BYTES, journalOf, openCapture, openDatabase, ownIndex, QUIET_MS, recordFolder, recordSummary, recordSummaryFrom, relistSessions, seal, sealQuiet, untoldOf, uploadSessions, writeIndex, type Capture } from '../src/capture.ts'
 import { followHolders, HeldElsewhere, takeClaim } from '../src/claims.ts'
 import type { Relay } from '../src/relay.ts'
 import { devicesOf, type Device, type MachineRoots } from '../src/device.ts'
@@ -1157,4 +1157,22 @@ test("T3 Code's database in WAL mode reads while T3 Code is closed and left no -
 
   expect(existsSync(`${t3}-shm`)).toBe(false)
   expect((await agentsOf(capture)).agents.find(({ id }) => id === settledThere)?.state).toBe('settled')
+})
+
+test("a session lists with the parent, labels, and headless flag cmod last wrote into its transcript, and an older session without them reads headless from how Claude Code started it", async () => {
+  const relay = await memoryRelay()
+  const { capture } = captureOn(mac, relay)
+  const metadata = (fields: object): string => `<cmod_session_metadata>${JSON.stringify({ harness: 'claude-code', isHeadless: false, labels: {}, ...fields })}</cmod_session_metadata>`
+  const started = JSON.stringify({ type: 'system', subtype: 'informational', content: metadata({ parent: 'aaaaaaaa-0000-0000-0000-000000000001', labels: { team: 'ops' } }) })
+  const relabelled = JSON.stringify({ type: 'system', content: [{ type: 'text', text: metadata({ parent: 'aaaaaaaa-0000-0000-0000-000000000001', labels: { team: 'web', 'anyhost/type': 'agent' } }) }] })
+  const quoted = JSON.stringify({ type: 'user', cwd: '/work', message: { role: 'user', content: metadata({ labels: { fake: 'yes' } }) } })
+  await recordSummary(capture, 'bbbbbbbb-0000-0000-0000-000000000002', 'claude', [`{"type":"user","cwd":"/work","entrypoint":"cli"}\n${started}\n`, `${relabelled}\n${quoted}\n`], 1, new Date().toISOString())
+  await recordSummary(capture, 'cccccccc-0000-0000-0000-000000000003', 'claude', ['{"type":"user","cwd":"/work","entrypoint":"sdk-ts"}\n'], 1, new Date().toISOString())
+
+  const listed = Object.fromEntries((await ownIndex(capture)).map(({ id, parent, isHeadless, labels }) => [id.slice(0, 8), { parent: parent.slice(0, 8), isHeadless, labels }]))
+
+  expect(listed).toEqual({
+    bbbbbbbb: { parent: 'aaaaaaaa', isHeadless: false, labels: { team: 'web', 'anyhost/type': 'agent' } },
+    cccccccc: { parent: '', isHeadless: true, labels: {} },
+  })
 })

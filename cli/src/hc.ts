@@ -1,7 +1,7 @@
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { run } from './claude.ts'
-import { rootsHere } from './device.ts'
+import type { MachineRoots } from './device.ts'
 import { isTemporary } from './transcript.ts'
 
 export const SESSION_LABEL = 'anyhost.session'
@@ -24,14 +24,14 @@ const inScope = (command: readonly string[]): string[] =>
 
 const hex12 = (text: string): string => new Bun.CryptoHasher('sha256').update(text).digest('hex').slice(0, 12)
 
-export const spaceOf = (cwd: string, checkout: string): string => (isTemporary(cwd, rootsHere()) ? 'anyhost-temporary' : checkout === '' ? 'anyhost-none' : `anyhost-w-${hex12(checkout)}`)
+export const spaceOf = (cwd: string, checkout: string, roots: Pick<MachineRoots, 'home' | 'claudeTmp'>): string => (isTemporary(cwd, roots) ? 'anyhost-temporary' : checkout === '' ? 'anyhost-none' : `anyhost-w-${hex12(checkout)}`)
 
-export async function openTerminal(cwd: string, session: string, argv: readonly string[], checkout: string, isSubagent: boolean): Promise<string> {
-  const placed = isSubagent ? { [SESSION_LABEL]: session } : { [SPACE_LABEL]: spaceOf(cwd, checkout), 'herdr.tab': session.slice(0, 8), [SESSION_LABEL]: session }
-  const labels = Object.entries(placed).flatMap(([key, value]) => ['--label', `${key}=${value}`])
-  const { address } = JSON.parse(await run(inScope([hcHere(), 'run', '--bg', '--json', '--no-parent', '--cwd', cwd, ...labels, '--', ...argv]), { cwd })) as { readonly address: string }
+export async function openTerminal(cwd: string, session: string, argv: readonly string[]): Promise<string> {
+  const { address } = JSON.parse(await run(inScope([hcHere(), 'run', '--bg', '--json', '--no-parent', '--cwd', cwd, '--label', `${SESSION_LABEL}=${session}`, '--', ...argv]), { cwd })) as { readonly address: string }
   return address
 }
+
+export const placeTerminal = async (address: string, session: string, space: string): Promise<void> => void (await run([hcHere(), 'label', address, `${SPACE_LABEL}=${space}`, `herdr.tab=${session.slice(0, 8)}`]))
 
 export async function terminalAt(address: string): Promise<{ readonly isLive: boolean; readonly cwd: string; readonly labels: Readonly<Record<string, string>> } | undefined> {
   const found = await run([hcHere(), 'get', address, '--json']).catch((error: unknown) => {

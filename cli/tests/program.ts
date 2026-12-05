@@ -119,7 +119,7 @@ entry() {
   perl -MJSON::PP -MPOSIX=strftime -e 'my ($kind, $session, $text) = @ARGV; my $at = strftime("%Y-%m-%dT%H:%M:%S.000Z", gmtime); print encode_json($kind eq "codex" ? { timestamp => $at, type => "event_msg", payload => { type => "user_message", message => $text } } : $kind eq "enqueue" ? { type => "queue-operation", operation => "enqueue", timestamp => $at, sessionId => $session, content => $text } : { type => "user", isSidechain => JSON::PP::false, sessionId => $session, timestamp => $at, message => { role => "user", content => $text } }), "\\n"' "$@"
 }
 land() {
-  read -r owner pid < "$F/terminals/$1"
+  read -r owner pid cwd < "$F/terminals/$1"
   if [ -e "$F/codex/$1" ]; then
     if [ ! -e "$F/codex-busy" ]; then entry codex "$owner" "$2" >> "$(cat "$F/codex/$1")"; fi
     return
@@ -142,7 +142,7 @@ case "$1" in
     found=''
     for terminal in "$F"/terminals/*; do
       [ -e "$terminal" ] || continue
-      read -r owner pid < "$terminal"
+      read -r owner pid cwd < "$terminal"
       if [ "$owner" = "$wanted" ] && kill -0 "$pid" 2>/dev/null; then found="{\\"address\\":\\"$(basename "$terminal")\\"}"; fi
     done
     printf '{"terminals":[%s]}' "$found"
@@ -163,24 +163,24 @@ case "$1" in
     echo "\${*:2}" >> "$F/keys.log"
     if [ "\${*: -1}" = enter ] && [ -s "$F/boxes/$2" ]; then land "$2" "$(cat "$F/boxes/$2")"; rm "$F/boxes/$2"; fi
     exit 0 ;;
-  kill) read -r owner pid < "$F/terminals/$2"; kill -9 "$pid"; exit 0 ;;
+  kill) read -r owner pid cwd < "$F/terminals/$2"; kill -9 "$pid"; exit 0 ;;
   read)
-    read -r owner pid < "$F/terminals/$2"
+    read -r owner pid cwd < "$F/terminals/$2"
     printf 'screen of %s\\n\\n\\n%s\\n' "$owner" "$(tail -n 1 "$F/sent.log" 2>/dev/null | cut -d ' ' -f 2-)"
     if [ -s "$F/boxes/$2" ]; then printf '\u276f %s\\n' "$(cat "$F/boxes/$2")"; fi
     exit 0 ;;
   get)
     if [ -e "$F/unanswered" ]; then echo '{"error":{"kind":"unavailable","message":"herdr-core is starting"}}' >&2; exit 5; fi
     if [ ! -e "$F/terminals/$2" ]; then echo "{\\"error\\":{\\"kind\\":\\"not_found\\",\\"message\\":\\"no terminal $2\\"}}" >&2; exit 3; fi
-    read -r owner pid < "$F/terminals/$2"
+    read -r owner pid cwd < "$F/terminals/$2"
     state=finished
     if kill -0 "$pid" 2>/dev/null; then state=live; fi
     space=''
     if [ -e "$F/placed/$2" ]; then space=",\\"herdr.space\\":\\"$(cat "$F/placed/$2")\\""; fi
-    printf '{"state":"%s","pid":%s,"cwd":"/","labels":{"anyhost.session":"%s"%s}}' "$state" "$pid" "$owner" "$space"
+    printf '{"state":"%s","pid":%s,"cwd":"%s","labels":{"anyhost.session":"%s"%s}}' "$state" "$pid" "\${cwd:-/}" "$owner" "$space"
     exit 0 ;;
   machine) printf '{"machines":[]}'; exit 0 ;;
-  label) shift; echo "$*" >> "$F/labels.log"; exit 0 ;;
+  label) shift; echo "$*" >> "$F/labels.log"; for pair in "\${@:2}"; do case "$pair" in herdr.space=*) mkdir -p "$F/placed"; printf %s "\${pair#herdr.space=}" > "$F/placed/$1" ;; esac; done; exit 0 ;;
   exec) if [ "$2 $3" = "env -0" ]; then cat "$F/core.env" 2>/dev/null; exit 0; fi; exit 2 ;;
   events)
     touch "$F/events.jsonl"
@@ -214,7 +214,7 @@ address="t$(ls "$F/terminals" | wc -l | tr -d ' ')"
 running() {
   sleep 600 < /dev/null > /dev/null 2>&1 &
   echo $! >> "$F/copies"
-  echo "$session $!" > "$F/terminals/$address"
+  echo "$session $! $cwd" > "$F/terminals/$address"
   mkdir -p "$F/cwds"
   echo "$cwd" > "$F/cwds/$address"
   printf '{"pid":%s,"sessionId":"%s","kind":"interactive","cwd":"%s","status":"idle"}' $! "$session" "$cwd" > "$CLAUDE_CONFIG_DIR/sessions/$!.json"

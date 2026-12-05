@@ -5,6 +5,7 @@ import { basename, dirname, join, sep } from 'node:path'
 import type { Message } from '../../relay/protocol.ts'
 import { openFilesOf, processes } from './claude.ts'
 import type { DataFolder, MachineRoots } from './device.ts'
+import { sessionMetadataOf, type SessionMetadata } from '@cmodjs/core/records.js'
 
 export type Tool = 'claude' | 'codex' | 'mod'
 export type Summary = {
@@ -18,8 +19,9 @@ export type Summary = {
   readonly lastActivity: string
   readonly lastPromptAt: string
   readonly source: string
+  readonly metadata: string
 }
-export const UNSUMMARIZED: Summary = { title: '', titleRank: 0, firstPrompt: '', cwd: '', repo: '', entrypoint: '', lastSaid: '', lastActivity: '', lastPromptAt: '', source: '' }
+export const UNSUMMARIZED: Summary = { title: '', titleRank: 0, firstPrompt: '', cwd: '', repo: '', entrypoint: '', lastSaid: '', lastActivity: '', lastPromptAt: '', source: '', metadata: '' }
 
 export type Owner =
   | { readonly session: string; readonly tool: Tool; readonly isTranscript: boolean }
@@ -230,7 +232,7 @@ const CWD_LINE_LENGTH = 64 * 1024
 export const NAMED_RANK = 3
 export const RENAMED_RANK = 4
 const TITLES: Record<string, readonly [string, number]> = { 'custom-title': ['customTitle', RENAMED_RANK], 'agent-name': ['agentName', NAMED_RANK], 'ai-title': ['aiTitle', 2], summary: ['summary', 1], 'agent-setting': ['agentSetting', 0.5] }
-export const TITLE_RULES = 3
+export const TITLE_RULES = 4
 
 export const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim().slice(0, PROMPT_LENGTH)
 
@@ -357,6 +359,27 @@ function sourceOf(line: string): string | undefined {
   return typeof found === 'string' ? found : undefined
 }
 
+const METADATA_MARK = marks('cmod_session_metadata')
+
+const stringsIn = (value: unknown): string[] => (typeof value === 'string' ? [value] : Array.isArray(value) ? value.flatMap(stringsIn) : typeof value === 'object' && value !== null ? Object.values(value).flatMap(stringsIn) : [])
+
+function metadataOf(line: string): string | undefined {
+  const value = JSON.parse(line) as { type?: string }
+  if (value.type !== 'system') return undefined
+  const found = stringsIn(value).map(sessionMetadataOf).find((metadata) => metadata !== undefined)
+  return found === undefined ? undefined : JSON.stringify(found)
+}
+
+export type Facts = { readonly parent: string; readonly isHeadless: boolean; readonly labels: Readonly<Record<string, string>> }
+
+const isHeadlessEntrypoint = (entrypoint: string): boolean => entrypoint.startsWith('sdk-') || entrypoint === 'codex_exec' || entrypoint === 'mcp'
+
+export function factsOf(metadata: string, entrypoint: string): Facts {
+  if (metadata === '') return { parent: '', isHeadless: isHeadlessEntrypoint(entrypoint), labels: {} }
+  const { parent = '', isHeadless, labels } = JSON.parse(metadata) as SessionMetadata
+  return { parent, isHeadless, labels }
+}
+
 const MARKS = {
   claude: { message: marks('"type":"user"', '"type":"assistant"'), prompt: marks('"type":"user"'), entrypoint: marks('"entrypoint":"'), said: marks('"type":"assistant"') },
   codex: { message: marks('"type":"response_item"'), prompt: marks('"user_message"', '"UserMessage"'), entrypoint: marks('"type":"session_meta"'), said: marks('"type":"response_item"') },
@@ -395,6 +418,7 @@ export function summarize(summary: Summary, text: Uint8Array | string, tool: Too
     lastActivity: lastLineOf(view, mark.message, (line) => messageAtOf(line, tool)) ?? summary.lastActivity,
     lastPromptAt: lastLineOf(view, mark.prompt, promptAt) ?? summary.lastPromptAt,
     source: lastLineOf(view, FORK_MARK, sourceOf) ?? summary.source,
+    metadata: (tool === 'claude' ? lastLineOf(view, METADATA_MARK, metadataOf) : undefined) ?? summary.metadata,
   }
 }
 

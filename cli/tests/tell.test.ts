@@ -41,7 +41,7 @@ test('anyhost sleep asks the runner of a session another machine runs to stop it
   expect(copiesOn(worker.folder).filter(({ isRunning }) => isRunning)).toHaveLength(1)
 }, 60_000)
 
-test("anyhost show puts a session's terminal on this machine's Herdr app with Herdr's own commands, as a multiplexer places a pane", async () => {
+test("anyhost show puts a session's terminal on this machine's Herdr app with Herdr's own commands, as a multiplexer places a pane, and a start alone puts it on no screen", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   script(join(laptop.folder, 'bin', 'herdr-app'), `#!/bin/sh\ncase "$1" in\n  ls) cat '${join(laptop.folder, 'shown.json')}' ;;\n  do) shift; echo "$*" >> '${join(laptop.folder, 'herdr.log')}' ;;\nesac\n`)
@@ -71,6 +71,8 @@ test("anyhost show puts a session's terminal on this machine's Herdr app with He
     ['pane.split', { direction: 'right', argv: ['sh', '-c', expect.stringContaining('exec hc attach'), 'view', session, 't0'] }],
     ['terminal.park', { terminal: 't0' }],
   ])
+  expect(logOf(laptop.folder, 'spaces.log')).toEqual([`${session} `])
+  expect(logOf(laptop.folder, 'labels.log').filter((line) => line.includes('herdr.space'))).toEqual([`t0 herdr.space=anyhost-none herdr.tab=${session.slice(0, 8)}`])
 }, 60_000)
 
 test("anyhost show of a sleeping session with no pane starts its terminal and focuses it once the Herdr app lists it, so the open never fails", async () => {
@@ -118,7 +120,7 @@ test('anyhost tell to a session its machine holds in no live terminal opens one 
   expect(sentOn(worker.folder)).toEqual(['t1 And the hotel'])
 }, 90_000)
 
-test('a message to a session asleep on its own machine looks for its terminal once, wakes that same conversation with claude --resume and never starts a new one', async () => {
+test('a message to a session asleep on its own machine looks for its terminal once, wakes that same conversation with claude --resume in a terminal no screen shows, and never starts a new one', async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
   laptop.claude.kill('SIGKILL')
@@ -135,6 +137,7 @@ test('a message to a session asleep on its own machine looks for its terminal on
   expect(runsOn(laptop.folder).map(({ session, command }) => ({ session, command: command.split(' ').slice(-3).join(' ') }))).toEqual([{ session: SESSION, command: `claude --resume ${SESSION}` }])
   expect(runsOn(laptop.folder).some(({ command }) => command.includes('--session-id'))).toBe(false)
   expect(sentOn(laptop.folder)).toEqual(['t0 Wake up and report', 't0 And once more'])
+  expect(logOf(laptop.folder, 'spaces.log')).toEqual([`${SESSION} `])
 }, 90_000)
 
 test("GET /agents lists what a session another machine runs does now, and an agent's message to it names the agent and the machine that sent it, so the agent it reaches answers it, and keys answer a prompt", async () => {

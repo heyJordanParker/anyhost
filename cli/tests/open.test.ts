@@ -3,7 +3,7 @@ import { test } from './test.ts'
 import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
-import { anyhostOn, configOf, hookOn, isIndexed, killMachine, LAPTOP, machineFor, postTo, roots, runningOn, runsOn, serveOn, SESSION, terminalOn, tripOn, trust, trustedIn, WORKER, workerOn } from './program.ts'
+import { anyhostOn, configOf, hookOn, isIndexed, killMachine, LAPTOP, logOf, machineFor, postTo, roots, runningOn, runsOn, script, serveOn, SESSION, terminalOn, tripOn, trust, trustedIn, WORKER, workerOn } from './program.ts'
 
 test('an open of a session a terminal here runs answers that terminal and starts nothing', async () => {
   const relay = await memoryRelay()
@@ -89,9 +89,20 @@ test("an open of a session whose transcript is on this machine resumes it in the
   expect(await relay.keys(`journals/${SESSION}/`)).toEqual([])
 }, 60_000)
 
-test('each worktree of a repository opens its sessions in a Herdr space of its own, keyed by its root folder, while sessions outside git and in a temporary folder keep their one space each', async () => {
+const herdrAppOn = (folder: string): void => void
+  script(join(folder, 'bin', 'herdr-app'), `#!/bin/sh\ncase "$1" in\n  ls) printf '{"spaces":[{"tabs":[{"terminals":[{"terminal":"t0","pane":"p0"},{"terminal":"t1","pane":"p1"},{"terminal":"t2","pane":"p2"},{"terminal":"t3","pane":"p3"},{"terminal":"t4","pane":"p4"}]}]}]}' ;;\nesac\n`)
+
+const placedOn = (folder: string): Map<string, string> =>
+  new Map(logOf(folder, 'labels.log').flatMap((line) => {
+    const space = /herdr\.space=(\S+)/.exec(line)?.[1]
+    const tab = /herdr\.tab=(\S+)/.exec(line)?.[1]
+    return space === undefined || tab === undefined ? [] : [[tab, space] as const]
+  }))
+
+test('each worktree of a repository shows its sessions in a Herdr space of its own, keyed by its root folder, while sessions outside git and in a temporary folder keep their one space each, and an open alone places none', async () => {
   const relay = await memoryRelay()
   const worker = await machineFor(relay, WORKER, { uploadEvery: 3600 })
+  herdrAppOn(worker.folder)
   await serveOn(worker.env)
   await until(() => relay.isConnected(WORKER.id), 'the machine connecting')
   const home = worker.env['HOME'] ?? ''
@@ -118,15 +129,18 @@ test('each worktree of a repository opens its sessions in a Herdr space of its o
   }
 
   for (const { id } of sessions) expect((await postTo(worker.socket, '/agents/open', { session: id })).status).toBe(200)
+  const placedByOpen = placedOn(worker.folder)
+  for (const { id } of sessions) expect((await postTo(worker.socket, '/agents/show', { session: id })).status).toBe(200)
 
-  const spaceOf = new Map(readFileSync(join(worker.folder, 'spaces.log'), 'utf8').trim().split('\n').map((line) => line.split(' ') as [string, string]))
   const keyOf = (checkout: string): string => `anyhost-w-${new Bun.CryptoHasher('sha256').update(checkout).digest('hex').slice(0, 12)}`
-  expect(sessions.map(({ id }) => spaceOf.get(id))).toEqual([keyOf(main), keyOf(main), keyOf(fix), 'anyhost-none', 'anyhost-temporary'])
+  expect(placedByOpen).toEqual(new Map())
+  expect(sessions.map(({ id }) => placedOn(worker.folder).get(id.slice(0, 8)))).toEqual([keyOf(main), keyOf(main), keyOf(fix), 'anyhost-none', 'anyhost-temporary'])
 }, 60_000)
 
-test("a sleeping session whose row in anyhost.db names its worktree opens in that worktree's space, as git names it", async () => {
+test("a sleeping session whose row in anyhost.db names its worktree shows in that worktree's space, as git names it", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
+  herdrAppOn(laptop.folder)
   await serveOn(laptop.env)
   await until(() => relay.isConnected(LAPTOP.id), 'the machine connecting')
   const checkout = tripOn(laptop)
@@ -139,9 +153,9 @@ test("a sleeping session whose row in anyhost.db names its worktree opens in tha
   await hookOn(laptop.socket, 'started', cwd)
   await until(() => isIndexed(relay, LAPTOP, SESSION), "the machine's index listing the session")
 
-  expect((await postTo(laptop.socket, '/agents/open', { session: SESSION })).status).toBe(200)
+  expect((await postTo(laptop.socket, '/agents/show', { session: SESSION })).status).toBe(200)
 
-  expect(readFileSync(join(laptop.folder, 'spaces.log'), 'utf8')).toBe(`${SESSION} anyhost-w-${new Bun.CryptoHasher('sha256').update(fix).digest('hex').slice(0, 12)}\n`)
+  expect(placedOn(laptop.folder)).toEqual(new Map([[SESSION.slice(0, 8), `anyhost-w-${new Bun.CryptoHasher('sha256').update(fix).digest('hex').slice(0, 12)}`]]))
 }, 60_000)
 
 test('an open continues a session here from R2 while the machine that ran it is gone, and answers its terminal', async () => {

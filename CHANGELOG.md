@@ -2,6 +2,15 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.37] - 2026-12-05
+
+### Changed
+- A session a message or an agent wakes, or one a program starts, runs where it runs and takes no tab. Only your open puts it on screen, in its project's group. A temporary agent no longer lands in your tab bar when its mail arrives.
+- Script and SDK runs go to Background by what cmod recorded when they started, not by a guess from how they were launched.
+
+### Added
+- `anyhost list --json` shows each session's labels and whether it ran with no terminal, as cmod 9 records them.
+
 ## [0.11.36] - 2026-12-05
 
 ### Added

@@ -5,7 +5,7 @@ import { watch } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
 import { WAIT_HOLD_MS } from './times.ts'
-import { CTO, hookOn, isIndexed, isUploaded, LAPTOP, machineFor, OTHER_SESSION, PASS_MS, postTo, runningOn, runsOn, sentOn, serveOn, SESSION, tripOn, watchList, WORKER, workerOn } from './program.ts'
+import { CTO, hookOn, isIndexed, isUploaded, LAPTOP, logOf, machineFor, OTHER_SESSION, PASS_MS, postTo, runningOn, runsOn, sentOn, serveOn, SESSION, tripOn, watchList, WORKER, workerOn } from './program.ts'
 
 test('an agent started on another machine for an agent gets its first message from that agent and its machine, lists it as its parent, answers its last messages from there, and is purged once deleted', async () => {
   const relay = await memoryRelay()
@@ -49,7 +49,7 @@ test('an agent started on another machine for an agent gets its first message fr
   expect(state).toBe('purged')
 }, 90_000)
 
-test('a subagent an agent starts runs in a terminal with no tab of its own, while a session started for no agent gets its tab', async () => {
+test('a session started on another machine, for an agent or for no agent, runs in a terminal with no tab until someone shows it', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   const worker = await workerOn(relay)
@@ -60,10 +60,8 @@ test('a subagent an agent starts runs in a terminal with no tab of its own, whil
   const subagent = String((await postTo(laptop.socket, '/new', { machine: WORKER.name, folder: checkout, prompt: 'Book the train', parent: CTO })).body['session'])
   const own = String((await postTo(laptop.socket, '/new', { machine: WORKER.name, folder: checkout, prompt: 'Book the hotel' })).body['session'])
   await until(() => sentOn(worker.folder).length === 2, 'both first messages going in', 30_000)
-  const spaceOf = new Map(readFileSync(join(worker.folder, 'spaces.log'), 'utf8').trim().split('\n').map((line) => line.split(' ') as [string, string]))
 
-  expect(spaceOf.get(subagent)).toBe('')
-  expect(spaceOf.get(own)).toStartWith('anyhost-w-')
+  expect(logOf(worker.folder, 'spaces.log').sort()).toEqual([`${subagent} `, `${own} `].sort())
 }, 90_000)
 
 const workingAgain = (socket: string): Promise<void> => watchList(socket, (agents) => agents.some(({ id, status }) => id === SESSION && status === 'working'))
