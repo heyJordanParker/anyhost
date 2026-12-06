@@ -2,6 +2,19 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.40] - 2026-12-06
+
+### Changed
+- Every agent an agent starts or forks is a task cmod records, with the agent that asked for it as its parent and the title it gave. cmod mails the asking agent each answer the new agent gives, so it no longer has to report back by hand. On another machine, anyhost starts it in that machine's checkout of the repository, as before, and hands it the same task.
+- A session's parent is what cmod wrote into its transcript, so every program that reads sessions sees the same parent, and anyhost keeps no list of parents of its own. A subagent another subagent started still lists under the agent at the top, and a fork beside the session it copies.
+- `start_agent` and `fork_agent` take a title and a prompt. A fork takes its prompt at once.
+
+### Fixed
+- A restart of your computer brings every session back as it was. A session that slept before the restart sleeps again in its pane, and a session that ran resumes in its pane, so a restart wakes nothing you put to sleep.
+- When the relay refuses this machine's anyhost, as when a newer anyhost connected from it before, anyhost keeps running here. Your panes, terminals and Claude Code sessions keep working, and the list and `anyhost doctor` say what the relay refused and how to fix it. Before, anyhost stopped and restarted every 10 seconds, so after a restart no session came back.
+- A session that resumes or sleeps in its pane clears the pane and starts there. Before, anyhost typed a long launch command into the pane, which stayed on screen as garbage while Claude Code started, and sat there for good when the shell took the text before it was ready.
+- A subagent fold counts every subagent the session started. Before, it counted only the working ones, so a session whose subagents had all finished read "Subagents 0".
+
 ## [0.11.39] - 2026-12-05
 
 ### Changed
