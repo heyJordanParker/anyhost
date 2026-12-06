@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.42] - 2026-12-06
+
+### Fixed
+- A change anyhost does not know, such as one an older pane or an agent's `anyhost organize` sends, is refused with its name. Before, it emptied the marks, pins, project order and preferences every machine shares, and every list failed with "JSON Parse error: Unexpected EOF". anyhost now never writes anything but a whole record there.
+
 ## [0.11.41] - 2026-12-06
 
 ### Changed
