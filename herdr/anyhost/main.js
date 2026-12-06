@@ -274,6 +274,7 @@ const hex12 = (text) => hashed.get(text) ?? hashed.set(text, createHash("sha256"
 const hasWorktrees = (key) => key !== NONE;
 const spaceOf = (key, checkout) => (key === NONE ? "anyhost-none" : `anyhost-w-${hex12(checkout)}`);
 const isWorkspace = (space) => space === "anyhost-none" || space.startsWith("anyhost-w-");
+const isOwnTab = (terminal, session) => terminal?.labels?.["herdr.tab"] === session.slice(0, 8);
 const placedSpace = (on, id) => (on ? `${on}/${id}` : id);
 const byKey = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 const sameWorktree = (a, b) => Boolean(a) && Boolean(b) && a.machine === b.machine && a.folder === b.folder;
@@ -1873,7 +1874,8 @@ export default class Anyhost extends View {
     }
     const rows = cards;
     for (const r of rows) {
-      const placed = r.address ? byAddress.get(r.address)?.labels?.["herdr.space"] : undefined;
+      const terminal = r.address ? byAddress.get(r.address) : undefined;
+      const placed = isOwnTab(terminal, r.key) ? undefined : terminal?.labels?.["herdr.space"];
       const home = placed && placed !== r.space ? homes.get(`${r.machine}\0${placed}`) : undefined;
       if (home) Object.assign(r, { space: home.space, projectKey: home.projectKey, projectName: home.projectName, checkout: home.checkout });
       Object.assign(r, this.stateOf(r, byAddress.get(r.address), live.shown, now));
@@ -2640,7 +2642,11 @@ export default class Anyhost extends View {
   }
 
   moveIntoWorkspaces(model, live) {
-    const stranded = live.all.filter((x) => x.labels?.["herdr.space"] && !isWorkspace(x.labels["herdr.space"]) && !this.moves.has(x.address));
+    const isAway = (x) => {
+      const own = model.byKey.get(x.labels[SESSION_LABEL] ?? "");
+      return !isWorkspace(x.labels["herdr.space"]) || (own !== undefined && isOwnTab(x, own.key) && x.labels["herdr.space"] !== own.space);
+    };
+    const stranded = live.all.filter((x) => x.labels?.["herdr.space"] && !this.moves.has(x.address) && isAway(x));
     if (stranded.length === 0) return;
     const folderAt = new Map(panes().map((p) => [p.terminal, p.cwd ?? ""]));
     const shownFrom = [];

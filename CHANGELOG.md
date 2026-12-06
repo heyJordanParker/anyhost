@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.44] - 2026-12-06
+
+### Fixed
+- A session whose folder gains a git remote after it starts lists under that project, and its tab moves into the project's workspace. Before, it stayed under No project for as long as its tab sat in the No project workspace it opened in.
+
 ## [0.11.43] - 2026-12-06
 
 ### Fixed
