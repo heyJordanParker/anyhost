@@ -9587,7 +9587,7 @@ function resultOf2(value) {
   return JSON.stringify(value);
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-5E2r87/release/src/program.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-bKuTdT/release/src/program.ts
 var READY_MS = 1e4;
 var FOLLOW_MS = 1000;
 var programs = new WeakMap;
@@ -9627,7 +9627,7 @@ async function askProgram(mod, path, body) {
   return read;
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-5E2r87/release/src/agents.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-bKuTdT/release/src/agents.ts
 var AGENT = { type: "string", description: "The agent id, or its first 8 characters." };
 var WAKES = "An idle agent takes the message at once, works, and rests again on its own.";
 var STARTS_TURN = new Set(["", "idle"]);
@@ -9875,7 +9875,7 @@ function agentTools(mod) {
   ];
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-5E2r87/release/src/connect.tsx
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-bKuTdT/release/src/connect.tsx
 var CONNECT_WAIT_MS = 15000;
 var pause = (mod, ms) => new Promise((resolve) => void mod.after(ms, resolve));
 function follow(mod) {
@@ -10025,12 +10025,12 @@ function ConnectingView({ mod, connecting }) {
   }, connecting.error));
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-5E2r87/release/src/state.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-bKuTdT/release/src/state.ts
 var initialState = {
   memory: { connecting: null, isFollowing: false, joined: null, joining: null, relayState: null, machines: null, isAdding: false, removing: null, problem: null }
 };
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-5E2r87/release/src/views/machines.tsx
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-bKuTdT/release/src/views/machines.tsx
 function momentOf(iso) {
   const at = new Date(iso);
   const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -10164,10 +10164,8 @@ function MachineList({ mod, machines, removing }) {
   }, "[Cancel]"))))));
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-5E2r87/release/src/mod.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-bKuTdT/release/src/mod.ts
 var MACHINES_EVERY_MS = 1e4;
-var PROMPT_ASK_MS = 1500;
-var PROMPT_MS = 3000;
 var MOVING = new Set(["waiting", "uploading", "moving"]);
 var anyhost = defineMod({
   name: "anyhost",
@@ -10216,7 +10214,6 @@ var anyhost = defineMod({
       shown.add(message);
       mod.toast.error(message, { description, duration: Infinity });
     };
-    const known = new Map;
     const following = new Set;
     const check = async () => {
       const session = sessions.current.id;
@@ -10229,22 +10226,10 @@ var anyhost = defineMod({
           showOnce("anyhost could not check which machine holds this session", messageOf(error));
         return;
       });
-      if (holder === undefined)
-        return;
-      known.set(session, holder);
-      if (holder.problem !== undefined)
+      if (holder?.problem !== undefined)
         showOnce("anyhost captures nothing on this machine", holder.problem);
-      const untold = `untold ${session} ${holder.untold}`;
-      if (holder.untold !== undefined && !shown.has(untold)) {
-        shown.add(untold);
-        mod.toast.warning(`${holder.untold} may take one more prompt of this session`, {
-          description: `${holder.untold}'s anyhost was not connected when this machine took the session, so it learns that this machine holds the session when it next connects.`,
-          duration: Infinity
-        });
-      }
-      if (holder.move !== undefined && MOVING.has(holder.move.step))
+      if (holder?.move !== undefined && MOVING.has(holder.move.step))
         follow();
-      return holder;
     };
     const clearedFrom = new Map;
     let ended = "";
@@ -10279,20 +10264,6 @@ var anyhost = defineMod({
     sessions.current.onCwdChange(() => changed("moved"));
     commands.onRun({ name: "rename" }, (run) => changed("renamed", undefined, run.args.trim() || sessions.current.title));
     const continuesOn = (machine) => `This session continues on ${machine}, in a terminal of herdr-core there. The anyhost pane of the Herdr app opens it.`;
-    sessions.current.beforePrompt(async () => {
-      const session = sessions.current.id;
-      const answered = await new Promise((resolve) => {
-        const late = mod.after(PROMPT_ASK_MS, () => resolve(undefined));
-        check().then((holder) => {
-          late.stop();
-          resolve(holder);
-        });
-      });
-      const { machine, move } = answered ?? known.get(session) ?? {};
-      if (machine === undefined)
-        return;
-      return { refuse: move?.step === "moved" ? continuesOn(machine) : `This session continues on ${machine}.` };
-    }, { timeoutMs: PROMPT_MS, onFailure: "pass" });
     const follow = () => {
       const session = sessions.current.id;
       if (following.has(session))
@@ -10311,7 +10282,6 @@ var anyhost = defineMod({
         });
         if (holder === undefined)
           return;
-        known.set(session, holder);
         const { move } = holder;
         if (move === undefined) {
           end();
@@ -10342,8 +10312,7 @@ var anyhost = defineMod({
         if (machine === undefined || more.length > 0)
           return "Name the one machine to move this session to, as in /move devbox. /machines lists your machines.";
         const session = sessions.current.id;
-        const { to, step, line } = await askProgram(mod, "/move", { session, machine });
-        known.set(session, { ...known.get(session), move: { to, step, line } });
+        await askProgram(mod, "/move", { session, machine });
         mod.toast.loading(`Moving to ${machine}…`, { id: `move-${session}` });
         follow();
         return;
@@ -10352,7 +10321,7 @@ var anyhost = defineMod({
   }
 });
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-5E2r87/release/hooks/register.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-bKuTdT/release/hooks/register.ts
 function register(addHook, options) {
   registerMod(addHook, anyhost, options);
 }
