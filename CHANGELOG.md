@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.43] - 2026-12-06
+
+### Fixed
+- A restart of your computer keeps every Codex pane. Codex resumes in its pane, in the folder it last ran in, as Claude Code does. Before, anyhost closed each Codex pane after a restart, as it looked for a Claude Code transcript of the Codex session.
+
 ## [0.11.42] - 2026-12-06
 
 ### Fixed

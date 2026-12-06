@@ -561,7 +561,8 @@ async function newestTail(capture: Capture, session: string): Promise<string | u
   return transcript === undefined ? undefined : await transcriptTailOf(transcript)
 }
 
-function claudeOf(capture: Capture, session: string, tail: string | undefined): string[] {
+function resumeCommandOf(capture: Capture, session: string, tail: string | undefined): string[] {
+  if ((journalOf(capture.db, session)?.tool ?? 'claude') === 'codex') return ['codex', 'resume', session]
   if (tail === undefined) throw new Error(`${session.slice(0, 8)} has no transcript on ${capture.device.name}, so anyhost resumes nothing and starts no new conversation in its place.`)
   return claudeStart(resumeArgv(session, resumedOf(tail)), true)
 }
@@ -577,7 +578,7 @@ async function execIn(address: string, argv: readonly string[], cwd = ''): Promi
 
 export async function resumeInPlace(capture: Capture, session: string, address: string): Promise<void> {
   const { tail, cwd } = await lastRunHere(capture, session)
-  await execIn(address, claudeOf(capture, session, tail), cwd)
+  await execIn(address, resumeCommandOf(capture, session, tail), cwd)
   await label(address, ASLEEP_LABEL, '')
   await label(address, SLEEP_LABEL, '')
 }
@@ -614,7 +615,7 @@ type LastRun = { readonly tail: string | undefined; readonly cwd: string; readon
 
 async function lastRunHere(capture: Capture, session: string): Promise<LastRun> {
   const tail = await newestTail(capture, session)
-  const known = tail === undefined ? '' : lastFolderOf(tail) || workingFolderOf(capture.db, session)
+  const known = (tail === undefined ? '' : lastFolderOf(tail)) || workingFolderOf(capture.db, session)
   const cwd = known !== '' && (await stat(known).then((found) => found.isDirectory(), () => false)) ? known : ''
   return { tail, cwd, trust: cwd === '' ? undefined : await trustToWrite(capture, cwd) }
 }
@@ -639,7 +640,7 @@ async function runHere(capture: Capture, session: string, cwd: string, here: Mov
     await resumeInPlace(capture, session, asleep)
     return asleep
   }
-  return await openTerminal(cwd, session, claudeOf(capture, session, await newestTail(capture, session)))
+  return await openTerminal(cwd, session, resumeCommandOf(capture, session, await newestTail(capture, session)))
 }
 
 async function placeHere(capture: Capture, session: string, here: MoveHere, status: AgentStatus | undefined, read: LastRun): Promise<LastRun> {

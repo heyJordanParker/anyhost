@@ -10,7 +10,7 @@ import type { Status } from '../src/serve.ts'
 import { shellsOf } from '../src/hc.ts'
 import { familyOf, lastFolderOf, transcriptTailOf } from '../src/transcript.ts'
 import { memoryRelay, until, welcomed } from './memory.ts'
-import { anyhostOn, cmodServeOf, coreEvent, coreSays, decoder, DESKTOP, hookOn, LAPTOP, logOf, machineFor, metadataLine, OTHER_SESSION, postTo, roots, runningOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, temporaryFolder, terminalIn, withCmod, workerOn } from './program.ts'
+import { anyhostOn, cmodServeOf, coreEvent, coreSays, decoder, DESKTOP, hookOn, LAPTOP, logOf, machineFor, metadataLine, OTHER_SESSION, postTo, roots, runningOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, temporaryFolder, terminalIn, watchList, withCmod, workerOn } from './program.ts'
 
 const SHELL = ['/bin/zsh', '-l']
 const CLAUDE = ['claude']
@@ -467,6 +467,26 @@ test("after a herdr-core restart gives a session's kept terminal a shell, the se
   expect(startedBy(sentOn(laptop.folder)[0] ?? '')).toMatch(new RegExp(`\\ncd \\S+ && exec .* --resume ${SESSION}\\n$`))
   expect(logOf(laptop.folder, 'calls.log').filter((line) => line.startsWith('kill'))).toEqual(['kill t1'])
   expect(Object.keys((await sharedIn(relay)).archived ?? {})).toEqual([])
+}, 60_000)
+
+test("after a herdr-core restart gives a Codex session's kept terminal a shell, Codex resumes in that same terminal, so a restart closes no Codex pane", async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const cwd = join(laptop.env['HOME'] ?? '', 'work')
+  mkdirSync(cwd, { recursive: true })
+  const rollout = join(laptop.env['HOME'] ?? '', '.codex', 'sessions', '2026', '12', '06', `rollout-2026-12-06T10-00-00-${THIRD_SESSION}.jsonl`)
+  mkdirSync(dirname(rollout), { recursive: true })
+  const sent = sendsOn(laptop)
+  await serveOn(laptop.env)
+  writeFileSync(rollout, `${JSON.stringify({ timestamp: '2026-12-06T10:00:00.000Z', type: 'session_meta', payload: { id: THIRD_SESSION, cwd, originator: 'codex-tui' } })}\n${JSON.stringify({ timestamp: '2026-12-06T10:00:00.000Z', type: 'event_msg', payload: { type: 'user_message', message: 'Plan the trip' } })}\n`)
+  await watchList(laptop.socket, (agents) => agents.some(({ id }) => id === THIRD_SESSION))
+
+  coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t0', SHELL, { 'anyhost.session': THIRD_SESSION })] })
+  const typed = (await sent.next()).value
+
+  expect(typed).toMatch(TYPED)
+  expect(startedBy(typed)).toEndWith(`\ncd ${cwd} && exec codex resume ${THIRD_SESSION}\n`)
+  expect(logOf(laptop.folder, 'calls.log').filter((line) => line.startsWith('kill'))).toEqual([])
 }, 60_000)
 
 test("after a herdr-core restart gives an asleep session's kept terminal a shell, the asleep line takes that terminal again and Claude Code stays ended, so a restart wakes no session that slept", async () => {
