@@ -5,7 +5,7 @@ import { basename, dirname, join, sep } from 'node:path'
 import type { Message } from '../../relay/protocol.ts'
 import { openFilesOf, processes } from './claude.ts'
 import type { DataFolder, MachineRoots } from './device.ts'
-import { sessionMetadataOf, type SessionMetadata } from '@cmodjs/core/records.js'
+import { sessionMetadataFrom, sessionMetadataOf, type Metadata } from '@cmodjs/core/records.js'
 
 export type Tool = 'claude' | 'codex' | 'mod'
 export type Summary = {
@@ -232,7 +232,7 @@ const CWD_LINE_LENGTH = 64 * 1024
 export const NAMED_RANK = 3
 export const RENAMED_RANK = 4
 const TITLES: Record<string, readonly [string, number]> = { 'custom-title': ['customTitle', RENAMED_RANK], 'agent-name': ['agentName', NAMED_RANK], 'ai-title': ['aiTitle', 2], summary: ['summary', 1], 'agent-setting': ['agentSetting', 0.5] }
-export const TITLE_RULES = 4
+export const SUMMARY_RULES = 5
 
 export const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim().slice(0, PROMPT_LENGTH)
 
@@ -370,14 +370,14 @@ function metadataOf(line: string): string | undefined {
   return found === undefined ? undefined : JSON.stringify(found)
 }
 
-export type Facts = { readonly parent: string; readonly isHeadless: boolean; readonly labels: Readonly<Record<string, string>> }
+export type Facts = { readonly parent: string; readonly isHeadless: boolean; readonly metadata: Metadata }
 
 const isHeadlessEntrypoint = (entrypoint: string): boolean => entrypoint.startsWith('sdk-') || entrypoint === 'codex_exec' || entrypoint === 'mcp'
 
 export function factsOf(metadata: string, entrypoint: string): Facts {
-  if (metadata === '') return { parent: '', isHeadless: isHeadlessEntrypoint(entrypoint), labels: {} }
-  const { parent = '', isHeadless, labels } = JSON.parse(metadata) as SessionMetadata
-  return { parent, isHeadless, labels }
+  const found = metadata === '' ? undefined : sessionMetadataFrom(JSON.parse(metadata))
+  if (found === undefined) return { parent: '', isHeadless: isHeadlessEntrypoint(entrypoint), metadata: {} }
+  return { parent: found.parent ?? '', isHeadless: found.isHeadless, metadata: found.metadata }
 }
 
 const MARKS = {

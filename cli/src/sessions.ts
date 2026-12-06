@@ -1,11 +1,12 @@
 import { closeSync, ftruncateSync, mkdirSync, openSync, rmSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
+import type { Metadata } from '@cmodjs/core/records.js'
 import type * as Protocol from '../../relay/protocol.ts'
 import type { Shown } from './activity.ts'
 import { bytesOfChunks, indexEntriesOf, chainOf, chunkReader, chunksIn, decompressDelta, downloadBase, framesOf, journalPrefix, ownIndex, type Capture, type ChunkReader, type IndexedSession, type RecordHeader } from './capture.ts'
 import { devicesOf } from './device.ts'
 import type { Read, Relay } from './relay.ts'
-import { ruleOf, sharedOf, stateOf, windowsIn, windowsKeyOf, type AgentState, type Rule, type Shared, type Stage, type Tag, type Windows, type Worktree } from './shared.ts'
+import { ruleOf, sharedOf, stateOf, tagsOf, windowsIn, windowsKeyOf, type AgentState, type Rule, type Shared, type Stage, type Tag, type Windows, type Worktree } from './shared.ts'
 
 export type ListedSession = IndexedSession & { readonly machine: string; readonly device: string; readonly holder: string }
 export type Segment = Pick<RecordHeader, 'device' | 'checkout' | 'path'> & { readonly offset: number; readonly size: number }
@@ -166,7 +167,7 @@ export async function agentsOf(
   const statusOf = (id: string): Agent['status'] => (background.has(id) ? 'working' : (shown.statuses[id] ?? ''))
   const sinceOf = (id: string): string => (shown.since[id] === undefined ? '' : new Date(shown.since[id] ?? now).toISOString())
   const latest = (times: readonly string[]): string => times.reduce((most, each) => (each > most ? each : most), '')
-  const labelsOf = (session: IndexedSession): Readonly<Record<string, string>> => (session.tool === 'codex' ? (shared.codexLabels[session.id] ?? {}) : session.labels)
+  const metadataOf = (session: IndexedSession): Metadata => (session.tool === 'codex' ? (shared.codexMetadata[session.id] ?? {}) : session.metadata)
   let changesAt = ''
   const agents = listed.map((session): Agent => {
     const status = statusOf(session.id)
@@ -203,10 +204,10 @@ export async function agentsOf(
       parent: parentOf(session.id),
       source: session.source ?? '',
       pinned: shared.pinned[session.id] ?? '',
-      labels: labelsOf(session),
-      tags: Object.keys(labelsOf(session)).filter((key) => shared.tags[key] !== undefined),
+      metadata: metadataOf(session),
+      tags: tagsOf(metadataOf(session)).filter((tag) => shared.tags[tag] !== undefined),
       stage: shared.staged[session.id] ?? '',
-      rule: ruleOf(shared, { parent: parentOf(session.id), isHeadless: session.isHeadless, labels: labelsOf(session), harness: session.tool === 'codex' ? 'codex' : 'claude-code' }),
+      rule: ruleOf(shared, { parent: parentOf(session.id), isHeadless: session.isHeadless, metadata: metadataOf(session), harness: session.tool === 'codex' ? 'codex' : 'claude-code' }),
     }
   })
   return { agents, changesAt, settleAfterDays: shared.settleAfterDays, purgeAfterDays: shared.purgeAfterDays, projectNames: shared.projectNames, projectOrder: shared.projectOrder, pinOrder: shared.pinOrder, lastMachine: shared.lastMachine, tags: shared.tags, stages: shared.stages, worktreeOrder: shared.worktreeOrder, preferences: shared.preferences, windows }

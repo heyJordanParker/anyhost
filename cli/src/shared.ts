@@ -1,4 +1,4 @@
-import { labelProblem } from '@cmodjs/core/records.js'
+import { holdsMetadata, isObject, withMetadataEntry, type Metadata } from '@cmodjs/core/records.js'
 import type { AgentStatus } from '../../relay/protocol.ts'
 import type { IndexedSession } from './capture.ts'
 import type { Read, Relay } from './relay.ts'
@@ -20,7 +20,7 @@ export type Shared = {
   readonly pinned: Readonly<Record<string, string>>
   readonly pinOrder: readonly string[]
   readonly tags: Readonly<Record<string, Tag>>
-  readonly codexLabels: Readonly<Record<string, Readonly<Record<string, string>>>>
+  readonly codexMetadata: Readonly<Record<string, Metadata>>
   readonly stages: readonly Stage[]
   readonly staged: Readonly<Record<string, string>>
   readonly worktreeOrder: Readonly<Record<string, readonly Worktree[]>>
@@ -30,12 +30,12 @@ export type Shared = {
 
 export type Rule = {
   readonly name: string
-  readonly match: { readonly labels?: Readonly<Record<string, string>>; readonly hasParent?: boolean; readonly isHeadless?: boolean; readonly harness?: string }
+  readonly match: { readonly metadata?: Metadata; readonly hasParent?: boolean; readonly isHeadless?: boolean; readonly harness?: string }
   readonly list: 'inbox' | 'background' | 'hidden'
   readonly open: 'tab' | 'peek'
   readonly notify: boolean
 }
-export type RuleFacts = { readonly parent: string; readonly isHeadless: boolean; readonly labels: Readonly<Record<string, string>>; readonly harness: string }
+export type RuleFacts = { readonly parent: string; readonly isHeadless: boolean; readonly metadata: Metadata; readonly harness: string }
 
 export const DEFAULT_RULES: readonly Rule[] = [
   { name: 'Background', match: { isHeadless: true }, list: 'background', open: 'peek', notify: false },
@@ -43,7 +43,7 @@ export const DEFAULT_RULES: readonly Rule[] = [
 ]
 
 const matches = ({ match }: Rule, facts: RuleFacts): boolean =>
-  Object.entries(match.labels ?? {}).every(([key, value]) => facts.labels[key] === value) &&
+  holdsMetadata(facts.metadata, match.metadata ?? {}) &&
   (match.hasParent === undefined || match.hasParent === (facts.parent !== '')) &&
   (match.isHeadless === undefined || match.isHeadless === facts.isHeadless) &&
   (match.harness === undefined || match.harness === facts.harness)
@@ -59,7 +59,7 @@ export type Stage = { readonly id: string; readonly name: string }
 export type Organize =
   | { readonly op: 'defineTag'; readonly id: string; readonly name: string; readonly color: string }
   | { readonly op: 'dropTag'; readonly id: string }
-  | { readonly op: 'labelSession'; readonly session: string; readonly labels: Readonly<Record<string, string | null>> }
+  | { readonly op: 'tagSession'; readonly session: string; readonly tags: Readonly<Record<string, boolean>> }
   | { readonly op: 'defineStages'; readonly stages: readonly Stage[] }
   | { readonly op: 'defineRules'; readonly rules: readonly Rule[] }
   | { readonly op: 'stageSession'; readonly session: string; readonly stage: string }
@@ -75,7 +75,7 @@ const DAY_MS = 86_400_000
 const SUBAGENT_SETTLE_MS = 3_600_000
 export const SETTLE_MOST_DAYS = 90
 export const PURGE_AFTER_DAYS = [7, 30, 90]
-const EMPTY: Shared = { archived: {}, settled: {}, snoozed: {}, deleted: {}, purgeAsked: {}, purged: {}, settleAfterDays: 7, purgeAfterDays: 30, projectNames: {}, projectOrder: [], visited: {}, lastMachine: '', reach: {}, pinned: {}, pinOrder: [], tags: {}, codexLabels: {}, stages: [], staged: {}, worktreeOrder: {}, preferences: {}, rules: [] }
+const EMPTY: Shared = { archived: {}, settled: {}, snoozed: {}, deleted: {}, purgeAsked: {}, purged: {}, settleAfterDays: 7, purgeAfterDays: 30, projectNames: {}, projectOrder: [], visited: {}, lastMachine: '', reach: {}, pinned: {}, pinOrder: [], tags: {}, codexMetadata: {}, stages: [], staged: {}, worktreeOrder: {}, preferences: {}, rules: [] }
 
 const decodedOnce = new WeakMap<Read, Shared>()
 const LISTED_PREFERENCES = ['shelves', 'unfolded', 'closed']
@@ -88,7 +88,7 @@ export function sharedIn(answer: Read | undefined): Shared {
   if (answer === undefined || answer.status === 404) return EMPTY
   const kept = decodedOnce.get(answer)
   if (kept !== undefined) return kept
-  const stored = without(JSON.parse(new TextDecoder().decode(answer.bytes)) as Record<string, unknown>, 'archiveAfterDays') as Partial<Shared>
+  const stored = without(without(JSON.parse(new TextDecoder().decode(answer.bytes)) as Record<string, unknown>, 'archiveAfterDays'), 'codexLabels') as Partial<Shared>
   const shared = { ...EMPTY, ...stored, preferences: withEntries(stored.preferences ?? {}) }
   decodedOnce.set(answer, shared)
   return shared
@@ -201,25 +201,33 @@ const preferred = (preferences: Readonly<Record<string, unknown>>, key: string, 
   return Object.keys(next).length === 0 ? without(preferences, key) : { ...preferences, [key]: next }
 }
 
-export function checkLabels(labels: Readonly<Record<string, string | null>>): void {
-  const problem = Object.entries(labels).map(([key, value]) => labelProblem(key, value)).find((found) => found !== undefined)
-  if (problem !== undefined) throw new Error(`anyhost labels nothing, as ${problem}`)
+const METADATA_NAME = 'anyhost'
+
+export function tagsOf(metadata: Metadata): string[] {
+  const entry = metadata[METADATA_NAME]
+  const tags = isObject(entry) ? entry['tags'] : undefined
+  return Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === 'string') : []
 }
+
+export function taggedMetadata(metadata: Metadata, tags: Readonly<Record<string, boolean>>): Metadata {
+  const kept = [...new Set([...tagsOf(metadata).filter((tag) => tags[tag] !== false), ...Object.keys(tags).filter((tag) => tags[tag] === true)])]
+  return withMetadataEntry(metadata, METADATA_NAME, kept.length === 0 ? null : { tags: kept })
+}
+
+export const anyhostEntryOf = (metadata: Metadata): string => JSON.stringify(metadata[METADATA_NAME] ?? null)
 
 function organized(shared: Shared, change: Exclude<Organize, { op: 'window' }>): Shared {
   switch (change.op) {
     case 'defineTag': {
       if (change.name.trim() === '') throw new Error('A tag needs a name.')
-      const problem = labelProblem(change.id, '')
-      if (problem !== undefined) throw new Error(`A tag is a label, and ${problem}`)
+      if (change.id.trim() === '') throw new Error('A tag needs an id.')
       return { ...shared, tags: { ...shared.tags, [change.id]: { name: change.name.trim(), color: change.color } } }
     }
     case 'dropTag':
       return { ...shared, tags: without(shared.tags, change.id) }
-    case 'labelSession': {
-      checkLabels(change.labels)
-      const labels = Object.entries(change.labels).reduce<Record<string, string>>((each, [key, value]) => (value === null ? without(each, key) : { ...each, [key]: value }), { ...shared.codexLabels[change.session] })
-      return { ...shared, codexLabels: Object.keys(labels).length === 0 ? without(shared.codexLabels, change.session) : { ...shared.codexLabels, [change.session]: labels } }
+    case 'tagSession': {
+      const metadata = taggedMetadata(shared.codexMetadata[change.session] ?? {}, change.tags)
+      return { ...shared, codexMetadata: Object.keys(metadata).length === 0 ? without(shared.codexMetadata, change.session) : { ...shared.codexMetadata, [change.session]: metadata } }
     }
     case 'defineStages': {
       const kept = new Set(change.stages.map(({ id }) => id))

@@ -1,4 +1,5 @@
 import { Database } from 'bun:sqlite'
+import type { Metadata } from '@cmodjs/core/records.js'
 import { expect } from 'bun:test'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
@@ -15,7 +16,7 @@ import { copyT3Marks } from '../src/t3.ts'
 import { test, whenTestEnds } from './test.ts'
 import { statusesHere } from '../src/move.ts'
 import { eventLoopDuring, failTest, memoryRelay, noCode, until, type MemoryRelay } from './memory.ts'
-import { captureOn, SESSION, temporaryFolder, uploadFiles } from './program.ts'
+import { captureOn, metadataLine, SESSION, temporaryFolder, uploadFiles } from './program.ts'
 
 const mac: Device = { id: 'device-mac', name: 'mac', os: 'darwin', arch: 'arm64' }
 const server: Device = { id: 'device-server', name: 'server', os: 'linux', arch: 'x64' }
@@ -73,6 +74,20 @@ test('a session with a journal in R2 and a transcript here that no index lists i
   await writeIndex(after.capture)
 
   expect(await listedOf(after.capture)).toEqual([{ id: backedUp, firstPrompt: 'Plan the release', deleted: false }])
+})
+
+test('a subagent summarized before anyhost read the metadata rows of cmod 10 gains its parent at the next relist, so it lists under its parent', async () => {
+  const relay = await memoryRelay()
+  const { roots, capture } = captureOn(mac, relay)
+  const child = 'bbbbbbbb-0000-0000-0000-000000000002'
+  const transcript = transcriptOf(roots, child, 'Run the retro')
+  appendFileSync(transcript, `${metadataLine({ parent: 'aaaaaaaa-0000-0000-0000-000000000001' })}${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'The retro is done.' }] }, cwd: '/work', sessionId: child })}\n`)
+  await uploadFiles(capture, child, transcript)
+  capture.db.query("update sessions set metadata = '', titled = 4 where id = ?").run(child)
+
+  await relistSessions(capture)
+
+  expect((await ownIndex(capture)).find(({ id }) => id === child)?.parent).toBe('aaaaaaaa-0000-0000-0000-000000000001')
 })
 
 test("a session the index alone lists, or whose row predates its last reply, is summarized once from its transcript's head and tail, and a Codex journal that never held its rollout stays unlisted", async () => {
@@ -1116,34 +1131,37 @@ test("T3 Code's database in WAL mode reads while T3 Code is closed and left no -
   expect((await agentsOf(capture)).agents.find(({ id }) => id === settledThere)?.state).toBe('settled')
 })
 
-test("a session lists with the parent, labels, and headless flag cmod last wrote into its transcript, and an older session without them reads headless from how Claude Code started it", async () => {
+test("a session lists with the parent, metadata, and headless flag cmod last wrote into its transcript, a row of cmod 9 still gives its parent, and a session without one reads headless from how Claude Code started it", async () => {
   const relay = await memoryRelay()
   const { capture } = captureOn(mac, relay)
-  const metadata = (fields: object): string => `<cmod_session_metadata>${JSON.stringify({ harness: 'claude-code', isHeadless: false, labels: {}, ...fields })}</cmod_session_metadata>`
-  const started = JSON.stringify({ type: 'system', subtype: 'informational', content: metadata({ parent: 'aaaaaaaa-0000-0000-0000-000000000001', labels: { team: 'ops' } }) })
-  const relabelled = JSON.stringify({ type: 'system', content: [{ type: 'text', text: metadata({ parent: 'aaaaaaaa-0000-0000-0000-000000000001', labels: { team: 'web', 'anyhost/type': 'agent' } }) }] })
-  const quoted = JSON.stringify({ type: 'user', cwd: '/work', message: { role: 'user', content: metadata({ labels: { fake: 'yes' } }) } })
-  await recordSummary(capture, 'bbbbbbbb-0000-0000-0000-000000000002', 'claude', [`{"type":"user","cwd":"/work","entrypoint":"cli"}\n${started}\n`, `${relabelled}\n${quoted}\n`], 1, new Date().toISOString())
+  const metadata = (fields: object): string => `<cmod_session_metadata>${JSON.stringify({ harness: 'claude-code', isHeadless: false, metadata: {}, ...fields })}</cmod_session_metadata>`
+  const started = JSON.stringify({ type: 'system', subtype: 'informational', content: metadata({ parent: 'aaaaaaaa-0000-0000-0000-000000000001', metadata: { anyhost: { tags: ['bug'] } } }) })
+  const tagged = JSON.stringify({ type: 'system', content: [{ type: 'text', text: metadata({ parent: 'aaaaaaaa-0000-0000-0000-000000000001', metadata: { anyhost: { tags: ['bug', 'ops'] } } }) }] })
+  const quoted = JSON.stringify({ type: 'user', cwd: '/work', message: { role: 'user', content: metadata({ metadata: { fake: 'yes' } }) } })
+  const older = JSON.stringify({ type: 'system', subtype: 'informational', content: `<cmod_session_metadata>${JSON.stringify({ harness: 'claude-code', parent: 'aaaaaaaa-0000-0000-0000-000000000001', isHeadless: false, labels: {} })}</cmod_session_metadata>` })
+  await recordSummary(capture, 'bbbbbbbb-0000-0000-0000-000000000002', 'claude', [`{"type":"user","cwd":"/work","entrypoint":"cli"}\n${started}\n`, `${tagged}\n${quoted}\n`], 1, new Date().toISOString())
   await recordSummary(capture, 'cccccccc-0000-0000-0000-000000000003', 'claude', ['{"type":"user","cwd":"/work","entrypoint":"sdk-ts"}\n'], 1, new Date().toISOString())
+  await recordSummary(capture, 'dddddddd-0000-0000-0000-000000000004', 'claude', [`{"type":"user","cwd":"/work","entrypoint":"cli"}\n${older}\n`], 1, new Date().toISOString())
 
-  const listed = Object.fromEntries((await ownIndex(capture)).map(({ id, parent, isHeadless, labels }) => [id.slice(0, 8), { parent: parent.slice(0, 8), isHeadless, labels }]))
+  const listed = Object.fromEntries((await ownIndex(capture)).map(({ id, parent, isHeadless, metadata: found }) => [id.slice(0, 8), { parent: parent.slice(0, 8), isHeadless, metadata: found }]))
 
   expect(listed).toEqual({
-    bbbbbbbb: { parent: 'aaaaaaaa', isHeadless: false, labels: { team: 'web', 'anyhost/type': 'agent' } },
-    cccccccc: { parent: '', isHeadless: true, labels: {} },
+    bbbbbbbb: { parent: 'aaaaaaaa', isHeadless: false, metadata: { anyhost: { tags: ['bug', 'ops'] } } },
+    cccccccc: { parent: '', isHeadless: true, metadata: {} },
+    dddddddd: { parent: 'aaaaaaaa', isHeadless: false, metadata: {} },
   })
 })
 
 test('a session follows the first rule that matches it, a rule you define before the defaults, Background for a headless run and Agents for every other', async () => {
   const relay = await memoryRelay()
   const { capture } = captureOn(mac, relay)
-  const entry = { tool: 'claude', title: '', cwd: '/work', repo: '', repoFolder: '', entrypoint: 'cli', size: 10, lastActivity: new Date().toISOString(), firstPrompt: 'Plan the trip', parent: '', isHeadless: false, labels: {} }
+  const entry = { tool: 'claude', title: '', cwd: '/work', repo: '', repoFolder: '', entrypoint: 'cli', size: 10, lastActivity: new Date().toISOString(), firstPrompt: 'Plan the trip', parent: '', isHeadless: false, metadata: {} }
   await relay.objects.put(`sessions/${mac.id}/index.json`, new TextEncoder().encode(JSON.stringify([
     { ...entry, id: 'aaaaaaaa-0000-0000-0000-000000000001' },
     { ...entry, id: 'bbbbbbbb-0000-0000-0000-000000000002', isHeadless: true },
-    { ...entry, id: 'cccccccc-0000-0000-0000-000000000003', isHeadless: true, labels: { team: 'nightly' } },
+    { ...entry, id: 'cccccccc-0000-0000-0000-000000000003', isHeadless: true, metadata: { nightly: { team: 'nightly' } } },
   ])))
-  await organize(capture.relay, mac.id, [{ op: 'defineRules', rules: [{ name: 'Nightly', match: { labels: { team: 'nightly' } }, list: 'hidden', open: 'peek', notify: false }] }])
+  await organize(capture.relay, mac.id, [{ op: 'defineRules', rules: [{ name: 'Nightly', match: { metadata: { nightly: { team: 'nightly' } } }, list: 'hidden', open: 'peek', notify: false }] }])
 
   const { agents } = await agentsOf(capture)
 
@@ -1151,19 +1169,19 @@ test('a session follows the first rule that matches it, a rule you define before
   await expect(organize(capture.relay, mac.id, [{ op: 'defineRules', rules: [{ name: 'Odd', match: {}, list: 'sideways' as 'inbox', open: 'tab', notify: true }] }])).rejects.toThrow('A rule lists a session in inbox, background or hidden, and opens it as a tab or a peek.')
 })
 
-test("a Codex session keeps its labels in anyhost's own record, which a tag sets and takes off", async () => {
+test("a Codex session keeps its metadata in anyhost's own record, which a tag sets and takes off", async () => {
   const relay = await memoryRelay()
   const { capture } = captureOn(mac, relay)
-  const codex = { tool: 'codex', title: '', cwd: '/work', repo: '', repoFolder: '', entrypoint: 'codex-tui', size: 10, lastActivity: new Date().toISOString(), firstPrompt: 'Find the osprey', parent: '', isHeadless: false, labels: {}, id: 'dddddddd-0000-0000-0000-000000000004' }
+  const codex = { tool: 'codex', title: '', cwd: '/work', repo: '', repoFolder: '', entrypoint: 'codex-tui', size: 10, lastActivity: new Date().toISOString(), firstPrompt: 'Find the osprey', parent: '', isHeadless: false, metadata: {}, id: 'dddddddd-0000-0000-0000-000000000004' }
   await relay.objects.put(`sessions/${mac.id}/index.json`, new TextEncoder().encode(JSON.stringify([codex])))
-  const listed = async (): Promise<{ readonly tags: readonly string[]; readonly labels: Readonly<Record<string, string>> } | undefined> => (await agentsOf(capture)).agents.find(({ id }) => id === codex.id)
+  const listed = async (): Promise<{ readonly tags: readonly string[]; readonly metadata: Metadata } | undefined> => (await agentsOf(capture)).agents.find(({ id }) => id === codex.id)
 
-  await organize(capture.relay, mac.id, [{ op: 'defineTag', id: 'bug', name: 'Bug', color: 'red' }, { op: 'labelSession', session: codex.id, labels: { bug: '', team: 'ops' } }])
+  await organize(capture.relay, mac.id, [{ op: 'defineTag', id: 'bug', name: 'Bug', color: 'red' }, { op: 'tagSession', session: codex.id, tags: { bug: true, ops: true } }])
   const tagged = await listed()
-  await organize(capture.relay, mac.id, [{ op: 'labelSession', session: codex.id, labels: { bug: null } }])
+  await organize(capture.relay, mac.id, [{ op: 'tagSession', session: codex.id, tags: { bug: false } }])
 
-  expect(tagged).toMatchObject({ tags: ['bug'], labels: { bug: '', team: 'ops' } })
-  expect(await listed()).toMatchObject({ tags: [], labels: { team: 'ops' } })
+  expect(tagged).toMatchObject({ tags: ['bug'], metadata: { anyhost: { tags: ['bug', 'ops'] } } })
+  expect(await listed()).toMatchObject({ tags: [], metadata: { anyhost: { tags: ['ops'] } } })
 })
 
 test('a change of an op the program does not know, as an older pane sends, is refused and leaves shared.json as it was', async () => {
@@ -1171,8 +1189,8 @@ test('a change of an op the program does not know, as an older pane sends, is re
   const { capture } = captureOn(mac, relay)
   await organize(capture.relay, mac.id, [{ op: 'defineTag', id: 'bug', name: 'Bug', color: 'red' }])
 
-  const refused = organize(capture.relay, mac.id, [{ op: 'tagSession', session: SESSION, tag: 'bug' } as unknown as Organize])
+  const refused = organize(capture.relay, mac.id, [{ op: 'labelSession', session: SESSION, labels: { bug: '' } } as unknown as Organize])
 
-  await expect(refused).rejects.toThrow('anyhost changes nothing, as it knows no change called tagSession.')
+  await expect(refused).rejects.toThrow('anyhost changes nothing, as it knows no change called labelSession.')
   expect((await sharedOf(capture.relay)).tags).toEqual({ bug: { name: 'Bug', color: 'red' } })
 })

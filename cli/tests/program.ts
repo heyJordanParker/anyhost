@@ -225,7 +225,7 @@ for ((i = 0; i < \${#args[@]}; i++)); do
   if [ "\${args[i]}" = --settings ]; then
     projects="$CLAUDE_CONFIG_DIR/projects/$(printf %s "$cwd" | sed 's/[^a-zA-Z0-9]/-/g')"
     mkdir -p "$projects"
-    perl -MJSON::PP -e 'my $task = decode_json(decode_json($ARGV[0])->{env}{CMOD_TASK}); print encode_json({ type => "system", subtype => "informational", content => "<cmod_session_metadata>" . encode_json({ harness => "claude-code", parent => $task->{session}, isHeadless => JSON::PP::false, labels => {} }) . "</cmod_session_metadata>" }), "\\n"' "\${args[i + 1]}" >> "$projects/$session.jsonl"
+    perl -MJSON::PP -e 'my $task = decode_json(decode_json($ARGV[0])->{env}{CMOD_TASK}); print encode_json({ type => "system", subtype => "informational", content => "<cmod_session_metadata>" . encode_json({ harness => "claude-code", parent => $task->{session}, isHeadless => JSON::PP::false, metadata => {} }) . "</cmod_session_metadata>" }), "\\n"' "\${args[i + 1]}" >> "$projects/$session.jsonl"
   fi
 done
 printf '{"address":"%s","state":"live"}' "$address"
@@ -435,13 +435,13 @@ export const transcriptsReadOn = (machine: { readonly env: Record<string, string
 }
 
 export const metadataLine = (fields: object): string =>
-  `${JSON.stringify({ type: 'system', subtype: 'informational', content: `<cmod_session_metadata>${JSON.stringify({ harness: 'claude-code', isHeadless: false, labels: {}, ...fields })}</cmod_session_metadata>` })}\n`
+  `${JSON.stringify({ type: 'system', subtype: 'informational', content: `<cmod_session_metadata>${JSON.stringify({ harness: 'claude-code', isHeadless: false, metadata: {}, ...fields })}</cmod_session_metadata>` })}\n`
 
-export const labelsOn = (machine: { readonly env: Record<string, string> }): string => {
-  const log = join(temporaryFolder(), 'labels.log')
+export const metadataOn = (machine: { readonly env: Record<string, string> }): string => {
+  const log = join(temporaryFolder(), 'metadata.log')
   const cmod = join(machine.env['XDG_DATA_HOME'] ?? '', 'cmod', 'programs', 'cmod')
-  const label = `echo "$*" >> '${log}'; case "$4" in *-) labels='{}' ;; *) labels="{\\\\\\"\${4%%=*}\\\\\\":\\\\\\"\${4#*=}\\\\\\"}" ;; esac; row="{\\"type\\":\\"system\\",\\"subtype\\":\\"informational\\",\\"content\\":\\"<cmod_session_metadata>{\\\\\\"harness\\\\\\":\\\\\\"claude-code\\\\\\",\\\\\\"isHeadless\\\\\\":false,\\\\\\"labels\\\\\\":$labels}</cmod_session_metadata>\\"}"; echo "$row" >> "$(find "$CLAUDE_CONFIG_DIR/projects" -name "$3.jsonl" | head -n 1)"`
-  writeFileSync(cmod, readFileSync(cmod, 'utf8').replace(UNKNOWN_CMOD_COMMAND, `"sessions label "*) ${label} ;;\n  ${UNKNOWN_CMOD_COMMAND}`))
+  const update = `echo "$*" >> '${log}'; perl -MJSON::PP -e 'my $v = JSON::PP->new->allow_nonref->decode($ARGV[0] =~ s/^anyhost=//r); print encode_json({ type => "system", subtype => "informational", content => "<cmod_session_metadata>" . encode_json({ harness => "claude-code", isHeadless => JSON::PP::false, metadata => (defined $v ? { anyhost => $v } : {}) }) . "</cmod_session_metadata>" }), "\\n"' "$5" >> "$(find "$CLAUDE_CONFIG_DIR/projects" -name "$3.jsonl" | head -n 1)"`
+  writeFileSync(cmod, readFileSync(cmod, 'utf8').replace(UNKNOWN_CMOD_COMMAND, `"sessions update "*) ${update} ;;\n  ${UNKNOWN_CMOD_COMMAND}`))
   return log
 }
 

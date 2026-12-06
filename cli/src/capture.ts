@@ -12,7 +12,7 @@ import { devicesOf, stateFolder, type DataFolder, type Device, type MachineRoots
 import type { Call, RanOf, Read, ReadsKept, Relay } from './relay.ts'
 import { relocate } from './relocate.ts'
 import { Replay } from './sessions.ts'
-import { codexNameOf, codexState, cutsOf, filesOf, filesUnder, firstUuidIn, forkedTranscript, forkIn, forkStartsIn, historyOf, isTemporary, linesFiles, NAMED_RANK, namedIn, namesFork, oneLine, ownerOf, parentOf, piecesFrom, RENAMED_RANK, summarize, TITLE_RULES, transcriptOf, transcriptsOn, uuidsIn, factsOf, type Facts, type Fork, type Summary, type Tool } from './transcript.ts'
+import { codexNameOf, codexState, cutsOf, filesOf, filesUnder, firstUuidIn, forkedTranscript, forkIn, forkStartsIn, historyOf, isTemporary, linesFiles, NAMED_RANK, namedIn, namesFork, oneLine, ownerOf, parentOf, piecesFrom, RENAMED_RANK, summarize, SUMMARY_RULES, transcriptOf, transcriptsOn, uuidsIn, factsOf, type Facts, type Fork, type Summary, type Tool } from './transcript.ts'
 
 export const FRAME_BYTES = 64 * 2 ** 20
 const SCAN_READ_BYTES = 2 ** 20
@@ -2195,14 +2195,14 @@ export async function relistSessions(capture: Capture): Promise<number> {
   for (const [id, { tool, paths }] of await transcriptsOn(capture.roots)) {
     const row = rows.get(id)
     const entry = kept.get(id)
-    if (!journaled.has(id) || (row !== undefined && row.last_said !== '' && row.titled >= TITLE_RULES) || (row ?? entry)?.cwd === '') continue
+    if (!journaled.has(id) || (row !== undefined && row.last_said !== '' && row.titled >= SUMMARY_RULES) || (row ?? entry)?.cwd === '') continue
     if (row === undefined && entry !== undefined) {
       db.query('insert into sessions (id, tool, title, title_rank, first_prompt, cwd, repo, repo_folder, entrypoint, last_said, last_activity, last_prompt_at, source, size) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
         id, tool, entry.title, entry.named === true ? NAMED_RANK : 0, entry.firstPrompt, entry.cwd, entry.repo, entry.repoFolder, entry.entrypoint ?? '', entry.lastSaid ?? '', entry.lastActivity, entry.lastPromptAt ?? '', entry.source ?? '', entry.size,
       )
     }
     await recordSummaryFrom(capture, id, tool, paths)
-    db.query('update sessions set titled = ? where id = ?').run(TITLE_RULES, id)
+    db.query('update sessions set titled = ? where id = ?').run(SUMMARY_RULES, id)
     if (row === undefined || db.query<Pick<SessionRow, 'last_said'>, [string]>('select last_said from sessions where id = ?').get(id)?.last_said !== '') relisted += 1
   }
   return relisted

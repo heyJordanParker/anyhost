@@ -467,7 +467,7 @@ async function oldFormOn(relay: MemoryRelay, home: string) {
   await relay.objects.put(`bases/${baseName}`, zlib.zstdCompressSync(base))
   await relay.objects.put(`journals/${fork}/compacted/${position(0)}-${position(compacted.length)}.zst`, await compressHot(compacted))
   await relay.objects.put(`journals/${fork}/sealed/${position(compacted.length)}-${position(end)}.zst`, await compressHot(sealed))
-  const entry: IndexedSession = { id: fork, tool: 'claude', title: 'Plan the trip', firstPrompt: 'Only in the fork', cwd: join(home, 'work'), repo: '', repoFolder: '', entrypoint: 'cli', lastSaid: '', lastActivity: '2026-11-14T09:00:00.000Z', lastPromptAt: '', source: '', size: end, deleted: false, parent: '', isHeadless: false, labels: {} }
+  const entry: IndexedSession = { id: fork, tool: 'claude', title: 'Plan the trip', firstPrompt: 'Only in the fork', cwd: join(home, 'work'), repo: '', repoFolder: '', entrypoint: 'cli', lastSaid: '', lastActivity: '2026-11-14T09:00:00.000Z', lastPromptAt: '', source: '', size: end, deleted: false, parent: '', isHeadless: false, metadata: {} }
   await relay.objects.put(`sessions/${mac.id}/index.json`, JSON.stringify([entry]))
   return { fork, transcript, output, written: new Map([[transcript, `${forked}${turn}`], [output, 'the second output\n']]) }
 }

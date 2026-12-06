@@ -2,12 +2,12 @@ import { expect } from 'bun:test'
 import { test } from './test.ts'
 import { memoryRelay, statusOn, until } from './memory.ts'
 import { readFileSync } from 'node:fs'
-import { anyhostOn, labelsOn, LAPTOP, postTo, runningOn, serveOn, SESSION, sharedIn, workerOn } from './program.ts'
+import { anyhostOn, LAPTOP, metadataOn, postTo, runningOn, serveOn, SESSION, sharedIn, workerOn } from './program.ts'
 
 test('an archive, a visit, a pin, a settle, a snooze, a project name, tags, stages, the project order and the pin order one machine sets reach every machine through the shared list, which another machine reads again only when told it changed, and --undo takes each back', async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
-  const labelled = labelsOn(laptop)
+  const updated = metadataOn(laptop)
   const worker = await workerOn(relay)
   const wakeAt = new Date(Date.now() + 86_400_000).toISOString()
   type Listed = {
@@ -58,16 +58,16 @@ test('an archive, a visit, a pin, a settle, a snooze, a project name, tags, stag
   const organized = await asked('organize', JSON.stringify([
     { op: 'defineTag', id: 'bug', name: 'Bug', color: 'red' },
     { op: 'defineStages', stages: [{ id: 'todo', name: 'To do' }, { id: 'review', name: 'Review' }] },
-    { op: 'labelSession', session: id, labels: { bug: '' } },
+    { op: 'tagSession', session: id, tags: { bug: true } },
     { op: 'stageSession', session: id, stage: 'review' },
   ]))
-  await until(async () => ((await listOn(worker.socket)).tags?.length ?? 0) > 0, 'the worker reading the label')
+  await until(async () => ((await listOn(worker.socket)).tags?.length ?? 0) > 0, 'the worker reading the tag')
   const organizedThere = await listOn(worker.socket)
   const ordered = await asked('organize', JSON.stringify([{ op: 'moveProjects', projects: ['acme/zoo', 'acme/trip'], before: null }]))
   await until(async () => (await orderOn(worker.socket)).length === 2, 'the worker reading the project order')
   const orderedThere = await orderOn(worker.socket)
   const twice = await asked('organize', JSON.stringify([{ op: 'moveProjects', projects: ['acme/trip', 'acme/trip'], before: null }]))
-  const unknown = await asked('organize', JSON.stringify([{ op: 'labelSession', session: id, labels: { 'not valid!': '' } }]))
+  const idless = await asked('organize', JSON.stringify([{ op: 'defineTag', id: ' ', name: 'Odd', color: 'red' }]))
   const dropped = await asked('organize', JSON.stringify([{ op: 'dropTag', id: 'bug' }, { op: 'defineStages', stages: [{ id: 'todo', name: 'To do' }] }]))
 
   expect([archived, visited, restored, pinned, pinOrdered, unpinned, ...settings, snoozed, ...undone, organized, dropped].map(({ code }) => code)).toEqual(Array(15).fill(0))
@@ -81,8 +81,8 @@ test('an archive, a visit, a pin, a settle, a snooze, a project name, tags, stag
   expect(organizedThere).toMatchObject({ tags: ['bug'], stage: 'review', catalog: { bug: { name: 'Bug', color: 'red' } }, stages: ['To do', 'Review'] })
   expect([ordered.code, orderedThere]).toEqual([0, ['acme/zoo', 'acme/trip']])
   expect([twice.code, twice.err]).toEqual([1, expect.stringContaining('A move names each item once.')])
-  expect([unknown.code, unknown.err]).toEqual([1, expect.stringContaining('the label key not valid! needs a name')])
-  expect(readFileSync(labelled, 'utf8').trim().split('\n')).toEqual([`sessions label ${SESSION} bug=`, `sessions label ${SESSION} bug-`])
+  expect([idless.code, idless.err]).toEqual([1, expect.stringContaining('A tag needs an id.')])
+  expect(readFileSync(updated, 'utf8').trim().split('\n')).toEqual([`sessions update ${SESSION} --metadata anyhost={"tags":["bug"]}`, `sessions update ${SESSION} --metadata anyhost=null`])
   await until(async () => ((await listOn(laptop.socket)).tags?.length ?? 0) === 0, 'the dropped tag leaving the session')
   expect(await listOn(laptop.socket)).toMatchObject({ tags: [], stage: '', catalog: {}, stages: ['To do'] })
 }, 90_000)
