@@ -1,9 +1,10 @@
 import { expect, spyOn } from 'bun:test'
 import { test, whenTestEnds } from './test.ts'
 import type { Subprocess } from 'bun'
-import { appendFileSync, createReadStream, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { Readable } from 'node:stream'
 import { claudeStart, commandOf, currentFolderOf, isAlive, openFilesOf, processes, resumeArgv, resumedOf, startOf } from '../src/claude.ts'
 import type { Status } from '../src/serve.ts'
 import { shellsOf } from '../src/hc.ts'
@@ -177,10 +178,14 @@ const transcriptIn = (machine: Machine, session = SESSION): string => {
   return cwd
 }
 
+const TYPED = /^t0 exec \/bin\/sh \S+\.sh$/
+const startedBy = (typed: string): string => readFileSync(typed.slice(typed.lastIndexOf(' ') + 1), 'utf8')
+
 const sendsOn = (machine: Machine): AsyncIterator<string> => {
   const fifo = join(machine.folder, 'sent.fifo')
   Bun.spawnSync(['mkfifo', fifo])
-  const lines = createInterface({ input: createReadStream(fifo, { flags: 'r+' }) })
+  const reader = spawnForTest(['perl', '-e', 'open(my $fifo, "+<", $ARGV[0]) or die "$ARGV[0]: $!"; $| = 1; print while <$fifo>', fifo])
+  const lines = createInterface({ input: Readable.fromWeb(reader.stdout) })
   whenTestEnds(() => lines.close())
   return lines[Symbol.asyncIterator]()
 }
@@ -227,7 +232,8 @@ test('an open of a session asleep in a terminal continues it in that terminal, s
 
   expect(opened.status).toBe(200)
   expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('run'))).toEqual([])
-  expect(sentOn(laptop.folder)).toEqual([expect.stringMatching(new RegExp(`^t0 cd ${cwd} && exec .* claude --resume ${SESSION}$`))])
+  expect(sentOn(laptop.folder)).toEqual([expect.stringMatching(TYPED)])
+  expect(startedBy(sentOn(laptop.folder)[0] ?? '')).toMatch(new RegExp(`\\ncd ${cwd} && exec .* claude --resume ${SESSION}\\n$`))
   expect(logOf(laptop.folder, 'labels.log')).toEqual(['t0 anyhost.asleep=', 't0 anyhost.sleep='])
 }, 60_000)
 
@@ -242,7 +248,7 @@ test('a key pressed in an asleep terminal continues the session in that terminal
 
   coreSays(laptop.folder, coreEvent('labels', 't0', { labels: { ...asleep, 'anyhost.wake': '2000' } }))
 
-  expect((await sent.next()).value).toMatch(new RegExp(`^t0 cd ${cwd} && exec .* claude --resume ${SESSION}$`))
+  expect(startedBy((await sent.next()).value)).toMatch(new RegExp(`\\ncd ${cwd} && exec .* claude --resume ${SESSION}\\n$`))
 }, 60_000)
 
 test('a settled session kept in a tab sleeps in its pane once no screen shows it, and a key in that pane wakes it there and leaves it settled', async () => {
@@ -264,7 +270,7 @@ test('a settled session kept in a tab sleeps in its pane once no screen shows it
   expect(asleep).toContain('Asleep · Press any key to continue it')
   expect(isAlive(claude)).toBe(false)
   expect(hasEnded(start)).toBe(false)
-  expect(woken).toMatch(new RegExp(`^t0 cd ${cwd} && exec .* claude --resume ${SESSION}$`))
+  expect(startedBy(woken)).toMatch(new RegExp(`\\ncd ${cwd} && exec .* claude --resume ${SESSION}\\n$`))
   expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('run') || call.startsWith('kill'))).toEqual([])
   expect(listed.agents.find(({ id }) => id === SESSION)?.state).toBe('settled')
 }, 60_000)
@@ -440,7 +446,8 @@ test("after a herdr-core restart gives a session's kept terminal a shell, the se
   await until(() => logOf(laptop.folder, 'calls.log').includes('kill t1') && sentOn(laptop.folder).length > 0, 'the program resuming t0 and closing t1', 15_000)
   await Bun.sleep(2000)
 
-  expect(sentOn(laptop.folder)).toEqual([expect.stringMatching(new RegExp(`^t0 cd \\S+ && exec .* --resume ${SESSION}$`))])
+  expect(sentOn(laptop.folder)).toEqual([expect.stringMatching(TYPED)])
+  expect(startedBy(sentOn(laptop.folder)[0] ?? '')).toMatch(new RegExp(`\\ncd \\S+ && exec .* --resume ${SESSION}\\n$`))
   expect(logOf(laptop.folder, 'calls.log').filter((line) => line.startsWith('kill'))).toEqual(['kill t1'])
   expect(Object.keys((await sharedIn(relay)).archived ?? {})).toEqual([])
 }, 60_000)
@@ -455,9 +462,16 @@ test("after a herdr-core restart gives an asleep session's kept terminal a shell
 
   const slept = (await sent.next()).value
 
-  expect(slept).toStartWith('t0 exec ')
-  expect(slept).toContain('Asleep · Press any key to continue it')
-  expect(slept).not.toContain('claude')
+  const script = slept.slice(slept.lastIndexOf(' ') + 1)
+  const started = startedBy(slept)
+  const asleep = spawnForTest(['/bin/sh', script], { stdin: 'pipe' })
+  const shown = await printedUntil(asleep, 'continue it')
+
+  expect(slept).toMatch(TYPED)
+  expect(started).not.toContain('claude')
+  expect(shown).toStartWith('\x1b[H\x1b[2J')
+  expect(shown).toContain('Asleep · Press any key to continue it')
+  expect(existsSync(script)).toBe(false)
   expect(logOf(laptop.folder, 'labels.log')).toEqual([])
   expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('run') || call.startsWith('kill'))).toEqual([])
 }, 60_000)

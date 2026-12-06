@@ -6,7 +6,7 @@ import { WAIT_HOLD_MS, type Activity, type Shown } from './activity.ts'
 import { captureAgainFrom, chainOf, changedFiles, checkoutOf, checkoutOfEntry, framesOf, holdHere, journalOf, journalPrefix, parentHere, recordSummaryFrom, sealJournal, startCode, stopJournal, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim, type Placement } from './claims.ts'
 import { asleepStart, claudeStart, pauseCopy, pausedSessions, recordedSessions, resumeArgv, resumedOf, resumeCopy, run, statusOf, statusOfRecord, stopCopy, whenSessions, type OnRecordsChange, type RunningSession } from './claude.ts'
-import { devicesOf, otherMachine } from './device.ts'
+import { devicesOf, otherMachine, stateFolder } from './device.ts'
 import { ASLEEP_LABEL, askToSleep, hcPath, label, labelledTerminals, openTerminal, placeTerminal, pressKeys, readTerminal, sendTo, SLEEP_LABEL, spaceOf, terminalAt } from './hc.ts'
 import { showTerminal, type Place } from './herdr.ts'
 import type { Relay } from './relay.ts'
@@ -568,15 +568,21 @@ function claudeOf(capture: Capture, session: string, tail: string | undefined): 
 
 const shellWord = (word: string): string => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`)
 
+async function execIn(address: string, argv: readonly string[], cwd = ''): Promise<void> {
+  const script = join(stateFolder(), 'starts', `${address}.sh`)
+  await mkdir(dirname(script), { recursive: true })
+  await writeFile(script, `rm -f -- "$0"\nprintf '\\033[H\\033[2J'\n${cwd === '' ? '' : `cd ${shellWord(cwd)} && `}exec ${argv.map(shellWord).join(' ')}\n`)
+  await sendTo(address, `exec /bin/sh ${shellWord(script)}`)
+}
+
 export async function resumeInPlace(capture: Capture, session: string, address: string): Promise<void> {
   const { tail, cwd } = await lastRunHere(capture, session)
-  const start = `exec ${claudeOf(capture, session, tail).map(shellWord).join(' ')}`
-  await sendTo(address, cwd === '' ? start : `cd ${shellWord(cwd)} && ${start}`)
+  await execIn(address, claudeOf(capture, session, tail), cwd)
   await label(address, ASLEEP_LABEL, '')
   await label(address, SLEEP_LABEL, '')
 }
 
-export const sleepInPlace = async (address: string): Promise<void> => await sendTo(address, `exec ${asleepStart().map(shellWord).join(' ')}`)
+export const sleepInPlace = async (address: string): Promise<void> => await execIn(address, asleepStart())
 
 class RunsOutside extends Error {
   constructor(capture: Capture, session: string) {

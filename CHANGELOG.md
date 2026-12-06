@@ -12,6 +12,7 @@ What changed in each version of anyhost, for the people who use it. cmod publish
 ### Fixed
 - A restart of your computer brings every session back as it was. A session that slept before the restart sleeps again in its pane, and a session that ran resumes in its pane, so a restart wakes nothing you put to sleep.
 - When the relay refuses this machine's anyhost, as when a newer anyhost connected from it before, anyhost keeps running here. Your panes, terminals and Claude Code sessions keep working, and the list and `anyhost doctor` say what the relay refused and how to fix it. Before, anyhost stopped and restarted every 10 seconds, so after a restart no session came back.
+- A session that resumes or sleeps in its pane clears the pane and starts there. Before, anyhost typed a long launch command into the pane, which stayed on screen as garbage while Claude Code started, and sat there for good when the shell took the text before it was ready.
 - A subagent fold counts every subagent the session started. Before, it counted only the working ones, so a session whose subagents had all finished read "Subagents 0".
 
 ## [0.11.39] - 2026-12-05
