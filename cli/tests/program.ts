@@ -263,16 +263,27 @@ export async function machineFor(relay: MemoryRelay, device: Device, person: Rec
   return { env, socket: join(env.XDG_STATE_HOME, 'anyhost', 'serve.sock'), folder, token }
 }
 
-export async function serveOn(env: Record<string, string>): Promise<{ readonly address: string; readonly child: Subprocess; readonly logged: () => string; readonly logEnded: Promise<void> }> {
+export async function serveOn(env: Record<string, string>): Promise<{ readonly address: string; readonly child: Subprocess; readonly logged: () => string; readonly logEnded: Promise<void>; readonly logs: (text: string) => Promise<void> }> {
   const child = spawnForTest(['bun', CLI, 'serve'], { env, stdout: 'pipe', stderr: 'pipe' })
   let logged = ''
+  const awaited = new Map<string, () => void>()
+  const heard = (): void => {
+    for (const [text, resolve] of awaited) if (logged.includes(text)) resolve()
+  }
   const logEnded = (async () => {
     const text = new TextDecoder()
     for await (const chunk of child.stderr) {
       process.stderr.write(chunk)
       logged += text.decode(chunk, { stream: true })
+      heard()
     }
   })()
+  const logs = (text: string): Promise<void> =>
+    new Promise((resolve, reject) => {
+      awaited.set(text, resolve)
+      heard()
+      void logEnded.then(() => reject(new Error(`anyhost serve ended without logging ${JSON.stringify(text)}.`)))
+    })
   const reader = child.stdout.getReader()
   let printed = ''
   while (!printed.includes('\n')) {
@@ -281,7 +292,7 @@ export async function serveOn(env: Record<string, string>): Promise<{ readonly a
     printed += decoder.decode(value)
   }
   reader.releaseLock()
-  return { address: printed.slice(0, printed.indexOf('\n')), child, logged: () => logged, logEnded }
+  return { address: printed.slice(0, printed.indexOf('\n')), child, logged: () => logged, logEnded, logs }
 }
 
 export async function anyhostOn(env: Record<string, string>, args: readonly string[], input = ''): Promise<{ readonly code: number; readonly out: string; readonly err: string }> {

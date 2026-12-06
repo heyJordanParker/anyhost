@@ -445,6 +445,23 @@ test("after a herdr-core restart gives a session's kept terminal a shell, the se
   expect(Object.keys((await sharedIn(relay)).archived ?? {})).toEqual([])
 }, 60_000)
 
+test("after a herdr-core restart gives an asleep session's kept terminal a shell, the asleep line takes that terminal again and Claude Code stays ended, so a restart wakes no session that slept", async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  transcriptIn(laptop)
+  const sent = sendsOn(laptop)
+  coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t0', SHELL, { ...PLACED, 'anyhost.asleep': '1000' })] })
+  await serveOn(laptop.env)
+
+  const slept = (await sent.next()).value
+
+  expect(slept).toStartWith('t0 exec ')
+  expect(slept).toContain('Asleep · Press any key to continue it')
+  expect(slept).not.toContain('claude')
+  expect(logOf(laptop.folder, 'labels.log')).toEqual([])
+  expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('run') || call.startsWith('kill'))).toEqual([])
+}, 60_000)
+
 test("a Claude Code its terminal runs, as the Herdr app's own program or typed into a shell, gets its session's label, and a /clear moves the label to the new session", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)

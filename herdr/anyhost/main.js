@@ -3313,7 +3313,7 @@ export default class Anyhost extends View {
     const rows = [...children, ...kids, ...reveal];
     const isFolded = family.length + kids.length > 0;
     const isOpen = isFolded && this.unfolded.has(r.key);
-    return { rows, count: children.length + kids.length, isFolded, isOpen, height: isOpen ? rows.reduce((sum, row) => sum + row.height, 0) : 0 };
+    return { rows, count: family.length + kids.length, isFolded, isOpen, height: isOpen ? rows.reduce((sum, row) => sum + row.height, 0) : 0 };
   }
 
   showSubagent(cx, parent, r) {

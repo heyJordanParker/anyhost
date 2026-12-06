@@ -8,9 +8,9 @@ import { followHolders } from '../src/claims.ts'
 import { devicesOf, inviteMachine, machinesOf, removeMachine, type Device } from '../src/device.ts'
 import { connectRelay, type Relay, type RelayOptions } from '../src/relay.ts'
 import { listSessions } from '../src/sessions.ts'
-import { failTest, memoryRelay, until, welcomed } from './memory.ts'
+import { failTest, memoryRelay, statusOn, until, welcomed } from './memory.ts'
 import plugin from '../../.claude-plugin/plugin.json'
-import { anyhostOn, captureOn, HOST, machineFor, roots, SESSION, temporaryFolder, uploadFiles } from './program.ts'
+import { anyhostOn, captureOn, HOST, machineFor, roots, serveOn, SESSION, temporaryFolder, uploadFiles } from './program.ts'
 import { ANSWER_MS } from './times.ts'
 
 const device: Device = { id: 'device-a', name: 'anyhost-a', os: 'linux', arch: 'arm64' }
@@ -96,19 +96,22 @@ test('a machine with the id of a connected machine and another name, as a clone 
   expect(clone.state).toEqual({ is: 'refused', message: `The relay refused anyhost-c: anyhost-a is connected with this machine's id. A machine cloned from another keeps its id, so anyhost captures nothing here. ${cloneFixFor('linux')}` })
 })
 
-test('a service older than the anyhost this machine last connected with exits 1 with the reason, a command fails with it, and anyhost doctor prints both versions and the fix', async () => {
+test('a service older than the anyhost this machine last connected with keeps running and answering with the reason, a command fails with it, and anyhost doctor prints both versions and the fix', async () => {
   const relay = await memoryRelay()
-  const { env, token } = await machineFor(relay, HOST)
+  const { env, token, socket } = await machineFor(relay, HOST)
   expect((await fetch(`${relay.url}/v1/objects/newer`, { headers: { authorization: `Bearer ${token}`, 'x-anyhost-version': '99.0.0' } })).status).toBe(404)
   const refusal = `The relay refused ${HOST.name}: anyhost ${plugin.version} is older than anyhost 99.0.0, which this machine connected with. Run cmod update anyhost, or, to run anyhost ${plugin.version} here on purpose, run anyhost join with the link anyhost machines --invite prints on a joined machine.`
 
-  const service = await anyhostOn(env, ['serve'])
-  expect(service.code).toBe(1)
-  expect(service.err).toContain(`${refusal} So anyhost exits, and its service starts it again from the anyhost cmod links.`)
+  const service = await serveOn(env)
+  await service.logs(refusal)
+  expect((await statusOn(socket)).relay).toMatchObject({ state: 'refused', message: refusal })
+  const listed = await fetch('http://localhost/agents', { unix: socket })
+  expect({ status: listed.status, body: (await listed.json()) as unknown }).toEqual({ status: 503, body: { message: refusal } })
+  expect(service.child.exitCode).toBeNull()
   expect(await anyhostOn(env, ['machines'])).toEqual({ code: 1, out: '', err: `${refusal}\n` })
   const doctor = await anyhostOn(env, ['doctor'])
   expect(doctor.code).toBe(1)
-  expect(doctor.out).toContain(`✘ ${refusal}\n  Do what the line says.\n`)
+  expect(doctor.out).toContain(`✘ The anyhost program at ${socket} captures nothing: ${refusal}\n  Do what the line says. The program connects again within a minute.\n`)
 }, 30_000)
 
 test('a machine that never joined waits for a join in the service, and connects at once when one comes', async () => {

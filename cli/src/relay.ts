@@ -83,7 +83,6 @@ export type RelayOptions = {
   readonly roots: Roots
   readonly isPatient: boolean
   readonly isMachineLink?: boolean
-  readonly onOlderProgram?: (message: string) => void
   readonly readsKept?: ReadsKept
 }
 export type ReadsKept = { readonly reads: () => Iterable<readonly [string, Read]>; readonly keep: (key: string, read: Read) => void }
@@ -338,10 +337,6 @@ export function connectRelay(options: RelayOptions): Relay {
         forgetting = options.forget(used).catch((error: unknown) => console.error(`${new Date().toISOString()} anyhost could not forget the relay login the relay refused: ${messageOf(error)}`))
       }
       const offline: RelayState = { is: 'offline', message: `The relay at ${used.url} closed the connection with ${event.code}${why === '' ? '' : `: ${why}`}.` }
-      if (refusal !== undefined && event.code === CLOSE_OLDER_PROGRAM) {
-        drop(refusal)
-        return options.onOlderProgram?.(refusal.message)
-      }
       if (refusal !== undefined || !failed.endsWith('status code: 429')) return drop(refusal ?? offline)
       void fetch(`${used.url}/v1/health`, { signal: AbortSignal.timeout(CONNECT_MS) })
         .then(async (answer) => isDailyLimit(answer.status, await answer.text()), () => false)

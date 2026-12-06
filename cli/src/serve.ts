@@ -16,7 +16,7 @@ import { cmod, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine
 import { coreEnvironment, endTerminal, followTerminals, hcPath, isAsleep, isKeptShell, isShown, isWakeAsked, shownAt, label, machinesReached, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SLEEP_LABEL, type Terminal, type TerminalChange } from './hc.ts'
 import { PLACES, type Place } from './herdr.ts'
 import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machines.ts'
-import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiveFork, receiveList, receiveReleased, receiveTell, openHere, resumeInPlace, showAgent, startNew, statusesElsewhere, statusesHere, tell, type MoveHere, type Moving } from './move.ts'
+import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiveFork, receiveList, receiveReleased, receiveTell, openHere, resumeInPlace, showAgent, sleepInPlace, startNew, statusesElsewhere, statusesHere, tell, type MoveHere, type Moving } from './move.ts'
 import { connectRelay, isRowsLimit, ROWS_LIMIT, waitAfter, type Login, type Read, type Relay, type RelayState, type Written } from './relay.ts'
 import { readSession } from './resume.ts'
 import { HOOK_EVENTS, type AgentStatus, type DeviceRef, type HookEvent, type Routed } from '../../relay/protocol.ts'
@@ -399,10 +399,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     isPatient: true,
     isMachineLink: true,
     readsKept: readsKeptIn(db),
-    onOlderProgram: (message) => {
-      console.error(`${new Date().toISOString()} ${message} So anyhost exits, and its service starts it again from the anyhost cmod links.`)
-      process.exit(1)
-    },
   })
   let release =(_session: string, _holder: string): void => undefined
   let place = (_session: string): void => undefined
@@ -703,12 +699,12 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     return record === undefined || !familyOf(terminal.foreground.pid).includes(record.pid)
   }
   const resumedIn = new Map<string, number>()
-  const keepSessionIn = async (address: string, session: string): Promise<void> => {
+  const keepSessionIn = async (address: string, session: string, wasAsleep: boolean): Promise<void> => {
     if (Date.now() - (resumedIn.get(address) ?? 0) < RESUME_IN_PLACE_MS) return
     const isHeldHere = (journalOf(capture.db, session)?.holder ?? '') === ''
     if (!isHeldHere) return void (await endTerminal(address, 'close'))
     resumedIn.set(address, Date.now())
-    await resumeInPlace(capture, session, address).catch(async (error: unknown) => {
+    await (wasAsleep ? sleepInPlace(address) : resumeInPlace(capture, session, address)).catch(async (error: unknown) => {
       console.error(`${new Date().toISOString()} anyhost closes ${address}, as ${session.slice(0, 8)} could not resume in it: ${error instanceof Error ? error.message : String(error)}`)
       await endTerminal(address, 'close')
     })
@@ -721,7 +717,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       if (!isHere(address) || session === '' || terminal.state !== 'live') continue
       const record = records.get(session)
       if (isKeptShell(terminal)) {
-        await keepSessionIn(address, session)
+        await keepSessionIn(address, session, isAsleep(terminal.labels))
         continue
       }
       if (isAsleepRunner(terminal, record)) {

@@ -400,7 +400,11 @@ const CLAUDE_START = [
   `exec { $^X } $^X, "-e", q{${ASLEEP}};`,
 ].join(' ')
 
-export const claudeStart = (argv: readonly string[], trustsHome: boolean): string[] => [process.platform === 'darwin' ? '/usr/bin/perl' : 'perl', '-e', CLAUDE_START, '--', environmentFile(), trustsHome ? '1' : '', ...argv]
+const PERL = process.platform === 'darwin' ? '/usr/bin/perl' : 'perl'
+
+export const claudeStart = (argv: readonly string[], trustsHome: boolean): string[] => [PERL, '-e', CLAUDE_START, '--', environmentFile(), trustsHome ? '1' : '', ...argv]
+
+export const asleepStart = (): string[] => [PERL, '-e', ASLEEP]
 
 export type Resumed = { readonly agent?: string; readonly model?: string; readonly effort?: string }
 

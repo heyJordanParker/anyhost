@@ -5,7 +5,7 @@ import type { AgentStatus, Delivered, DeviceRef, Message, Offline, Routed } from
 import { WAIT_HOLD_MS, type Activity, type Shown } from './activity.ts'
 import { captureAgainFrom, chainOf, changedFiles, checkoutOf, checkoutOfEntry, framesOf, holdHere, journalOf, journalPrefix, parentHere, recordSummaryFrom, sealJournal, startCode, stopJournal, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim, type Placement } from './claims.ts'
-import { claudeStart, pauseCopy, pausedSessions, recordedSessions, resumeArgv, resumedOf, resumeCopy, run, statusOf, statusOfRecord, stopCopy, whenSessions, type OnRecordsChange, type RunningSession } from './claude.ts'
+import { asleepStart, claudeStart, pauseCopy, pausedSessions, recordedSessions, resumeArgv, resumedOf, resumeCopy, run, statusOf, statusOfRecord, stopCopy, whenSessions, type OnRecordsChange, type RunningSession } from './claude.ts'
 import { devicesOf, otherMachine } from './device.ts'
 import { ASLEEP_LABEL, askToSleep, hcPath, label, labelledTerminals, openTerminal, placeTerminal, pressKeys, readTerminal, sendTo, SLEEP_LABEL, spaceOf, terminalAt } from './hc.ts'
 import { showTerminal, type Place } from './herdr.ts'
@@ -575,6 +575,8 @@ export async function resumeInPlace(capture: Capture, session: string, address: 
   await label(address, ASLEEP_LABEL, '')
   await label(address, SLEEP_LABEL, '')
 }
+
+export const sleepInPlace = async (address: string): Promise<void> => await sendTo(address, `exec ${asleepStart().map(shellWord).join(' ')}`)
 
 class RunsOutside extends Error {
   constructor(capture: Capture, session: string) {
