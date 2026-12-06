@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.45] - 2026-12-06
+
+### Fixed
+- A session an agent starts lists under that agent again, out of your inbox. Since cmod 10, anyhost could not read the record where cmod names a session's parent, so every new subagent and task listed as a top-level session in Active. Each machine reads its sessions' records again once it updates, so the ones already listed wrong move under their parents.
+- Tagging a session works again. A tag now lives in the session's cmod metadata, under anyhost, where every mod reads it with `cmod sessions list --metadata`.
+
 ## [0.11.44] - 2026-12-06
 
 ### Fixed
