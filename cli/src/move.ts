@@ -3,7 +3,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { AgentStatus, Delivered, DeviceRef, Message, Offline, Routed } from '../../relay/protocol.ts'
 import { WAIT_HOLD_MS, type Activity, type Shown } from './activity.ts'
-import { captureAgainFrom, chainOf, changedFiles, checkoutOf, checkoutOfEntry, framesOf, holdHere, journalOf, journalPrefix, sealJournal, startCode, stopJournal, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
+import { captureAgainFrom, chainOf, changedFiles, checkoutOf, checkoutOfEntry, framesOf, holdHere, journalOf, journalPrefix, parentHere, recordSummaryFrom, sealJournal, startCode, stopJournal, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim, type Placement } from './claims.ts'
 import { claudeStart, pauseCopy, pausedSessions, recordedSessions, resumeArgv, resumedOf, resumeCopy, run, statusOf, statusOfRecord, stopCopy, whenSessions, type OnRecordsChange, type RunningSession } from './claude.ts'
 import { devicesOf, otherMachine } from './device.ts'
@@ -12,7 +12,6 @@ import { showTerminal, type Place } from './herdr.ts'
 import type { Relay } from './relay.ts'
 import { cloneMissing, localFolder, restore } from './resume.ts'
 import { agentsOf, listSessions, titleOfPrompt } from './sessions.ts'
-import { organize, sharedOf } from './shared.ts'
 import { filesOf, FORK_VERSION, forkedTranscript, lastFolderOf, lastMessageIn, messagesOf, transcriptOf, transcriptTailOf, type Tool } from './transcript.ts'
 
 const RUNNING_MS = 60_000
@@ -52,7 +51,8 @@ type Asked = Extract<Routed, { readonly t: keyof typeof ANSWER }>
 type AnswerTo<A extends Asked> = Extract<Delivered, { readonly t: (typeof ANSWER)[A['t']] }> | Offline
 
 type MoveSpec = { readonly kind: 'move'; readonly trusted: boolean }
-type StartSpec = { readonly kind: 'start'; readonly from: DeviceRef; readonly repo: string; readonly branch: string; readonly folder: string; readonly trusted: boolean; readonly prompt: string; readonly sender: string }
+type StartSpec = { readonly kind: 'start'; readonly from: DeviceRef; readonly repo: string; readonly branch: string; readonly folder: string; readonly trusted: boolean; readonly prompt: string; readonly task?: Task }
+export type Task = { readonly parent: string; readonly title: string }
 type Spec = MoveSpec | StartSpec
 const specOf = ({ spec }: Placement): Spec | undefined => spec as Spec | undefined
 
@@ -423,16 +423,15 @@ async function takeSession(capture: Capture, session: string, trusted: boolean, 
   }
 }
 
-export async function startNew(capture: Capture, machine: string, cwd: string, prompt: string, here: MoveHere, parent = ''): Promise<string> {
+export async function startNew(capture: Capture, machine: string, cwd: string, prompt: string, here: MoveHere, task?: Task): Promise<string> {
   const { relay, device, holders } = capture
   const session = crypto.randomUUID()
-  if (parent !== '') await organize(relay, device.id, [{ op: 'parentSession', session, parent }])
-  if (machine === '' || machine === device.name) return await startIn(capture, cwd, prompt, here, { session: parent, machine: device.name }, session)
+  if (machine === '' || machine === device.name) return await startIn(capture, cwd, prompt, here, task, session)
   const target = await otherMachine(relay, device, machine, 'Run claude here.')
   if (!target.connected) throw new Error(`${machine} is offline, so no session starts there.`)
   const { repo, folder: inside } = await checkoutOf(cwd)
   const branch = repo === '' ? '' : (await run(['git', '-C', cwd, 'branch', '--show-current'])).trim()
-  const spec: StartSpec = { kind: 'start', from: { id: device.id, name: device.name }, repo, branch, folder: repo === '' ? cwd : inside, trusted: await trusts(capture, cwd), prompt, sender: parent }
+  const spec: StartSpec = { kind: 'start', from: { id: device.id, name: device.name }, repo, branch, folder: repo === '' ? cwd : inside, trusted: await trusts(capture, cwd), prompt, ...(task === undefined ? {} : { task }) }
   return await new Promise<string>((resolve, reject) => {
     const stop = (): void => {
       here.placed.delete(placed)
@@ -472,21 +471,23 @@ async function startSession(capture: Capture, session: string, spec: StartSpec, 
   await mkdir(cwd, { recursive: true })
   if (spec.trusted) await trustHere(capture, await trustToWrite(capture, cwd), `${spec.from.name} trusts the session's folder there`)
   await takeClaim(relay, session, { take: false })
-  await startIn(capture, cwd, spec.prompt, here, { session: spec.sender, machine: spec.from.name }, session)
+  await startIn(capture, cwd, spec.prompt, here, spec.task, session)
   console.error(`${stamp()} ${device.name} started ${session} in ${cwd} for ${spec.from.name}.`)
 }
 
-async function startIn(capture: Capture, cwd: string, prompt: string, here: MoveHere, parent: { readonly session: string; readonly machine: string }, session: string = crypto.randomUUID()): Promise<string> {
+const taskSettings = ({ parent, title }: Task): string => JSON.stringify({ env: { CMOD_TASK: JSON.stringify({ session: parent, title, openedBy: '', openedAt: new Date().toISOString(), isBackground: true }) } })
+
+async function startIn(capture: Capture, cwd: string, prompt: string, here: MoveHere, task: Task | undefined, session: string = crypto.randomUUID()): Promise<string> {
   const { relay, roots, device } = capture
   const begin = async (running: RunningSession | undefined): Promise<void> => {
     if (running === undefined) throw new Error(`Claude Code listed the new session ${session.slice(0, 8)} running on ${device.name} no ${RUNNING_MS / 1000} s after its start, or no day after it in a folder it asked the person to trust.`)
     await takeClaim(relay, session, { take: false })
-    if (prompt !== '') await tellHere(capture, session, { text: prompt, keys: [], lines: 0, sender: parent.session }, here, parent.machine)
+    if (prompt !== '') await tellHere(capture, session, { text: prompt, keys: [], lines: 0, sender: '' }, here)
   }
   let isOpened = false
   try {
     const isTrusted = await trusts(capture, cwd)
-    await openTerminal(cwd, session, claudeStart(['claude', '--session-id', session], false))
+    await openTerminal(cwd, session, claudeStart(['claude', '--session-id', session, ...(task === undefined ? [] : ['--name', task.title, '--settings', taskSettings(task)])], false))
     isOpened = true
     const running = whenSessions(roots.claudeHome, (sessions) => sessions.find((entry) => entry.sessionId === session), isTrusted ? RUNNING_MS : TRUST_ANSWER_MS, here.onRecordsChange)
     if (!isTrusted) {
@@ -801,8 +802,10 @@ export function noteWaiting(capture: Capture, here: MoveHere, held: () => void):
   const noteIfStillWaiting = async (session: string, since: number): Promise<void> => {
     if ((await waitsNow()).get(session) !== since) return
     held()
-    const parent = (await sharedOf(capture.relay)).parents[session]
-    if (parent === undefined) return
+    const transcript = transcriptOf(capture.roots.claudeHome, session)
+    if (transcript !== undefined) await recordSummaryFrom(capture, session, 'claude', [transcript])
+    const parent = parentHere(capture.db, session)
+    if (parent === '') return
     const id = session.slice(0, 8)
     const note = `${id} waits for an answer on ${capture.device.name}. read_agent ${id} shows its question, and press_keys ${id} answers it.`
     await tell(capture, parent, { text: note, keys: [], lines: 0, sender: session }, here)
@@ -864,9 +867,7 @@ export async function openHere(capture: Capture, asked: string, here: MoveHere):
 export async function forkAgent(capture: Capture, asked: string, message: string, here: MoveHere): Promise<{ readonly session: string; readonly machine: string }> {
   const { relay, device } = capture
   const { session: source, holder } = await heldOf(capture, asked)
-  const forked = holder === undefined || holder.id === device.id ? { session: await forkHere(capture, source, message, here), machine: device.name } : { session: await forkThere(relay, holder, source, message), machine: holder.name }
-  await organize(relay, device.id, [{ op: 'parentSession', session: forked.session, parent: source, source }])
-  return forked
+  return holder === undefined || holder.id === device.id ? { session: await forkHere(capture, source, message, here), machine: device.name } : { session: await forkThere(relay, holder, source, message), machine: holder.name }
 }
 
 async function forkThere(relay: Relay, holder: DeviceRef, source: string, message: string): Promise<string> {

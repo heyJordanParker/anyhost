@@ -22,7 +22,7 @@ import { readSession } from './resume.ts'
 import { HOOK_EVENTS, type AgentStatus, type DeviceRef, type HookEvent, type Routed } from '../../relay/protocol.ts'
 import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listingOf, listSessions, type Agent, type Agents, type Listing, type ListRead } from './sessions.ts'
 import { hasCopyHere, markOldDeletesOnce, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
-import { archive, askPurge, checkLabels, flattenParentsOnce, markDeleted, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, LEFT_SCREEN_MS, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
+import { archive, askPurge, checkLabels, markDeleted, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, LEFT_SCREEN_MS, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
 import { copyT3Marks } from './t3.ts'
 import { codexSessionOf, codexState, familyOf, filesUnder, isCodexRun, transcriptOf, watchedFolders, type Tool } from './transcript.ts'
 
@@ -576,11 +576,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       for (const { from, to, what } of moves) console.error(`${new Date().toISOString()} anyhost moved ${what} of the copy ${from} to ${to}.`)
       if (moves.length > 0) sessionsChanged()
     })
-    void settle('parents', async () => {
-      const moves = await flattenParentsOnce(relay, async () => new Map((await listSessions(capture)).flatMap(({ id, source }) => (source === '' ? [] : [[id, source] as const]))))
-      for (const { session, from, to } of moves) console.error(`${new Date().toISOString()} anyhost moved the subagent ${session} from ${from} to ${to === '' ? 'the top level' : to}.`)
-      if (moves.length > 0) sessionsChanged()
-    })
   })
   const records = join(roots.claudeHome, 'sessions')
   const recordsHeard = new Set<() => void>()
@@ -645,8 +640,8 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   const lastPromptAt = (session: string): string => capture.db.query<{ last_prompt_at: string }, [string]>('select last_prompt_at from sessions where id = ?').get(session)?.last_prompt_at ?? ''
   const deleteSession = async (asked: string): Promise<string> => {
     const session = await sessionOf(capture, asked)
-    const parent = (await sharedOf(relay)).parents[session] ?? ''
-    await (parent !== '' && parent !== session ? askPurge(relay, session) : markDeleted(relay, session, true))
+    const parent = (await agentsOf(capture)).agents.find(({ id }) => id === session)?.parent ?? ''
+    await (parent !== '' ? askPurge(relay, session) : markDeleted(relay, session, true))
     await stopCopy(capture, session, 'close')
     sessionsChanged()
     return session
@@ -1471,13 +1466,12 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       case '/organize':
         return await throughRelay(async () => {
           const resolved = await Promise.all(changes.map(async (change) => ('session' in change ? { ...change, session: await sessionOf(capture, change.session) } : change)))
-          const sourced = await Promise.all(resolved.map(async (change) => (change.op !== 'parentSession' || change.parent === '' || change.source !== undefined ? change : { ...change, source: (await agentsOf(capture)).agents.find(({ id }) => id === change.session)?.source ?? '' })))
-          for (const change of sourced) if (change.op === 'labelSession') checkLabels(change.labels)
+          for (const change of resolved) if (change.op === 'labelSession') checkLabels(change.labels)
         const { agents } = await agentsOf(capture)
         const toolOf = (session: string): string => agents.find(({ id }) => id === session)?.tool ?? 'claude'
-        const dropped = sourced.flatMap((change) => (change.op === 'dropTag' ? [change.id] : []))
+        const dropped = resolved.flatMap((change) => (change.op === 'dropTag' ? [change.id] : []))
         const unlabelled = dropped.flatMap((key) => agents.filter(({ labels }) => labels[key] !== undefined).map(({ id }): Organize => ({ op: 'labelSession', session: id, labels: { [key]: null } })))
-        const asked = [...sourced, ...unlabelled]
+        const asked = [...resolved, ...unlabelled]
         const isCmodLabel = (change: Organize): change is Extract<Organize, { op: 'labelSession' }> => change.op === 'labelSession' && toolOf(change.session) !== 'codex'
         await organize(relay, device.id, asked.filter((change) => !isCmodLabel(change)))
         for (const { session: labelled, labels } of asked.filter(isCmodLabel)) await cmod(['sessions', 'label', labelled, ...Object.entries(labels).map(([key, value]) => (value === null ? `${key}-` : `${key}=${value}`))])
@@ -1489,7 +1483,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         return await throughRelay(async () => ({ session: await deleteSession(session) })).catch((error: unknown) => failed(400, error))
       case '/agents/fork':
         return await forkAgent(capture, session, at, mover).then(
-          (forked) => Response.json(forked),
+          async (forked) => {
+            if (prompt !== '') await tell(capture, forked.session, { text: prompt, keys: [], lines: 0, sender }, mover)
+            return Response.json(forked)
+          },
           (error: unknown) => failed(400, error),
         )
       case '/agents/settle':
@@ -1516,7 +1513,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         if (!(await keepHere(capture, session, mover))) return failed(400, `No move of ${session} can keep it here now: none runs, or its machine runs it already.`)
         return Response.json({})
       case '/new':
-        return await startNew(capture, machine, folder, prompt, mover, parent).then(
+        return await startNew(capture, machine, folder, prompt, mover, parent === '' ? undefined : { parent, title }).then(
           async (started) => {
             await updateShared(relay, (shared) => ({ ...shared, lastMachine: machine || device.name }))
             return Response.json({ session: started, machine: machine || device.name })
@@ -1664,7 +1661,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         startTask: async (session, { prompt, title, cwd = '', device: named }, { caller = '' } = {}) => {
           const target = isJoined() ? (await machinesForList()).devices.find(({ id, name }) => id === named || name === named) : undefined
           if (target === undefined || target.id === device.id || relay.connectedMachines().some(({ id }) => id === target.id)) throw new NotHeld(session)
-          const started = await startNew(capture, target.name, cwd, prompt, mover, caller)
+          const started = await startNew(capture, target.name, cwd, prompt, mover, caller === '' ? undefined : { parent: caller, title })
           return { id: started, title, openedBy: caller, openedAt: new Date().toISOString() }
         },
         harnesses: () => [],

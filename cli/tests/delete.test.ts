@@ -3,7 +3,7 @@ import { test } from './test.ts'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
-import { hookOn, killMachine, LAPTOP, OTHER_SESSION, postTo, runningOn, SESSION, spawnForTest, workerOn } from './program.ts'
+import { hookOn, killMachine, LAPTOP, metadataLine, OTHER_SESSION, postTo, runningOn, SESSION, spawnForTest, workerOn } from './program.ts'
 
 test('deleting an agent stops it and lists it as Deleted, while its files and its journal in R2 stay, and opening it restores it', async () => {
   const relay = await memoryRelay()
@@ -45,11 +45,10 @@ test('deleting a subagent stops it and asks to purge it, while deleting its pare
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
   const subagentTranscript = join(dirname(laptop.transcript), `${OTHER_SESSION}.jsonl`)
-  writeFileSync(subagentTranscript, `{"type":"user","cwd":"${laptop.cwd}","sessionId":"${OTHER_SESSION}","message":{"role":"user","content":"Book the hotel"}}\n`)
+  writeFileSync(subagentTranscript, `{"type":"user","cwd":"${laptop.cwd}","sessionId":"${OTHER_SESSION}","message":{"role":"user","content":"Book the hotel"}}\n${metadataLine({ parent: SESSION })}`)
   const subagent = spawnForTest(['sleep', '600'])
   writeFileSync(join(laptop.env['HOME'] ?? '', '.claude', 'sessions', `${subagent.pid}.json`), JSON.stringify({ pid: subagent.pid, sessionId: OTHER_SESSION, kind: 'interactive', cwd: laptop.cwd, status: 'idle', statusUpdatedAt: Date.now() }))
   await hookOn(laptop.socket, 'started', laptop.cwd, OTHER_SESSION)
-  await postTo(laptop.socket, '/organize', { changes: [{ op: 'parentSession', session: OTHER_SESSION, parent: SESSION }] })
 
   const statesOf = async (): Promise<readonly string[]> => {
     const { agents } = (await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as { agents: { id: string; state: string }[] }

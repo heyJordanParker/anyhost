@@ -221,6 +221,13 @@ running() {
 }
 if [ -e "$F/unlisted" ]; then (while [ -e "$F/unlisted" ]; do sleep 0.1; done; running) < /dev/null > /dev/null 2>&1 &
 else running; fi
+for ((i = 0; i < \${#args[@]}; i++)); do
+  if [ "\${args[i]}" = --settings ]; then
+    projects="$CLAUDE_CONFIG_DIR/projects/$(printf %s "$cwd" | sed 's/[^a-zA-Z0-9]/-/g')"
+    mkdir -p "$projects"
+    perl -MJSON::PP -e 'my $task = decode_json(decode_json($ARGV[0])->{env}{CMOD_TASK}); print encode_json({ type => "system", subtype => "informational", content => "<cmod_session_metadata>" . encode_json({ harness => "claude-code", parent => $task->{session}, isHeadless => JSON::PP::false, labels => {} }) . "</cmod_session_metadata>" }), "\\n"' "\${args[i + 1]}" >> "$projects/$session.jsonl"
+  fi
+done
 printf '{"address":"%s","state":"live"}' "$address"
 `
 
@@ -320,7 +327,7 @@ export const postTo = async (socket: string, path: string, body: object): Promis
   const answer = await fetch(`http://localhost${path}`, { unix: socket, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
   return { status: answer.status, body: (await answer.json()) as Record<string, unknown> }
 }
-export type ListedAgent = { readonly id: string; readonly status: string; readonly holder: string; readonly deleted: boolean }
+export type ListedAgent = { readonly id: string; readonly status: string; readonly holder: string; readonly deleted: boolean; readonly parent: string }
 export async function watchList(socket: string, isDone: (agents: readonly ListedAgent[]) => boolean | Promise<boolean>): Promise<void> {
   for (let version = ''; ; ) {
     const listed = (await (await fetch(`http://localhost/agents?after=${version}`, { unix: socket })).json()) as { readonly agents: readonly ListedAgent[]; readonly version: string }
@@ -415,6 +422,9 @@ export const transcriptsReadOn = (machine: { readonly env: Record<string, string
   writeFileSync(cmod, readFileSync(cmod, 'utf8').replace(UNKNOWN_CMOD_COMMAND, `"sessions read "*) ${read} ;;\n  ${UNKNOWN_CMOD_COMMAND}`))
   return seen
 }
+
+export const metadataLine = (fields: object): string =>
+  `${JSON.stringify({ type: 'system', subtype: 'informational', content: `<cmod_session_metadata>${JSON.stringify({ harness: 'claude-code', isHeadless: false, labels: {}, ...fields })}</cmod_session_metadata>` })}\n`
 
 export const labelsOn = (machine: { readonly env: Record<string, string> }): string => {
   const log = join(temporaryFolder(), 'labels.log')

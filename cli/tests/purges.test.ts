@@ -1,13 +1,13 @@
 import { expect } from 'bun:test'
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { writeIndex, type Capture } from '../src/capture.ts'
 import type { Device, MachineRoots } from '../src/device.ts'
 import { markOldDeletesOnce, oldDeletes, purgeSession, purgesDue } from '../src/purges.ts'
 import { agentsOf, listSessions } from '../src/sessions.ts'
-import { askPurge, organize, sharedIn, sharedOf } from '../src/shared.ts'
+import { askPurge, sharedIn, sharedOf } from '../src/shared.ts'
 import { memoryRelay, type MemoryRelay } from './memory.ts'
-import { captureOn, OTHER_SESSION, SESSION, uploadFiles } from './program.ts'
+import { captureOn, metadataLine, OTHER_SESSION, SESSION, uploadFiles } from './program.ts'
 import { test } from './test.ts'
 
 const mac: Device = { id: 'device-mac', name: 'mac', os: 'darwin', arch: 'arm64' }
@@ -25,10 +25,10 @@ async function family(relay: MemoryRelay): Promise<{ readonly capture: Capture; 
   const { roots, capture } = captureOn(mac, relay)
   const parent = transcriptOf(roots, PARENT, 'Plan the trip')
   const child = transcriptOf(roots, CHILD, 'Book the hotel')
+  appendFileSync(child, metadataLine({ parent: PARENT }))
   await uploadFiles(capture, PARENT, parent)
   await uploadFiles(capture, CHILD, child)
   await writeIndex(capture)
-  await organize(relay.connect(mac, roots), mac.id, [{ op: 'parentSession', session: CHILD, parent: PARENT }])
   return { capture, parent, child }
 }
 
@@ -85,10 +85,10 @@ test('the purge timer takes a subagent Settled or Archived purgeAfterDays after 
 })
 
 test('the sessions the old Delete removed become Deleted agents and subagents to purge, and a session already marked stays out', () => {
-  const removed = (id: string) => ({ id, deleted: true }) as Parameters<typeof oldDeletes>[1][number]
-  const shared = { ...sharedIn(undefined), parents: { b: 'a', c: 'a' }, deleted: { d: { deleted: false, at: '2026-12-02T00:00:00.000Z' } } }
+  const removed = (id: string, parent = '') => ({ id, deleted: true, parent, source: '' }) as Parameters<typeof oldDeletes>[1][number]
+  const shared = { ...sharedIn(undefined), deleted: { d: { deleted: false, at: '2026-12-02T00:00:00.000Z' } } }
 
-  const { agents, subagents } = oldDeletes(shared, [removed('a'), removed('b'), removed('d'), { ...removed('c'), deleted: false }])
+  const { agents, subagents } = oldDeletes(shared, [removed('a'), removed('b', 'a'), removed('d'), { ...removed('c', 'a'), deleted: false }])
 
   expect([agents.map(({ id }) => id), subagents.map(({ id }) => id)]).toEqual([['a'], ['b']])
 })

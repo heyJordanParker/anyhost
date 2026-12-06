@@ -1,5 +1,5 @@
 import { tool } from '../node_modules/@cmodjs/core/jobs/tool.js'
-import { Prompt, Session, sessions, type Mod } from '../node_modules/@cmodjs/core/mod.js'
+import { device, Prompt, Session, sessions, type Mod } from '../node_modules/@cmodjs/core/mod.js'
 import { askProgram } from './program.js'
 import type { AnyhostState, Machines } from './state.js'
 
@@ -115,17 +115,23 @@ export function agentTools(mod: Mod<AnyhostState>) {
     }),
     tool({
       name: 'start_agent',
-      description: `Start a new Claude Code agent on a machine, this one when machine is left out, in its checkout of the repository the folder is in, and type prompt into it as its first message. It never reaches an agent that exists: to message one, find it with list_agents and use tell_agent, which wakes it wherever it sleeps, and when list_agents fails, call it again instead of starting an agent. This agent becomes its parent: the prompt names this agent and its machine as its sender, so the new agent reports back with tell_agent when it is done or stuck, which wakes this agent, and list_agents lists it with children_of me. Answers the agent's id and machine. ${WAKES}`,
+      description: `Start a new Claude Code agent on a task, on a machine, this one when machine is left out, in its checkout of the repository the folder is in, with prompt as its first message. It never reaches an agent that exists: to message one, find it with list_agents and use tell_agent, which wakes it wherever it sleeps, and when list_agents fails, call it again instead of starting an agent. This agent becomes its parent: cmod records this agent as the new agent's parent and mails this agent the new agent's answer each time it ends its turn, which wakes this agent, and list_agents lists it with children_of me. Answers the agent's id and machine. ${WAKES}`,
       inputSchema: {
         type: 'object',
         properties: {
           folder: { type: 'string', description: 'An absolute folder on this machine. Another machine works in its own checkout of the same repository.' },
           machine: { type: 'string', description: 'The machine name, from list_machines.' },
+          title: { type: 'string', description: 'The title the agent lists under.' },
           prompt: { type: 'string', description: 'The first message the agent gets.' },
         },
-        required: ['folder'],
+        required: ['folder', 'title', 'prompt'],
       },
-      execute: ({ folder, machine = '', prompt = '' }) => askProgram<{ readonly session: string; readonly machine: string }>(mod, '/new', { folder, machine, prompt, parent: sessions.current.id }),
+      execute: async ({ folder, machine = '', title, prompt }) => {
+        const here = await device.read()
+        if (machine !== '' && machine !== here.name) return await askProgram<{ readonly session: string; readonly machine: string }>(mod, '/new', { folder, machine, title, prompt, parent: sessions.current.id })
+        const task = await sessions.current.startTask({ prompt, title, cwd: folder, isBackground: true })
+        return { session: task.id, machine: here.name }
+      },
     }),
     tool({
       name: 'tell_agent',
@@ -244,13 +250,24 @@ export function agentTools(mod: Mod<AnyhostState>) {
     tool({
       name: 'fork_agent',
       description:
-        "Fork a Claude Code agent into a new agent that holds its conversation up to a message, by default its end, on the machine that holds it, titled after it with (fork), with the agent forked as its source in list_agents. A fork is an agent of its own, never a child of the agent forked. A fork at the end that nobody opens is a duplicate, and one at an earlier message a split. Its history refers to the source's and uploads only what it adds. open_agent or tell_agent then runs it.",
+        "Fork a Claude Code agent into a new agent on a task: it holds the agent's conversation up to a message, by default its end, and takes prompt as its next message, on the machine that holds the agent, with the agent forked as its source in list_agents. It lists beside the agent forked: under that agent's parent, or as an agent of its own when the agent forked has none. This agent gets its answer: cmod mails it each time the fork ends its turn when the fork runs on this machine, and the fork reports back with tell_agent when it runs on another. A fork at the end is a duplicate, and one at an earlier message a split. Its history refers to the source's and uploads only what it adds. Answers the fork's id and machine.",
       inputSchema: {
         type: 'object',
-        properties: { agent: AGENT, at: { type: 'string', description: "The uuid of the message the fork ends with, from the agent's transcript. Leave it out to fork at the end." } },
-        required: ['agent'],
+        properties: {
+          agent: AGENT,
+          title: { type: 'string', description: 'The title the fork lists under.' },
+          prompt: { type: 'string', description: 'The message the fork takes after the conversation it holds.' },
+          at: { type: 'string', description: "The uuid of the message the fork ends with, from the agent's transcript. Leave it out to fork at the end." },
+        },
+        required: ['agent', 'title', 'prompt'],
       },
-      execute: ({ agent, at = '' }) => askProgram<{ readonly session: string; readonly machine: string }>(mod, '/agents/fork', { session: agent, at }),
+      execute: async ({ agent, title, prompt, at }) => {
+        const [agents, here] = await Promise.all([agentsNow(), device.read()])
+        const source = found(agents, agent)
+        if ((source.holder || source.machine) !== here.name) return await askProgram<{ readonly session: string; readonly machine: string }>(mod, '/agents/fork', { session: source.id, at: at ?? '', prompt, sender: sessions.current.id })
+        const task = await (await sessions.get(source.id)).fork({ prompt, title, isBackground: true, ...(at === undefined ? {} : { at }) })
+        return { session: task.id, machine: here.name }
+      },
     }),
     tool({
       name: 'open_agent',

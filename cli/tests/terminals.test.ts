@@ -1,7 +1,7 @@
 import { expect, spyOn } from 'bun:test'
 import { test, whenTestEnds } from './test.ts'
 import type { Subprocess } from 'bun'
-import { createReadStream, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { appendFileSync, createReadStream, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { claudeStart, commandOf, currentFolderOf, isAlive, openFilesOf, processes, resumeArgv, resumedOf, startOf } from '../src/claude.ts'
@@ -9,7 +9,7 @@ import type { Status } from '../src/serve.ts'
 import { shellsOf } from '../src/hc.ts'
 import { familyOf, lastFolderOf, transcriptTailOf } from '../src/transcript.ts'
 import { memoryRelay, until } from './memory.ts'
-import { anyhostOn, cmodServeOf, coreEvent, coreSays, decoder, hookOn, LAPTOP, logOf, machineFor, OTHER_SESSION, postTo, runningOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, temporaryFolder, terminalIn, withCmod, workerOn } from './program.ts'
+import { anyhostOn, cmodServeOf, coreEvent, coreSays, decoder, hookOn, LAPTOP, logOf, machineFor, metadataLine, OTHER_SESSION, postTo, runningOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, temporaryFolder, terminalIn, withCmod, workerOn } from './program.ts'
 
 const SHELL = ['/bin/zsh', '-l']
 const CLAUDE = ['claude']
@@ -384,10 +384,10 @@ test('archiving a session ends its Claude Code here once no screen shows it, and
   const projects = join(laptop.env['CLAUDE_CONFIG_DIR'] ?? '', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'))
   mkdirSync(projects, { recursive: true })
   for (const [session, prompt] of [[SESSION, 'Plan the trip'], [OTHER_SESSION, 'Book the hotel']] as const) writeFileSync(join(projects, `${session}.jsonl`), `${JSON.stringify({ type: 'user', cwd, sessionId: session, message: { role: 'user', content: prompt } })}\n`)
+  appendFileSync(join(projects, `${OTHER_SESSION}.jsonl`), metadataLine({ parent: SESSION }))
   const parent = claudeIn(laptop, 't0', SESSION, 'idle')
   const subagent = claudeIn(laptop, 't1', OTHER_SESSION, 'idle')
   coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t0', CLAUDE, { 'anyhost.session': SESSION }), terminalIn('t1', CLAUDE, { 'anyhost.session': OTHER_SESSION })] })
-  await relay.connect(LAPTOP, { home: '/', claudeHome: '/', claudeTmp: '/', codexHome: '/' }).runOne({ op: 'put', key: 'shared.json', bytes: new TextEncoder().encode(JSON.stringify({ parents: { [OTHER_SESSION]: SESSION } })) })
   await serveOn({ ...laptop.env, ANYHOST_BACKUP_MS: '1000', ANYHOST_LEFT_SCREEN_MS: '0' })
   for (const session of [SESSION, OTHER_SESSION]) await hookOn(laptop.socket, 'started', cwd, session)
 
