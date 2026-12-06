@@ -1546,13 +1546,15 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   relay.on('tell', (message) => void receiveTell(capture, message, mover))
   relay.on('fork', (message) => void receiveFork(capture, message, mover))
   relay.on('list', (message) => void receiveList(capture, message, mover))
-  const releasing = new Set<string>()
+  const releasing = new Map<string, Promise<void>>()
   release = (session, holder) => {
-    if (releasing.has(session)) return
-    releasing.add(session)
-    void receiveReleased(capture, session, holder, mover)
+    const next = (releasing.get(session) ?? Promise.resolve())
+      .then(() => receiveReleased(capture, session, holder, mover))
       .catch((error: unknown) => console.error(`${new Date().toISOString()} ${holder} took ${session} over, and anyhost could not read which machine holds it now, so its copy here runs on: ${error instanceof Error ? error.message : String(error)}`))
-      .finally(() => releasing.delete(session))
+    releasing.set(session, next)
+    void next.finally(() => {
+      if (releasing.get(session) === next) releasing.delete(session)
+    })
   }
   const releaseHeld = async (among?: ReadonlySet<string>): Promise<void> => {
     const holders = await capture.holders.current()
