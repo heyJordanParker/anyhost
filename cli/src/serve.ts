@@ -9,7 +9,7 @@ import { provide, providers, type Usage } from '@cmodjs/core/mod.js'
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
 import { Activity, type Shown } from './activity.ts'
 import { cleanUpCopiesOnce } from './copies.ts'
-import { changedFiles, countedRelay, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordSource, recordSummaryFrom, relistSessions, openDatabase, QUIET_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, untoldOf, uploadSessions, writeIndex, type Capture, type Changed, type Fleet, type Problems } from './capture.ts'
+import { changedFiles, countedRelay, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordSource, recordSummaryFrom, relistSessions, openDatabase, QUIET_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Changed, type Fleet, type Problems } from './capture.ts'
 import { loginEnvironment, markersIn, pausedSessions, recordedSessions, saveLoginEnvironment, stopCopy, type OnRecordsChange } from './claude.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
 import { cmod, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, stateFolder, type DataFolder, type Device } from './device.ts'
@@ -1131,15 +1131,14 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     await settle('herdr machines', () => keepHerdrReaching(relay, device))
   }
   const shownMove = ({ to, step, line }: Moving): Pick<Moving, 'to' | 'step' | 'line'> => ({ to, step, line })
-  const holderOf = async (session: string): Promise<{ machine?: string; problem?: string; untold?: string; move?: Pick<Moving, 'to' | 'step' | 'line'> }> => {
+  const holderOf = async (session: string): Promise<{ machine?: string; problem?: string; move?: Pick<Moving, 'to' | 'step' | 'line'> }> => {
     const { state } = relay
     if (state.is === 'connected') await capture.holders.current()
     const moving = moves.get(session)
     const move = moving === undefined ? {} : { move: shownMove(moving) }
     if (state.is === 'refused' || state.is === 'outdated') return { problem: state.message, ...move }
     const holder = journalOf(capture.db, session)?.holder ?? ''
-    const untold = untoldOf(capture.db, session)
-    return { ...(holder === '' ? {} : { machine: holder }), ...(untold === '' ? {} : { untold }), ...move }
+    return { ...(holder === '' ? {} : { machine: holder }), ...move }
   }
   const statusOf = (): Status => {
     const { state, url } = relay
@@ -1453,6 +1452,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         }
         if (source !== '') sourcesWaiting.set(session, source)
         placeSource(session)
+        if (event === 'started') void releaseHeld(new Set([session])).catch(readFailed('the machine that holds a session started here'))
         if (transcript !== undefined && journalOf(capture.db, session) === undefined) queue.add(session, 'claude', transcript)
         sweepSoon(session)
         return Response.json({})

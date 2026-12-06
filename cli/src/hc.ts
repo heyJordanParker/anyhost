@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
-import { run } from './claude.ts'
+import { asleepLineOf, run } from './claude.ts'
 
 export const SESSION_LABEL = 'anyhost.session'
 export const SLEEP_LABEL = 'anyhost.sleep'
@@ -65,11 +65,13 @@ async function startScriptOf(address: string): Promise<number | undefined> {
   return basename(program).startsWith('perl') ? pid : undefined
 }
 
-export async function endTerminal(address: string, end: End): Promise<void> {
+export async function endTerminal(address: string, end: End, line = ''): Promise<number | undefined> {
   const pid = end === 'sleep' ? await startScriptOf(address) : undefined
-  if (pid === undefined) return await killTerminal(address)
+  if (pid === undefined) return void (await killTerminal(address))
+  if (line !== '') await Bun.write(asleepLineOf(address), line)
   await label(address, ASLEEP_LABEL, String(Date.now()))
   process.kill(pid, 'SIGUSR1')
+  return pid
 }
 
 export const isAsleep = (labels: Readonly<Record<string, string>>): boolean => (labels[ASLEEP_LABEL] ?? '') !== ''

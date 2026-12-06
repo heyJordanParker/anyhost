@@ -1,7 +1,8 @@
 import { dlopen, FFIType } from 'bun:ffi'
 import { readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
+import { appendFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { AgentStatus } from '../../relay/protocol.ts'
 import { stateFolder } from './device.ts'
 import type { Capture } from './capture.ts'
@@ -55,6 +56,7 @@ const ENVIRONMENT_MARK = '\0anyhost-environment\0'
 const ENVIRONMENT_MS = 20_000
 
 const environmentFile = (): string => join(stateFolder(), 'environment.json')
+export const asleepLineOf = (address: string): string => join(dirname(environmentFile()), 'asleep', address)
 
 export const startupChangedAt = (): number =>
   Math.max(0, ...SHELL_STARTUP.map((name) => {
@@ -362,7 +364,8 @@ export async function statusOf(claudeHome: string, session: string): Promise<Age
 const ASLEEP = [
   '$SIG{USR1} = "IGNORE";',
   'my $cooked = `stty -g 2>/dev/null`; chomp $cooked; system("stty -echo -icanon min 1 time 0 2>/dev/null");',
-  '$| = 1; print "\\e[?2004h\\e[?25l\\e[2J\\e[H\\r\\n  Asleep · Press any key to continue it";',
+  'my $said = "Asleep · Press any key to continue it"; if (@ARGV && -f $ARGV[0] && open(my $line, "<", $ARGV[0])) { local $/; $said = <$line>; close $line; unlink $ARGV[0] }',
+  '$| = 1; print "\\e[?2004h\\e[?25l\\e[2J\\e[H\\r\\n  $said";',
   'my $heard = "";',
   'while (sysread(STDIN, my $in, 4096)) {',
   '  $heard .= $in;',
@@ -397,7 +400,7 @@ const CLAUDE_START = [
   '1 until waitpid($pid, 0) == $pid || !$!{EINTR};',
   'my $status = $?; POSIX::tcsetpgrp(0, $$);',
   'exit($status & 127 ? 128 + ($status & 127) : $status >> 8) unless $asleep;',
-  `exec { $^X } $^X, "-e", q{${ASLEEP}};`,
+  `(my $asleep = $environment) =~ s{[^/]*$}{asleep/}; exec { $^X } $^X, "-e", q{${ASLEEP}}, $asleep . ($ENV{HC_TERMINAL_ID} // "");`,
 ].join(' ')
 
 const PERL = process.platform === 'darwin' ? '/usr/bin/perl' : 'perl'
@@ -454,13 +457,24 @@ async function ended(pids: readonly number[]): Promise<void> {
   for (const pid of stuck) if (!(await ends(pid))) throw new Error(`Claude Code, pid ${pid}, still runs ${EXIT_MS / 1000} s after its SIGKILL.`)
 }
 
-export async function stopCopy(capture: Pick<Capture, 'roots'>, session: string, end: End): Promise<void> {
+type Seat = { readonly tty: string; readonly parent: number }
+
+async function seatOf(pid: number): Promise<Seat | undefined> {
+  const [tty = '', parent = ''] = (await run(['ps', '-o', 'tty=,ppid=', '-p', String(pid)]).catch(() => '')).trim().split(/\s+/)
+  return /^[?-]*$/.test(tty) ? undefined : { tty: `/dev/${tty}`, parent: Number(parent) }
+}
+
+export async function stopCopy(capture: Pick<Capture, 'roots'>, session: string, end: End, line = ''): Promise<void> {
   const copies = await copiesOf(capture.roots.claudeHome, session)
   const terminals = hcPath() === undefined ? [] : await labelledTerminals(session)
+  const seats = line === '' ? [] : await Promise.all(copies.map(seatOf))
+  const slept = new Set<number | undefined>()
   for (const terminal of terminals)
-    await endTerminal(terminal, end).catch((error: unknown) => console.error(`anyhost could not end terminal ${terminal} of ${session}: ${error instanceof Error ? error.message : String(error)}`))
+    slept.add(await endTerminal(terminal, end, line).catch((error: unknown) => void console.error(`anyhost could not end terminal ${terminal} of ${session}: ${error instanceof Error ? error.message : String(error)}`)))
   await ended(copies)
   rmSync(pausedFile(session), { force: true })
+  for (const seat of seats)
+    if (seat !== undefined && !slept.has(seat.parent)) await appendFile(seat.tty, `\r\n${line}\r\n`).catch((error: unknown) => console.error(`anyhost could not write its last line to ${seat.tty}: ${error instanceof Error ? error.message : String(error)}`))
 }
 
 const pausedFolder = (): string => join(stateFolder(), 'paused')

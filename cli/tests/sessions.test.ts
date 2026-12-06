@@ -3,7 +3,7 @@ import { expect } from 'bun:test'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { Activity } from '../src/activity.ts'
-import { compressHot, forgetUnstarted, FRAME_BYTES, journalOf, openCapture, openDatabase, ownIndex, QUIET_MS, recordFolder, recordSummary, recordSummaryFrom, relistSessions, seal, sealQuiet, untoldOf, uploadSessions, writeIndex, type Capture } from '../src/capture.ts'
+import { compressHot, forgetUnstarted, FRAME_BYTES, journalOf, openCapture, openDatabase, ownIndex, QUIET_MS, recordFolder, recordSummary, recordSummaryFrom, relistSessions, seal, sealQuiet, uploadSessions, writeIndex, type Capture } from '../src/capture.ts'
 import { followHolders, HeldElsewhere, takeClaim } from '../src/claims.ts'
 import type { Relay } from '../src/relay.ts'
 import { devicesOf, type Device, type MachineRoots } from '../src/device.ts'
@@ -1021,10 +1021,9 @@ async function takenOver(isOffline: boolean) {
   return { relay, session, old, state, transcript, taker }
 }
 
-test('a takeover tells the old machine at once, which refuses its next prompt and uploads nothing, with the relay stalled', async () => {
-  const { relay, session, old, transcript, taker } = await takenOver(false)
+test('a takeover tells the old machine at once, which uploads nothing more, with the relay stalled', async () => {
+  const { relay, session, old, transcript } = await takenOver(false)
   await until(() => journalOf(old.capture.db, session)?.holder === 'server')
-  expect(untoldOf(taker.capture.db, session)).toBe('')
   relay.stalled = true
 
   const asked = performance.now()
@@ -1046,15 +1045,14 @@ test('a restore over a turn only this machine holds, as one a sleeping machine t
   expect(copies).toHaveLength(1)
   const copy = readFileSync(join(dirname(transcript), copies[0] ?? ''), 'utf8')
   expect(copy).toContain('Kept going here')
-  expect(copy).not.toContain(`"sessionId":"${session}"`)
-  expect(copy).toContain(`"customTitle":"Conflicted copy of ${session.slice(0, 8)} from mac"`)
+  expect(copy).toContain(`"sessionId":"${(copies[0] ?? '').replace('.jsonl', '')}"`)
+  expect(copy).toContain('"customTitle":"Plan the release (conflicted copy from mac)"')
   expect(readFileSync(transcript, 'utf8')).not.toContain('Kept going here')
 })
 
-test('a machine offline during a takeover reads the new holder as it connects again, and the session opened says so once', async () => {
-  const { relay, session, old, state, taker } = await takenOver(true)
+test('a machine offline during a takeover reads the new holder as it connects again', async () => {
+  const { relay, session, old, state } = await takenOver(true)
   expect(journalOf(old.capture.db, session)?.holder).toBe('')
-  expect([untoldOf(taker.capture.db, session), untoldOf(taker.capture.db, session)]).toEqual(['mac', 'mac'])
 
   const back = captureOn(mac, relay, old.roots.home, state)
   await until(() => journalOf(back.capture.db, session)?.holder === 'server', 'the machine reading the new holder')

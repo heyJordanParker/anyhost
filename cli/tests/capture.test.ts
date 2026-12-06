@@ -6,8 +6,8 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { basename, dirname, join } from 'node:path'
 import { MAX_MESSAGE_BYTES } from '../../relay/protocol.ts'
 import {
-  chainOf, changedFiles, CHUNKED_FROM, CODE_PIECE_BYTES, CODE_PIECES, compressHot, continueJournal, decompress, encodeRecord, framesOf, hotKey, isCodePart, journalOf, markUntold, openCapture, openDatabase, ownIndex, QUIET_MS, seal,
-  sealJournal, sealQuiet, sessionsOf, spoolOf, startLineOffsets, untoldOf, uploadSessions, type Problems, type RecordHeader,
+  chainOf, changedFiles, CHUNKED_FROM, CODE_PIECE_BYTES, CODE_PIECES, compressHot, continueJournal, decompress, encodeRecord, framesOf, hotKey, isCodePart, journalOf, openCapture, openDatabase, ownIndex, QUIET_MS, seal,
+  sealJournal, sealQuiet, sessionsOf, spoolOf, startLineOffsets, uploadSessions, type Problems, type RecordHeader,
 } from '../src/capture.ts'
 import type { Device, MachineRoots } from '../src/device.ts'
 import { UploadQueue, uploadEveryOf } from '../src/serve.ts'
@@ -944,17 +944,6 @@ test('a journal R2 lost a frame of, whose transcript is gone here, names the los
   expect([relay.requests.length, problems.length]).toEqual([checked, 1])
 })
 
-test('the repair of a journal R2 lost a frame of keeps the warning a takeover left for the next prompt', async () => {
-  const relay = await memoryRelay()
-  const { capture, quiet } = await lostFrame(relay)
-  markUntold(capture.db, SESSION, 'anyhost-b')
-  const logged = spyOn(console, 'error').mockImplementation(() => undefined)
-
-  expect((await sealQuiet(capture, failTest, quiet)).has(SESSION)).toBe(true)
-  logged.mockRestore()
-  expect(untoldOf(capture.db, SESSION)).toBe('anyhost-b')
-})
-
 test('a seal that keeps failing is tried again after 1, 2, 4 and 8 minutes, and a seal that succeeds ends the wait', async () => {
   const relay = await memoryRelay()
   const { transcript, upload, capture } = machine(deviceA, relay)
@@ -1274,7 +1263,7 @@ test('a database of a newer anyhost is refused whole, so an older anyhost drops 
   capture.db.run('pragma user_version = 99')
   capture.db.close()
 
-  expect(() => openDatabase(join(folder, 'state'))).toThrow(`${join(folder, 'state', 'anyhost.db')} is a database of a newer anyhost, at version 99, and this anyhost reads version 15, so it changes nothing there. Update anyhost on this machine.`)
+  expect(() => openDatabase(join(folder, 'state'))).toThrow(`${join(folder, 'state', 'anyhost.db')} is a database of a newer anyhost, at version 99, and this anyhost reads version 16, so it changes nothing there. Update anyhost on this machine.`)
   const kept = new Database(join(folder, 'state', 'anyhost.db'))
   expect(kept.query<{ count: number }, []>('select count(*) as count from sessions').get()?.count).toBe(1)
 })
@@ -1290,7 +1279,7 @@ test('a command opens the database while another process writes to it, waiting f
   await writer.exited
 })
 
-test('a database of version 4 to 14 opens at version 15 with every row it held, its holders gaining what each session wants and its journals sealing at the next pass, one stamped 12 without its columns gains them, one with the hook_states of a 0.9.0 working tree or the slots of 0.11.31 loses those tables alone, and one older than version 4 starts over', () => {
+test('a database of version 4 to 15 opens at version 16 with every row it held, its holders gaining what each session wants and its journals sealing at the next pass, one stamped 12 without its columns gains them, one with the hook_states of a 0.9.0 working tree, the slots of 0.11.31 or the untold column of 0.11.40 loses those alone, and one older than version 4 starts over', () => {
   const databaseAt = (version: number): string => {
     const folder = join(temporaryFolder(), 'state')
     mkdirSync(folder)
@@ -1320,12 +1309,12 @@ test('a database of version 4 to 14 opens at version 15 with every row it held, 
     db.query('select session, end, sealed, written_at, compacted_end, compacted_kept, compact_after, replaced, sealed_at from journals').all(),
     db.query('select session, path, journal_size from files').all(),
     db.query('select id, title, last_said, titled, last_prompt_at, source, metadata from sessions').all(),
-    db.query("select name from sqlite_master where name in ('hook_states', 'slots')").all(),
+    db.query("select name from sqlite_master where name in ('hook_states', 'slots') union all select name from pragma_table_info('journals') where name = 'untold'").all(),
     db.query('select session, device, wanted, spec, error from holders').all(),
   ]
 
   expect(rowsOf(openDatabase(databaseAt(4)))).toEqual([
-    { user_version: 15 },
+    { user_version: 16 },
     [{ session: SESSION, end: 900, sealed: 600, written_at: 1700000000000, compacted_end: 0, compacted_kept: 0, compact_after: 0, replaced: 0, sealed_at: 0 }],
     [{ session: SESSION, path: '/home/ada/.claude/projects/-work-trip/s.jsonl', journal_size: 900 }],
     [{ id: SESSION, title: 'trip', last_said: '', titled: 0, last_prompt_at: '', source: '', metadata: '' }],
@@ -1342,5 +1331,6 @@ test('a database of version 4 to 14 opens at version 15 with every row it held, 
   expect(rowsOf(openDatabase(databaseAt(12)))).toEqual(rowsOf(openDatabase(databaseAt(4))))
   expect(rowsOf(openDatabase(databaseAt(13)))).toEqual(rowsOf(openDatabase(databaseAt(4))))
   expect(rowsOf(openDatabase(databaseAt(14)))).toEqual(rowsOf(openDatabase(databaseAt(4))))
-  expect(rowsOf(openDatabase(databaseAt(3)))).toEqual([{ user_version: 15 }, [], [], [], [], []])
+  expect(rowsOf(openDatabase(databaseAt(15)))).toEqual(rowsOf(openDatabase(databaseAt(4))))
+  expect(rowsOf(openDatabase(databaseAt(3)))).toEqual([{ user_version: 16 }, [], [], [], [], []])
 })

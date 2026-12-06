@@ -20,7 +20,7 @@ function held(): Subprocess {
 const SOCKET = '/test/home/.local/state/anyhost/serve.sock'
 const instance = { '/test/home/.local/share/cmod/instances/anyhost/anyhost.json': JSON.stringify({ address: `unix:${SOCKET}` }) }
 
-function withHolder(holder: { machine?: string; problem?: string; untold?: string }, status = 200) {
+function withHolder(holder: { machine?: string; problem?: string }, status = 200) {
   const tested = testMod(anyhost, { files: instance })
   const spawned: Spawned[] = []
   const fetched: string[] = []
@@ -51,18 +51,18 @@ test('the mod runs the anyhost program as a service of the computer at the prior
   ])
 })
 
-test('a session whose claim another device holds refuses prompts', async () => {
+test('a prompt never waits on the program, even in a session another machine holds, as the program ends such a copy itself', async () => {
   const { tested, fetched } = withHolder({ machine: 'anyhost-b' })
 
-  expect(await tested.raise.beforePrompt({ text: 'Keep going' })).toEqual({ refuse: 'This session continues on anyhost-b.' })
-  expect(fetched).toEqual([`${SOCKET} http://localhost/claims/test-session`])
+  expect(await tested.raise.beforePrompt({ text: 'Keep going' })).toBeUndefined()
+  expect(fetched).toEqual([])
 })
 
-test('a program that fails to answer the check lets the prompt through and says why, once a session', async () => {
+test('a program that fails to answer which machine holds the session says why as the session starts, once a session', async () => {
   const { tested } = withHolder({}, 500)
 
-  expect(await tested.raise.beforePrompt({ text: 'Keep going' })).toBeUndefined()
-  await tested.raise.beforePrompt({ text: 'And again' })
+  await tested.raise.onSessionStart({ source: 'resume' })
+  await tested.raise.onSessionStart({ source: 'resume' })
   expect(tested.shown.toasts.filter(({ type }) => type === 'error')).toEqual([
     { type: 'error', message: 'anyhost could not check which machine holds this session', description: 'The anyhost program answered 500: The relay refused the request.' },
   ])
@@ -71,24 +71,9 @@ test('a program that fails to answer the check lets the prompt through and says 
 test('a cloned machine shows why anyhost captures nothing, once a session', async () => {
   const { tested } = withHolder({ problem: 'This machine, anyhost-c, has the id of anyhost-a.' })
 
-  expect(await tested.raise.beforePrompt({ text: 'Keep going' })).toBeUndefined()
-  await tested.raise.beforePrompt({ text: 'And again' })
-  expect(tested.shown.toasts.filter(({ type }) => type === 'error')).toEqual([{ type: 'error', message: 'anyhost captures nothing on this machine', description: 'This machine, anyhost-c, has the id of anyhost-a.' }])
-})
-
-test('a session resumed from a machine that was not connected names that machine once, however often it asks', async () => {
-  const { tested, fetched } = withHolder({ untold: 'anyhost-a' })
-
   await tested.raise.onSessionStart({ source: 'resume' })
-  await tested.raise.beforePrompt({ text: 'Keep going' })
-  expect(fetched).toEqual([`${SOCKET} http://localhost/claims/test-session`, `${SOCKET} http://localhost/sessions/changed`, `${SOCKET} http://localhost/claims/test-session`])
-  expect(tested.shown.toasts.filter(({ type }) => type === 'warning')).toEqual([
-    {
-      type: 'warning',
-      message: 'anyhost-a may take one more prompt of this session',
-      description: "anyhost-a's anyhost was not connected when this machine took the session, so it learns that this machine holds the session when it next connects.",
-    },
-  ])
+  await tested.raise.onSessionStart({ source: 'resume' })
+  expect(tested.shown.toasts.filter(({ type }) => type === 'error')).toEqual([{ type: 'error', message: 'anyhost captures nothing on this machine', description: 'This machine, anyhost-c, has the id of anyhost-a.' }])
 })
 
 test("a session's start, end, quit, turn start and end, permission prompt, folder change and /rename each tell the program the event, the session and its folder, at once", async () => {
@@ -181,12 +166,6 @@ test('a /clear tells the program, with each event of the new session, which sess
   ])
 })
 
-test('a session this device holds, or no device claims, takes prompts', async () => {
-  const { tested } = withHolder({})
-
-  expect(await tested.raise.beforePrompt({ text: 'Keep going' })).toBeUndefined()
-})
-
 const textOf = (body: string | { readonly base64: string }): string => (typeof body === 'string' ? body : atob(body.base64))
 
 type Answer = { readonly status?: number; readonly body?: unknown; readonly delayMs?: number; readonly fails?: string }
@@ -262,10 +241,10 @@ test('a program restarting as the Step checks is waited for, and the Step stays 
   expect(asked.filter(({ path }) => path === '/status')).toHaveLength(3)
 })
 
-test('a program restarting as a prompt is checked lets the prompt through with no toast', async () => {
+test('a program restarting as a session starts shows no toast', async () => {
   const { tested } = withProgram({ 'GET /claims/test-session': [{ fails: 'ECONNRESET: socket hang up' }] })
 
-  expect(await tested.raise.beforePrompt({ text: 'Keep going' })).toBeUndefined()
+  await tested.raise.onSessionStart({ source: 'resume' })
   expect(tested.shown.toasts.filter(({ type }) => type === 'error')).toEqual([])
 })
 
@@ -434,13 +413,11 @@ test('/machines reads the machines again every 10 s while its view is open, and 
 const moveIs = (step: string, line: string, machine?: string): Answer => ({ body: { ...(machine === undefined ? {} : { machine }), move: { to: 'anyhost-a', step, line } } })
 const moveToasts = (tested: ReturnType<typeof withProgram>['tested']) => tested.shown.toasts.filter(({ message }) => message !== 'Installed')
 
-test('/move asks the program to move the session, takes prompts until another machine holds the session, and follows each step in its toast', async () => {
+test('/move asks the program to move the session, and follows each step in its toast', async () => {
   const { tested, asked, every } = withProgram({
     'POST /move': [{ body: { session: 'test-session', to: 'anyhost-a', step: 'waiting', line: 'Waiting for test-ses to finish its turn.' } }],
     'GET /claims/test-session': [
       moveIs('uploading', 'Uploading test-ses.'),
-      moveIs('uploading', 'Uploading test-ses.'),
-      moveIs('moving', 'Uploaded and sealed test-ses. anyhost-a restores it.', 'anyhost-a'),
       moveIs('moving', 'Uploaded and sealed test-ses. anyhost-a restores it.', 'anyhost-a'),
       moveIs('moved', 'anyhost-a restored test-ses in 2.4 s and runs it.', 'anyhost-a'),
     ],
@@ -455,41 +432,15 @@ test('/move asks the program to move the session, takes prompts until another ma
   }
   await follow()
   expect(moveToasts(tested)).toEqual([{ type: 'loading', message: 'Moving to anyhost-a…', description: 'Uploading test-ses.' }])
-  expect(await tested.raise.beforePrompt({ text: 'Keep going' })).toBeUndefined()
   await follow()
-  expect(await tested.raise.beforePrompt({ text: 'Keep going' })).toEqual({ refuse: 'This session continues on anyhost-a.' })
+  expect(moveToasts(tested)).toEqual([{ type: 'loading', message: 'Moving to anyhost-a…', description: 'Uploaded and sealed test-ses. anyhost-a restores it.' }])
 
   await follow()
   const continues = 'This session continues on anyhost-a, in a terminal of herdr-core there. The anyhost pane of the Herdr app opens it.'
   expect(moveToasts(tested)).toEqual([{ type: 'info', message: continues, description: 'anyhost-a restored test-ses in 2.4 s and runs it.' }])
-  expect(await tested.raise.beforePrompt({ text: 'Keep going' })).toEqual({ refuse: continues })
 })
 
-const SLOW_MS = 3000
-
-test('a program slow to answer holds no prompt: it goes through within the 1.5 s bound, with no toast', async () => {
-  const { tested } = withProgram({ 'GET /claims/test-session': [{ body: { machine: 'anyhost-b' }, delayMs: SLOW_MS }] })
-  await tested.start()
-
-  const started = Date.now()
-  expect(await tested.raise.beforePrompt({ text: 'Keep going' })).toBeUndefined()
-  expect(Date.now() - started).toBeLessThan(2000)
-  expect(moveToasts(tested)).toEqual([])
-})
-
-test('a prompt during a move goes through, as the move waits for its turn before it stops the session, though the program answers slowly', async () => {
-  const { tested } = withProgram({
-    'POST /move': [{ body: { session: 'test-session', to: 'anyhost-a', step: 'uploading', line: 'Uploading test-ses.' } }],
-    'GET /claims/test-session': [{ ...moveIs('uploading', 'Uploading test-ses.'), delayMs: SLOW_MS }],
-  })
-  await tested.type('/move anyhost-a')
-
-  const started = Date.now()
-  expect(await tested.raise.beforePrompt({ text: 'Keep going' })).toBeUndefined()
-  expect(Date.now() - started).toBeLessThan(2000)
-})
-
-test('a move that failed shows why in its toast, and the session takes prompts again', async () => {
+test('a move that failed shows why in its toast', async () => {
   const { tested, every } = withProgram({
     'POST /move': [{ body: { session: 'test-session', to: 'anyhost-a', step: 'waiting', line: 'Waiting for test-ses to finish its turn.' } }],
     'GET /claims/test-session': [moveIs('failed', 'anyhost-a is offline, so the session keeps running here.')],
@@ -499,7 +450,6 @@ test('a move that failed shows why in its toast, and the session takes prompts a
   await tested.settle()
 
   expect(moveToasts(tested)).toEqual([{ type: 'error', message: 'anyhost-a is offline, so the session keeps running here.' }])
-  expect(await tested.raise.beforePrompt({ text: 'Keep going' })).toBeUndefined()
 })
 
 test('a move the program forgot, as it restarted, says so and stops following it', async () => {
@@ -514,12 +464,12 @@ test('a move the program forgot, as it restarted, says so and stops following it
   expect(moveToasts(tested)).toEqual([{ type: 'error', message: 'anyhost lost track of the move, as its program restarted', description: 'anyhost list shows which machine holds the session now.' }])
 })
 
-test('a move anyhost move asked for, which a prompt finds running, gets the toast that follows it and offers Keep it here', async () => {
+test('a move anyhost move asked for, which the session finds running as it starts, gets the toast that follows it and offers Keep it here', async () => {
   const waiting = 'anyhost-a took test-ses and does not answer. Keep it here takes the session back.'
   const { tested, every } = withProgram({ 'GET /claims/test-session': [moveIs('moving', waiting, 'anyhost-a')] })
   await tested.start()
 
-  expect(await tested.raise.beforePrompt({ text: 'Keep going' })).toEqual({ refuse: 'This session continues on anyhost-a.' })
+  await tested.raise.onSessionStart({ source: 'resume' })
   await every.get(1000)?.()
   await tested.settle()
 

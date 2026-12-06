@@ -9,8 +9,8 @@ import { claudeStart, commandOf, currentFolderOf, isAlive, openFilesOf, processe
 import type { Status } from '../src/serve.ts'
 import { shellsOf } from '../src/hc.ts'
 import { familyOf, lastFolderOf, transcriptTailOf } from '../src/transcript.ts'
-import { memoryRelay, until } from './memory.ts'
-import { anyhostOn, cmodServeOf, coreEvent, coreSays, decoder, hookOn, LAPTOP, logOf, machineFor, metadataLine, OTHER_SESSION, postTo, runningOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, temporaryFolder, terminalIn, withCmod, workerOn } from './program.ts'
+import { memoryRelay, until, welcomed } from './memory.ts'
+import { anyhostOn, cmodServeOf, coreEvent, coreSays, decoder, DESKTOP, hookOn, LAPTOP, logOf, machineFor, metadataLine, OTHER_SESSION, postTo, roots, runningOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, temporaryFolder, terminalIn, withCmod, workerOn } from './program.ts'
 
 const SHELL = ['/bin/zsh', '-l']
 const CLAUDE = ['claude']
@@ -160,7 +160,8 @@ test('Sleep asked while a session works, which a screen shows, puts it to sleep 
 const PLACED = { 'anyhost.session': SESSION, 'herdr.space': 'sp1', 'herdr.tab': 'tb1' }
 
 const startScriptIn = async (machine: Machine): Promise<{ readonly start: Subprocess<'pipe', 'pipe', 'inherit'>; readonly claude: number }> => {
-  const start = spawnForTest(claudeStart(['sh', '-c', 'echo "$$;"; exec sleep 600'], false), { stdin: 'pipe' })
+  const launcher = claudeStart(['sh', '-c', 'echo "$$;"; exec sleep 600'], false).with(4, join(machine.env['XDG_STATE_HOME'] ?? '', 'anyhost', 'environment.json'))
+  const start = spawnForTest(launcher, { stdin: 'pipe', env: { ...process.env, HC_TERMINAL_ID: 't0' } })
   const claude = Number((await printedUntil(start, ';')).split(';')[0])
   writeFileSync(join(machine.env['CLAUDE_CONFIG_DIR'] ?? '', 'sessions', `${claude}.json`), JSON.stringify({ pid: claude, sessionId: SESSION, procStart: startOf(claude), kind: 'interactive', status: 'idle', statusUpdatedAt: Date.now() - 10_000 }))
   mkdirSync(join(machine.folder, 'terminals'), { recursive: true })
@@ -205,6 +206,22 @@ test('a session that sleeps keeps its terminal, so its pane keeps its place: Cla
   expect(hasEnded(start)).toBe(false)
   expect(logOf(laptop.folder, 'labels.log').map((line) => line.replace(/=\d+$/, '=<ms>'))).toEqual(['t0 anyhost.asleep=<ms>'])
   expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('kill') || call.startsWith('run'))).toEqual([])
+}, 60_000)
+
+test('a session another machine takes falls asleep in its terminal on a line that names that machine, which it shows once', async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const { start, claude } = await startScriptIn(laptop)
+  await serveOn(laptop.env)
+  const desktop = relay.connect(DESKTOP, roots('/home/desktop'))
+  await welcomed(desktop)
+
+  await desktop.runOne({ op: 'claim', session: SESSION, take: true })
+  const shown = await printedUntil(start, 'now.')
+
+  expect(shown).toEndWith(`\x1b[2J\x1b[H\r\n  ${DESKTOP.name} runs this session now.`)
+  expect(isAlive(claude)).toBe(false)
+  expect(existsSync(join(laptop.env['XDG_STATE_HOME'] ?? '', 'anyhost', 'asleep', 't0'))).toBe(false)
 }, 60_000)
 
 test('the asleep line runs the line pasted into it once its Enter arrives, though the paste comes in pieces', async () => {

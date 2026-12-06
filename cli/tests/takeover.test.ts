@@ -1,10 +1,10 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
-import { appendFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { appendFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { openCapture, openDatabase } from '../src/capture.ts'
 import { memoryRelay, noCode, statusOn, until, welcomed } from './memory.ts'
-import { claimOn, DESKTOP, hookOn, isUploaded, killMachine, LAPTOP, postTo, roots, runningOn, runsOn, serveOn, SESSION, spawnForTest, stepsOf, textOfFrame, WORKER, workerOn } from './program.ts'
+import { claimOn, DESKTOP, hookOn, isIndexed, isUploaded, killMachine, LAPTOP, postTo, roots, runningOn, runsOn, serveOn, SESSION, spawnForTest, stepsOf, textOfFrame, WORKER, workerOn } from './program.ts'
 test('a move whose session another machine takes while it waits ends failed within seconds, the program answering meanwhile, and leaves the session with that machine', async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
@@ -61,7 +61,7 @@ test('a move whose laptop loses its socket as it hands the session over reaches 
   expect(laptop.claude.signalCode).toBe('SIGTERM')
 }, 90_000)
 
-test("a frame the relay refuses with 409, as after a holder change that never reached the program, stops the session's copy here", async () => {
+test("a turn the relay refuses with 409, as one typed before a holder change reached the program, stops the session's copy here and is kept as a conflicted copy of the session, listed beside it", async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay, LAPTOP)
   const desktop = relay.connect(DESKTOP, roots('/home/desktop'))
@@ -70,9 +70,35 @@ test("a frame the relay refuses with 409, as after a holder change that never re
   expect(await desktop.runOne({ op: 'claim', session: SESSION, take: true })).toEqual({ status: 200, told: true })
   relay.before = (op) => (op.op === 'changes' ? new Promise<void>(() => undefined) : undefined)
 
-  appendFileSync(laptop.transcript, `{"type":"user","cwd":"${laptop.cwd}","sessionId":"${SESSION}","message":{"role":"user","content":"And the hotel"}}\n`)
+  appendFileSync(laptop.transcript, `{"type":"user","uuid":"hotel","cwd":"${laptop.cwd}","sessionId":"${SESSION}","message":{"role":"user","content":"And the hotel"}}\n`)
   await hookOn(laptop.socket, 'turnStart', laptop.cwd)
   await until(() => laptop.claude.signalCode === 'SIGTERM', 'the program stopping the copy', 20_000)
+
+  const [copy, ...more] = readdirSync(dirname(laptop.transcript)).filter((name) => name !== `${SESSION}.jsonl`)
+  const kept = readFileSync(join(dirname(laptop.transcript), copy ?? ''), 'utf8')
+  expect(more).toEqual([])
+  expect(kept).toContain('And the hotel')
+  expect(kept).toContain(`"customTitle":"Plan the trip (conflicted copy from ${LAPTOP.name})"`)
+  expect(kept).toContain(`"sessionId":"${(copy ?? '').replace('.jsonl', '')}"`)
+  await until(() => isIndexed(relay, LAPTOP, (copy ?? '').replace('.jsonl', '')), 'the conflicted copy listed', 20_000)
+  expect(laptop.logged()).toContain(`${DESKTOP.name} took ${SESSION} over, so ${LAPTOP.name} stopped its copy here.`)
+}, 60_000)
+
+test('a copy started by hand of a session another machine holds ends as it starts, and keeps no conflicted copy, as it took no turn', async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay, LAPTOP)
+  const desktop = relay.connect(DESKTOP, roots('/home/desktop'))
+  await welcomed(desktop)
+  await desktop.runOne({ op: 'claim', session: SESSION, take: true })
+  await laptop.claude.exited
+  const home = laptop.env['HOME'] ?? ''
+  const byHand = spawnForTest(['sleep', '600'])
+  writeFileSync(join(home, '.claude', 'sessions', `${byHand.pid}.json`), JSON.stringify({ pid: byHand.pid, sessionId: SESSION, kind: 'interactive', cwd: laptop.cwd, status: 'idle' }))
+
+  await hookOn(laptop.socket, 'started', laptop.cwd)
+
+  await until(() => byHand.signalCode === 'SIGTERM', 'the program ending the copy started by hand', 20_000)
+  expect(readdirSync(dirname(laptop.transcript))).toEqual([`${SESSION}.jsonl`])
 }, 60_000)
 
 test("a session another machine took while the program was down stops its copy here at the program's next welcome", async () => {

@@ -2,6 +2,13 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.41] - 2026-12-06
+
+### Changed
+- No prompt waits on anyhost. Before, each prompt waited up to 1.5 seconds while anyhost checked which machine holds the session.
+- A copy of a session another machine holds ends once its turn ends, and its terminal's last line says which machine runs the session now. A copy you start by hand ends as it starts.
+- A prompt typed into such a copy before it heard of the move is kept. Its turn becomes a session of its own, "<title> (conflicted copy from <machine>)", listed beside the original, and the copy's last line names it. The toast that warned that a machine "may take one more prompt of this session" is gone.
+
 ## [0.11.40] - 2026-12-06
 
 ### Changed

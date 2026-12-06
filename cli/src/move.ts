@@ -3,16 +3,16 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { AgentStatus, Delivered, DeviceRef, Message, Offline, Routed } from '../../relay/protocol.ts'
 import { WAIT_HOLD_MS, type Activity, type Shown } from './activity.ts'
-import { captureAgainFrom, chainOf, changedFiles, checkoutOf, checkoutOfEntry, framesOf, holdHere, journalOf, journalPrefix, parentHere, recordSummaryFrom, sealJournal, startCode, stopJournal, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
+import { captureAgainFrom, chainOf, changedFiles, checkoutOf, checkoutOfEntry, framesOf, holdHere, journalOf, journalPrefix, parentHere, recordSummaryFrom, sealJournal, startCode, stopJournal, uploadedSizeOf, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim, type Placement } from './claims.ts'
 import { asleepStart, claudeStart, pauseCopy, pausedSessions, recordedSessions, resumeArgv, resumedOf, resumeCopy, run, statusOf, statusOfRecord, stopCopy, whenSessions, type OnRecordsChange, type RunningSession } from './claude.ts'
 import { devicesOf, otherMachine, stateFolder } from './device.ts'
 import { ASLEEP_LABEL, askToSleep, hcPath, label, labelledTerminals, openTerminal, placeTerminal, pressKeys, readTerminal, sendTo, SLEEP_LABEL, spaceOf, terminalAt } from './hc.ts'
 import { showTerminal, type Place } from './herdr.ts'
 import type { Relay } from './relay.ts'
-import { cloneMissing, localFolder, restore } from './resume.ts'
-import { agentsOf, listSessions, titleOfPrompt } from './sessions.ts'
-import { filesOf, FORK_VERSION, forkedTranscript, lastFolderOf, lastMessageIn, messagesOf, transcriptOf, transcriptTailOf, type Tool } from './transcript.ts'
+import { cloneMissing, keepConflictedCopy, localFolder, restore, titleOf, writeFork } from './resume.ts'
+import { agentsOf, listSessions } from './sessions.ts'
+import { filesOf, lastFolderOf, lastMessageIn, messagesOf, transcriptOf, transcriptTailOf, type Tool } from './transcript.ts'
 
 const RUNNING_MS = 60_000
 const IDLE_SETTLES_MS = 2000
@@ -908,12 +908,8 @@ async function forkHere(capture: Capture, source: string, message: string, here:
   const whole = read.subarray(0, read.lastIndexOf(10) + 1)
   const leaf = message === '' ? lastMessageIn(whole) : message
   if (leaf === undefined) throw new Error(`${source.slice(0, 8)} holds no message to fork from yet.`)
-  const row = db.query<{ title: string; first_prompt: string }, [string]>('select title, first_prompt from sessions where id = ?').get(source)
   const session = crypto.randomUUID()
-  const title = `${row?.title || titleOfPrompt(row?.first_prompt ?? '') || source.slice(0, 8)} (fork)`
-  const { bytes } = await forkedTranscript(whole, { version: FORK_VERSION, session, source, message: leaf, title, time: new Date().toISOString() })
-  const forked = join(dirname(path), `${session}.jsonl`)
-  await writeFile(forked, bytes, { flag: 'wx' })
+  const forked = await writeFork(source, path, whole, { session, message: leaf, title: `${titleOf(db, source)} (fork)` })
   here.queue(session, 'claude', forked)
   await here.flush(session, new AbortController().signal, () => undefined)
   await writeIndex(capture)
@@ -926,8 +922,17 @@ export async function receiveReleased(capture: Capture, session: string, holder:
   await whenSessions(roots.claudeHome, (sessions) => (sessions.find((entry) => entry.sessionId === session)?.status === 'busy' ? undefined : true), Infinity, here.onRecordsChange)
   const held = (await claimsOf(capture.relay, session)).get(session)?.id
   if (held === undefined || held === device.id) return
-  await stopCopy(capture, session, 'sleep').then(
+  const kept = await keepUnsentTurns(capture, session)
+  await stopCopy(capture, session, 'sleep', `${holder} runs this session now.${kept === undefined ? '' : ` Your last turn is kept in ${kept}.`}`).then(
     () => console.error(`${stamp()} ${holder} took ${session} over, so ${device.name} stopped its copy here.`),
     (error: unknown) => console.error(`${stamp()} ${holder} took ${session} over, and ${device.name} could not stop its copy: ${messageOf(error)}`),
   )
+}
+
+async function keepUnsentTurns(capture: Capture, session: string): Promise<string | undefined> {
+  const path = await newestTranscript(capture, session)
+  const uploaded = path === undefined ? undefined : uploadedSizeOf(capture.db, session, path)
+  if (path === undefined || uploaded === undefined) return undefined
+  const bytes = await Bun.file(path).bytes()
+  return await keepConflictedCopy(capture, session, { path, bytes }, new TextDecoder().decode(bytes.subarray(0, uploaded)))
 }

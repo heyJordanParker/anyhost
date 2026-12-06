@@ -1,17 +1,17 @@
 import { Database, type SQLQueryBindings } from 'bun:sqlite'
 import { existsSync } from 'node:fs'
-import { appendFile, mkdir, mkdtemp, open, readdir, rename, rm, stat } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, open, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import type * as Protocol from '../../relay/protocol.ts'
-import { basesOf, checkoutOf, checkoutOfEntry, continueJournal, isCodePart, journalOf, linesOf, markUntold, recordForkStarts, recordSource, recordSummary, sha256, stopJournal, tailOf, workingFolderOf, writeIndex, type Capture, type FileState, type IndexedSession, type RecordHeader } from './capture.ts'
+import { basesOf, checkoutOf, checkoutOfEntry, continueJournal, isCodePart, journalOf, linesOf, recordForkStarts, recordSource, recordSummary, sha256, stopJournal, tailOf, workingFolderOf, writeIndex, type Capture, type FileState, type IndexedSession, type RecordHeader } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim } from './claims.ts'
 import { claudeStart, resumeArgv, resumedOf, statusOf } from './claude.ts'
 import { cloneRemote } from './code.ts'
 import { cmod, dataFolders, devicesOf, rootsHere, type MachineRoots } from './device.ts'
 import { relocate, rewritesContent, type Roots } from './relocate.ts'
-import { downloadJournal, indexesOf, listSessions, type ListedSession, type Replayed, type ReplayedFile } from './sessions.ts'
-import { codexState, filesUnder, historyOf, linesFiles, ownerOf, transcriptOf, transcriptTailOf, type Tool } from './transcript.ts'
+import { downloadJournal, indexesOf, listSessions, titleOfPrompt, type ListedSession, type Replayed, type ReplayedFile } from './sessions.ts'
+import { codexState, filesUnder, FORK_VERSION, forkedTranscript, historyOf, lastMessageIn, linesFiles, ownerOf, transcriptOf, transcriptTailOf, type Tool } from './transcript.ts'
 
 const NOTHING = new Uint8Array()
 const VIEW_PIECE_BYTES = 4 * 2 ** 20
@@ -199,13 +199,13 @@ async function placeFile(session: string, file: ReplayedFile, writers: Writers, 
   return { session, path, ...known, localSize: size, tail: Uint8Array.from(tail), sha256: hasher.digest('hex'), mtime: (await stat(path)).mtimeMs }
 }
 
-type LocalTranscript = { readonly path: string; readonly text: string }
+type LocalTranscript = { readonly path: string; readonly bytes: Uint8Array }
 
 async function transcriptsHere(claudeHome: string, session: string): Promise<LocalTranscript[]> {
   const projects = join(claudeHome, 'projects')
   if (!existsSync(projects)) return []
   const paths = [...new Bun.Glob(`*/${session}.jsonl`).scanSync({ cwd: projects })].map((path) => join(projects, path))
-  return await Promise.all(paths.map(async (path) => ({ path, text: await Bun.file(path).text() })))
+  return await Promise.all(paths.map(async (path) => ({ path, bytes: await Bun.file(path).bytes() })))
 }
 
 const linesOfTurns = (text: string): { readonly uuid: string; readonly isTurn: boolean }[] =>
@@ -219,14 +219,30 @@ const linesOfTurns = (text: string): { readonly uuid: string; readonly isTurn: b
     }
   })
 
-async function keepConflictedCopy(capture: Capture, session: string, local: LocalTranscript, restored: string): Promise<void> {
-  const kept = new Set(linesOfTurns(restored).map(({ uuid }) => uuid))
-  if (!linesOfTurns(local.text).some(({ uuid, isTurn }) => isTurn && !kept.has(uuid))) return
-  const copy = crypto.randomUUID()
-  const title = JSON.stringify({ type: 'custom-title', customTitle: `Conflicted copy of ${session.slice(0, 8)} from ${capture.device.name}`, sessionId: copy })
-  const text = local.text.replaceAll(`"sessionId":"${session}"`, `"sessionId":"${copy}"`)
-  await Bun.write(join(dirname(local.path), `${copy}.jsonl`), `${text}${text.endsWith('\n') ? '' : '\n'}${title}\n`)
-  console.error(`${new Date().toISOString()} ${capture.device.name} held turns of ${session} that the session's journal in R2 does not, so it keeps them as the session ${copy} before it restores ${session}.`)
+export function titleOf(db: Database, session: string): string {
+  const row = db.query<{ title: string; first_prompt: string }, [string]>('select title, first_prompt from sessions where id = ?').get(session)
+  return row?.title || titleOfPrompt(row?.first_prompt ?? '') || session.slice(0, 8)
+}
+
+export async function writeFork(source: string, path: string, whole: Uint8Array, fork: { readonly session: string; readonly message: string; readonly title: string }): Promise<string> {
+  const { bytes } = await forkedTranscript(whole, { version: FORK_VERSION, source, time: new Date().toISOString(), ...fork })
+  const forked = join(dirname(path), `${fork.session}.jsonl`)
+  await writeFile(forked, bytes, { flag: 'wx' })
+  return forked
+}
+
+export async function keepConflictedCopy(capture: Capture, session: string, local: LocalTranscript, kept: string): Promise<string | undefined> {
+  const held = new Set(linesOfTurns(kept).map(({ uuid }) => uuid))
+  if (!linesOfTurns(new TextDecoder().decode(local.bytes)).some(({ uuid, isTurn }) => isTurn && !held.has(uuid))) return undefined
+  const whole = local.bytes.subarray(0, local.bytes.lastIndexOf(10) + 1)
+  const message = lastMessageIn(whole)
+  if (message === undefined) return undefined
+  const title = `${titleOf(capture.db, session)} (conflicted copy from ${capture.device.name})`
+  const copy = Bun.randomUUIDv5(message, session)
+  if (existsSync(join(dirname(local.path), `${copy}.jsonl`))) return title
+  await writeFork(session, local.path, whole, { session: copy, message, title })
+  console.error(`${new Date().toISOString()} ${capture.device.name} held turns of ${session} that the session's journal in R2 does not, so it keeps them as the session ${copy}, ${title}.`)
+  return title
 }
 
 export async function openSession(tool: Tool, id: string, cwd: string): Promise<number> {
@@ -253,7 +269,7 @@ export async function restore(capture: Capture, id: string, options: { take: boo
   const session = (await listSessions(capture, { devices, indexes, holders })).find((entry) => entry.id === id)
   if (session === undefined) throw new Error(`No machine lists the session ${id}. anyhost list shows every session.`)
   const hasMoved = [...indexes.values()].filter((index) => index.some((entry) => entry.id === id)).length > 1
-  const claim = await takeClaim(relay, id, { take: options.take || !hasMoved, ...(options.take && options.if !== undefined ? { if: options.if } : {}) }).catch((error: unknown) => {
+  await takeClaim(relay, id, { take: options.take || !hasMoved, ...(options.take && options.if !== undefined ? { if: options.if } : {}) }).catch((error: unknown) => {
     if (!(error instanceof HeldElsewhere) || options.take) throw error
     throw new Error(`This session continues on ${error.holder.name}. Run anyhost resume ${id} --take to continue it here.`)
   })
@@ -309,7 +325,6 @@ export async function restore(capture: Capture, id: string, options: { take: boo
   recordSource(db, id, session.source)
   await writeIndex(capture)
   await rm(staging, { recursive: true, force: true })
-  if (claim.previous !== undefined && !claim.told) markUntold(db, id, claim.previous.name)
   return { session, cwd }
 }
 

@@ -29,7 +29,7 @@ const REQUESTS_AHEAD = 16
 const TAIL_BYTES = 32
 const COMPACT_LAG_MS = 7 * 24 * 60 * 60_000
 const OLDEST_SCHEMA = 4
-type Migration = readonly [table: string, column: string, type: string] | { readonly droppedTable: string }
+type Migration = readonly [table: string, column: string, type: string] | { readonly droppedTable: string } | { readonly droppedColumn: readonly [table: string, column: string] }
 const MIGRATIONS: readonly (readonly Migration[])[] = [
   [
     ['journals', 'compacted_end', 'integer not null default 0'],
@@ -54,6 +54,7 @@ const MIGRATIONS: readonly (readonly Migration[])[] = [
   [{ droppedTable: 'chunks' }],
   [{ droppedTable: 'slots' }],
   [['sessions', 'metadata', "text not null default ''"]],
+  [{ droppedColumn: ['journals', 'untold'] }],
 ]
 const SCHEMA = OLDEST_SCHEMA + MIGRATIONS.length
 
@@ -170,7 +171,7 @@ const IS_TRANSCRIPT_PATH = "(path like '%.jsonl' or path like '%.jsonl.zst')"
 function makeTables(db: Database): void {
   db.run(`create table if not exists journals (
     session text primary key, tool text not null, end integer not null default 0, sealed integer not null default 0,
-    written_at integer not null default 0, stopped text not null default '', holder text not null default '', untold text not null default '')`)
+    written_at integer not null default 0, stopped text not null default '', holder text not null default '')`)
   db.run(`create table if not exists files (
     session text not null, path text not null, journal_size integer not null default 0, local_size integer not null default 0,
     tail blob not null default x'', sha256 text not null default '', mtime integer not null default 0, primary key (session, path))`)
@@ -195,6 +196,11 @@ function makeTables(db: Database): void {
     for (const migration of MIGRATIONS.flat()) {
       if ('droppedTable' in migration) {
         db.run(`drop table if exists ${migration.droppedTable}`)
+        continue
+      }
+      if ('droppedColumn' in migration) {
+        const [table, column] = migration.droppedColumn
+        if (db.query('select 1 from pragma_table_info(?) where name = ?').get(table, column) !== null) db.run(`alter table ${table} drop column ${column}`)
         continue
       }
       const [table, column, type] = migration
@@ -622,6 +628,8 @@ export async function* chainOf(relay: Relay, frames: readonly Frame[], from: num
 const journalRow = (db: Database, session: string): JournalRow | null => db.query<JournalRow, [string]>('select * from journals where session = ?').get(session)
 const fileRow = (db: Database, session: string, path: string): FileRow | null => db.query<FileRow, [string, string]>('select * from files where session = ? and path = ?').get(session, path)
 
+export const uploadedSizeOf = (db: Database, session: string, path: string): number | undefined => fileRow(db, session, path)?.journal_size
+
 export async function isHeavyUpload(capture: Capture, { session, tool, paths }: Changed): Promise<boolean> {
   const isFirst = journalOf(capture.db, session) === undefined
   if (isFirst && tool === 'mod') return true
@@ -661,7 +669,7 @@ export function holdHere(db: Database, session: string): void {
   db.query("update journals set stopped = '', holder = '' where session = ?").run(session)
 }
 
-function restartJournal(db: Database, journal: Omit<Journal, 'writtenAt' | 'stopped' | 'holder'>, files: readonly FileState[]): void {
+export function continueJournal(db: Database, journal: Omit<Journal, 'writtenAt' | 'stopped' | 'holder'>, files: readonly FileState[]): void {
   rmSync(spoolOf(db, journal.session), { recursive: true, force: true })
   db.transaction(() => {
     db.query(`insert into journals (session, tool, end, sealed, written_at, sealed_at) values (?, ?, ?, ?, ?, ?)
@@ -673,18 +681,7 @@ function restartJournal(db: Database, journal: Omit<Journal, 'writtenAt' | 'stop
   })()
 }
 
-export function continueJournal(db: Database, journal: Omit<Journal, 'writtenAt' | 'stopped' | 'holder'>, files: readonly FileState[]): void {
-  db.transaction(() => {
-    restartJournal(db, journal, files)
-    db.query("update journals set untold = '' where session = ?").run(journal.session)
-  })()
-}
 
-export function markUntold(db: Database, session: string, machine: string): void {
-  db.query('update journals set untold = ? where session = ?').run(machine, session)
-}
-
-export const untoldOf = (db: Database, session: string): string => db.query<{ untold: string }, [string]>('select untold from journals where session = ?').get(session)?.untold ?? ''
 
 export const journalOf = (db: Database, session: string): Journal | undefined => {
   const row = journalRow(db, session)
@@ -1466,7 +1463,7 @@ export function captureAgainFrom(capture: Capture, session: string, tool: Tool, 
     .all(session)
     .map(({ path }) => path)
     .filter((path) => !isCodePart(path) && !path.endsWith('/') && ownerOf(path, roots, capture.dataFolders) !== undefined)
-  restartJournal(db, { session, tool, end: at, sealed: at }, paths.map((path) => ({ session, path, journalSize: 0, localSize: 0, tail: new Uint8Array(), sha256: '', mtime: 0 })))
+  continueJournal(db, { session, tool, end: at, sealed: at }, paths.map((path) => ({ session, path, journalSize: 0, localSize: 0, tail: new Uint8Array(), sha256: '', mtime: 0 })))
   rmSync(join(dirname(db.filename), 'code', session), { recursive: true, force: true })
   capture.codeWaiting.delete(session)
   const reached = `The journal of ${session} in R2 reaches byte ${at}, and ${device.name} counted ${end}`
