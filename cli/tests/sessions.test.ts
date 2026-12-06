@@ -10,7 +10,7 @@ import { devicesOf, type Device, type MachineRoots } from '../src/device.ts'
 import { restore } from '../src/resume.ts'
 import { agentsOf, downloadJournal, listSessions } from '../src/sessions.ts'
 import type { AgentStatus } from '../../relay/protocol.ts'
-import { organize, pin, settle, sharedIn, snooze, stateOf, type Shared } from '../src/shared.ts'
+import { organize, pin, settle, sharedIn, sharedOf, snooze, stateOf, type Organize, type Shared } from '../src/shared.ts'
 import { copyT3Marks } from '../src/t3.ts'
 import { test, whenTestEnds } from './test.ts'
 import { statusesHere } from '../src/move.ts'
@@ -1164,4 +1164,15 @@ test("a Codex session keeps its labels in anyhost's own record, which a tag sets
 
   expect(tagged).toMatchObject({ tags: ['bug'], labels: { bug: '', team: 'ops' } })
   expect(await listed()).toMatchObject({ tags: [], labels: { team: 'ops' } })
+})
+
+test('a change of an op the program does not know, as an older pane sends, is refused and leaves shared.json as it was', async () => {
+  const relay = await memoryRelay()
+  const { capture } = captureOn(mac, relay)
+  await organize(capture.relay, mac.id, [{ op: 'defineTag', id: 'bug', name: 'Bug', color: 'red' }])
+
+  const refused = organize(capture.relay, mac.id, [{ op: 'tagSession', session: SESSION, tag: 'bug' } as unknown as Organize])
+
+  await expect(refused).rejects.toThrow('anyhost changes nothing, as it knows no change called tagSession.')
+  expect((await sharedOf(capture.relay)).tags).toEqual({ bug: { name: 'Bug', color: 'red' } })
 })

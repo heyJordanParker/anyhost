@@ -103,6 +103,7 @@ export async function updateObject<T>(relay: Relay, key: string, decode: (answer
     const [answer] = await relay.read([key])
     const was = decode(answer)
     const changed = change(was)
+    if (typeof changed !== 'object' || changed === null) throw new Error(`anyhost writes nothing to ${key}, as its change gave ${String(changed)} and not an object.`)
     if (JSON.stringify(changed) === JSON.stringify(was)) return changed
     const put = await relay.runOne({ op: 'put', key, bytes: new TextEncoder().encode(JSON.stringify(changed)), if: answer !== undefined && 'etag' in answer ? { match: answer.etag } : { none: '*' } })
     if (put.status === 200) return changed
@@ -242,6 +243,10 @@ function organized(shared: Shared, change: Exclude<Organize, { op: 'window' }>):
       return { ...shared, worktreeOrder: { ...shared.worktreeOrder, [change.project]: moved(shared.worktreeOrder[change.project] ?? [], change.worktrees, change.before, worktreeKey) } }
     case 'prefer':
       return { ...shared, preferences: preferred(shared.preferences, change.key, change.entry, change.value) }
+    default: {
+      const unknown: { readonly op: string } = change
+      throw new Error(`anyhost changes nothing, as it knows no change called ${unknown.op}.`)
+    }
   }
 }
 
