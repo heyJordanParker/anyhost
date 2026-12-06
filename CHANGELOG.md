@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.46] - 2026-12-06
+
+### Added
+- cmod keeps the weeks of its conversation index in your R2 bucket, under `repositories/`, so a search on any machine reaches every week. anyhost provides cmod's `cmod/Repository` and sends a file over 64 MiB in parts that R2 joins into one file. The relay updates itself once a machine runs this version.
+
 ## [0.11.45] - 2026-12-06
 
 ### Fixed

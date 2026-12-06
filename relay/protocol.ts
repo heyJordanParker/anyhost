@@ -1,4 +1,4 @@
-export const RELAY_VERSION = 12
+export const RELAY_VERSION = 13
 export const PROTOCOL_VERSION = 3
 export const COMPATIBILITY_DATE = '2026-11-01'
 
@@ -77,7 +77,7 @@ export type Op =
   | { readonly op: 'invite' }
   | { readonly op: 'remove'; readonly device: string }
 
-export type Listed = { readonly key: string; readonly size: number; readonly uploaded?: number }
+export type Listed = { readonly key: string; readonly size: number; readonly uploaded?: number; readonly etag?: string }
 
 export type Results = {
   readonly get: { readonly status: 200; readonly etag: string; readonly size: number } | { readonly status: 304; readonly etag: string } | { readonly status: 404 } | { readonly status: 413; readonly size: number; readonly etag: string }

@@ -1,12 +1,12 @@
 import { expect, spyOn } from 'bun:test'
 import { test, whenTestEnds } from './test.ts'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { MAX_MESSAGE_BYTES, cloneFixFor } from '../../relay/protocol.ts'
 import { hotKey, journalOf, openDatabase, QUIET_MS, sealQuiet } from '../src/capture.ts'
 import { followHolders } from '../src/claims.ts'
 import { devicesOf, inviteMachine, machinesOf, removeMachine, type Device } from '../src/device.ts'
-import { connectRelay, type Relay, type RelayOptions } from '../src/relay.ts'
+import { connectRelay, PART_BYTES, type Relay, type RelayOptions } from '../src/relay.ts'
 import { listSessions } from '../src/sessions.ts'
 import { failTest, memoryRelay, statusOn, until, welcomed } from './memory.ts'
 import plugin from '../../.claude-plugin/plugin.json'
@@ -272,3 +272,24 @@ test('an object request Cloudflare refuses for the daily limit goes again', asyn
   const bytes = crypto.getRandomValues(new Uint8Array(2 * MAX_MESSAGE_BYTES))
   expect(await client.runOne({ op: 'put', key: 'files/big.bin', bytes })).toEqual({ status: 200, etag: md5(bytes) })
 })
+
+test('a file larger than a part goes up in parts as one object, which a range reads back across the part edge, and an upload asked only if absent leaves it as it was', async () => {
+  const relay = await memoryRelay()
+  const client = relay.connect(device, roots('/home/a'))
+  const folder = temporaryFolder()
+  const [path, edge, other] = [join(folder, 'week.sqlite'), join(folder, 'edge.bin'), join(folder, 'other.bin')]
+  const bytes = new Uint8Array(PART_BYTES + 4096).map((_, at) => at % 251)
+  writeFileSync(path, bytes)
+  const key = 'repositories/cmod/history/mac/2026-W49.sqlite'
+
+  const uploaded = await client.uploadFile(key, path, { ifAbsent: true })
+  writeFileSync(other, 'other')
+  const replaced = await client.uploadFile(key, other, { ifAbsent: true })
+  const isRead = await client.downloadFile(key, edge, { position: PART_BYTES - 2, length: 4 })
+
+  expect(uploaded).toMatchObject({ status: 200, etag: expect.any(String) })
+  expect(replaced).toEqual({ status: 412 })
+  expect(await client.list('repositories/cmod/history/')).toMatchObject([{ key, size: bytes.length, etag: expect.any(String) }])
+  expect([isRead, [...new Uint8Array(readFileSync(edge))]]).toEqual([true, [...bytes.subarray(PART_BYTES - 2, PART_BYTES + 2)]])
+  expect(await client.downloadFile('repositories/cmod/none', join(folder, 'none.bin'))).toBe(false)
+}, 120_000)

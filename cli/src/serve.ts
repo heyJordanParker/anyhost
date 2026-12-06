@@ -19,7 +19,7 @@ import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machin
 import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiveFork, receiveList, receiveReleased, receiveTell, openHere, resumeInPlace, showAgent, sleepInPlace, startNew, statusesElsewhere, statusesHere, tell, type MoveHere, type Moving } from './move.ts'
 import { connectRelay, isRowsLimit, ROWS_LIMIT, waitAfter, type Login, type Read, type Relay, type RelayState, type Written } from './relay.ts'
 import { readSession } from './resume.ts'
-import { HOOK_EVENTS, type AgentStatus, type DeviceRef, type HookEvent, type Routed } from '../../relay/protocol.ts'
+import { HOOK_EVENTS, MAX_KEYS, type AgentStatus, type DeviceRef, type HookEvent, type Routed } from '../../relay/protocol.ts'
 import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listingOf, listSessions, type Agent, type Agents, type Listing, type ListRead } from './sessions.ts'
 import { hasCopyHere, markOldDeletesOnce, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
 import { anyhostEntryOf, archive, askPurge, markDeleted, tagsOf, taggedMetadata, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, LEFT_SCREEN_MS, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
@@ -30,6 +30,7 @@ const BACKUP_MS = Number(process.env['ANYHOST_BACKUP_MS'] ?? 60_000)
 const SWEEP_ALL_MS = 60 * 60_000
 const READ_MS = 1000
 const CORE_MARKERS = 'herdr-core markers'
+const REPOSITORY = 'repositories/'
 export const WATCHER = `
 const { join, sep } = require('node:path')
 const { watch, writeFileSync } = require('node:fs')
@@ -1589,6 +1590,18 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       })
       relay.on('presence', (presence) => devices.tell('Change', { device: presence.device.id }))
       relay.on('cmod', ({ from, message }) => devices.tell('Message', { device: from.id, message }))
+      provide('cmod/Repository', {
+        list: async (prefix) => (await relay.list(`${REPOSITORY}${prefix}`)).map(({ key, size, etag = '' }) => ({ name: key.slice(REPOSITORY.length), size, etag })),
+        read: async (name, { path, range }) => {
+          if (!(await relay.downloadFile(`${REPOSITORY}${name}`, path, range))) throw new Error(`The repository holds no file ${name}.`)
+        },
+        write: async (name, { path, ifAbsent = false }) => {
+          if ((await relay.uploadFile(`${REPOSITORY}${name}`, path, { ifAbsent })).status === 412) throw new Error(`The repository holds ${name} already, and the write asked ifAbsent.`)
+        },
+        delete: async (names) => {
+          for (let at = 0; at < names.length; at += MAX_KEYS) await relay.runOne({ op: 'delete', keys: names.slice(at, at + MAX_KEYS).map((name) => `${REPOSITORY}${name}`) })
+        },
+      })
       const isJoined = (): boolean => relay.state.is !== 'unjoined' && relay.state.is !== 'refused' && relay.state.is !== 'outdated'
       const heldSessions = async (): Promise<{ readonly agent: Agent; readonly machine: DeviceRef }[]> => {
         const { devices } = await machinesForList()

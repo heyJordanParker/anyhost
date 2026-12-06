@@ -503,7 +503,7 @@ describe('ops', () => {
     expect(gets[0]).toEqual(big)
   })
 
-  test('list answers keys, sizes and upload times up to 1,000 at a time, with a cursor while more remain', async () => {
+  test('list answers keys, sizes, upload times and etags up to 1,000 at a time, with a cursor while more remain', async () => {
     const before = Date.now()
     const folder = `${prefix}ops/list/`
     for (let at = 0; at < 1001; at += MAX_OPS) {
@@ -521,7 +521,7 @@ describe('ops', () => {
     } while (cursor !== undefined)
     expect(pages.length).toBeGreaterThan(1)
     const objects = pages.flatMap((page) => page['objects'] as Json[])
-    expect(objects[0]).toEqual({ key: `${folder}0000`, size: 1, uploaded: expect.any(Number) })
+    expect(objects[0]).toEqual({ key: `${folder}0000`, size: 1, uploaded: expect.any(Number), etag: md5(bytesOf(1)) })
     expect(objects.every((object) => Math.abs((object['uploaded'] as number) - before) < 5 * 60_000)).toBe(true)
     const keys = objects.map((object) => object['key'] as string)
     expect(keys).toEqual(Array.from({ length: 1001 }, (_, index) => `${folder}${String(index).padStart(4, '0')}`))
@@ -638,6 +638,26 @@ describe('objects over HTTP', () => {
     const chunked = await json(await fetch(objectUrl(`${key}.chunked`), { method: 'PUT', body: unsized, headers: { authorization: `Bearer ${mac.token}` } }))
     if (target === undefined) expect(chunked).toMatchObject({ status: 411, error: 'length_required' })
     else expect(chunked).toEqual({ status: 200, etag: md5('no length') })
+  })
+
+  test('a multipart upload stores its parts as one object, which If-None-Match: * refuses to replace', async () => {
+    const key = `${prefix}http/multipart.bin`
+    const [first, last] = [bytesOf(5 * 2 ** 20, 1), bytesOf(1000, 2)]
+    const upload = (method: string, query: string, body?: Uint8Array | string, headers: Record<string, string> = {}): Promise<Json> =>
+      fetch(`${objectUrl(key)}?${query}`, { method, ...(body === undefined ? {} : { body }), headers: { authorization: `Bearer ${mac.token}`, 'if-none-match': '*', ...headers } }).then(json)
+
+    const { uploadId } = (await upload('POST', 'uploads')) as { uploadId: string }
+    const parts = [
+      { partNumber: 1, etag: ((await upload('PUT', `partNumber=1&uploadId=${uploadId}`, first)) as { etag: string }).etag },
+      { partNumber: 2, etag: ((await upload('PUT', `partNumber=2&uploadId=${uploadId}`, last)) as { etag: string }).etag },
+    ]
+    const completed = await upload('POST', `uploadId=${uploadId}`, JSON.stringify({ parts }))
+    const whole = new Uint8Array(await (await getObject(mac.token, key)).arrayBuffer())
+
+    expect(completed).toMatchObject({ status: 200, etag: expect.any(String) })
+    expect(whole.length).toBe(first.length + last.length)
+    expect([whole[0], whole.at(-1)]).toEqual([1, 2])
+    expect(await upload('POST', 'uploads')).toMatchObject({ status: 412, error: 'precondition' })
   })
 
   test('GET /v1/objects streams the object with ETag, Content-Length and Last-Modified, and a Range of it', async () => {

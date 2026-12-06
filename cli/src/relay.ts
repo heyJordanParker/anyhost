@@ -42,6 +42,7 @@ const REQUEST_MS = 120_000
 const SLOWEST_UPLOAD_BYTES_PER_MS = 100
 const IDLE_MS = 30_000
 const OBJECT_TRIES = 6
+export const PART_BYTES = 64 * 2 ** 20
 
 export type Login = { readonly url: string; readonly token: string }
 export type Claiming = { readonly session: string; readonly call: Call }
@@ -66,6 +67,8 @@ export type Relay = {
   runOne<C extends Call>(call: C): Promise<RanOf<C['op']>>
   list(prefix: string): Promise<Listed[]>
   getObject(key: string): Promise<Got | undefined>
+  uploadFile(key: string, path: string, options: { readonly ifAbsent: boolean }): Promise<Uploaded>
+  downloadFile(key: string, path: string, range?: ByteRange): Promise<boolean>
   read(keys: readonly string[]): Promise<Read[]>
   cached(keys: readonly string[]): (Read | undefined)[]
   connectedMachines(): DeviceRef[]
@@ -74,6 +77,9 @@ export type Relay = {
   reconnect(): void
   close(): void
 }
+
+export type Uploaded = { readonly status: 200; readonly etag: string } | { readonly status: 412 }
+export type ByteRange = { readonly position: number; readonly length: number }
 
 export type RelayOptions = {
   readonly url: () => string | undefined
@@ -428,6 +434,51 @@ export function connectRelay(options: RelayOptions): Relay {
     return found === 'missing' ? undefined : found
   }
 
+  const objectCall = (what: string, key: string, query: string, init: RequestInit & { readonly headers?: Record<string, string> }): Promise<Readonly<Record<string, unknown>> & { readonly status: number }> =>
+    tryObject(what, async (from) => {
+      const bytes = init.body instanceof Uint8Array ? init.body.length : 0
+      const answer = await fetch(`${objectUrl(from, key)}?${query}`, { ...init, headers: { authorization: `Bearer ${from.token}`, 'x-anyhost-version': plugin.version, ...init.headers }, signal: AbortSignal.timeout(REQUEST_MS + Math.ceil(bytes / SLOWEST_UPLOAD_BYTES_PER_MS)) })
+      if (answer.status !== 200 && answer.status !== 412) return await failureOf(answer)
+      return { status: answer.status, ...((await answer.json()) as Record<string, unknown>) }
+    })
+
+  const uploadFile = async (key: string, path: string, { ifAbsent }: { readonly ifAbsent: boolean }): Promise<Uploaded> => {
+    const file = Bun.file(path)
+    if (file.size <= PART_BYTES) {
+      const put = await putObject({ op: 'put', key, bytes: await file.bytes(), ...(ifAbsent ? { if: { none: '*' } } : {}) })
+      if (put.status === 200 && 'etag' in put) return { status: 200, etag: put.etag }
+      if (put.status === 412) return { status: 412 }
+      throw new Error(`The relay answered ${put.status} to the upload of ${key}.`)
+    }
+    const condition: Record<string, string> = ifAbsent ? { 'if-none-match': '*' } : {}
+    const created = await objectCall(`the start of the upload of ${key}`, key, 'uploads', { method: 'POST', headers: condition })
+    if (created.status === 412) return { status: 412 }
+    const uploadId = String(created['uploadId'])
+    try {
+      const parts: { readonly partNumber: number; readonly etag: string }[] = []
+      for (let position = 0, partNumber = 1; position < file.size; position += PART_BYTES, partNumber += 1) {
+        const body = await file.slice(position, position + PART_BYTES).bytes()
+        const part = await objectCall(`part ${partNumber} of ${key}`, key, `partNumber=${partNumber}&uploadId=${encodeURIComponent(uploadId)}`, { method: 'PUT', body })
+        parts.push({ partNumber, etag: String(part['etag']) })
+      }
+      const done = await objectCall(`the end of the upload of ${key}`, key, `uploadId=${encodeURIComponent(uploadId)}`, { method: 'POST', body: JSON.stringify({ parts }), headers: condition })
+      return done.status === 412 ? { status: 412 } : { status: 200, etag: String(done['etag']) }
+    } catch (error) {
+      await objectCall(`the abort of the upload of ${key}`, key, `uploadId=${encodeURIComponent(uploadId)}`, { method: 'DELETE' }).catch(() => undefined)
+      throw error
+    }
+  }
+
+  const downloadFile = (key: string, path: string, range?: ByteRange): Promise<boolean> =>
+    tryObject(`GET ${key}`, async (from) => {
+      const asked = range === undefined ? {} : { range: `bytes=${range.position}-${range.position + range.length - 1}` }
+      const answer = await fetch(objectUrl(from, key), { headers: { authorization: `Bearer ${from.token}`, 'x-anyhost-version': plugin.version, ...asked } })
+      if (answer.status === 404) return false
+      if (answer.status !== 200 && answer.status !== 206) return await failureOf(answer)
+      await Bun.write(path, answer)
+      return true
+    })
+
   const known = new Map<string, Read>(options.readsKept?.reads() ?? [])
   const writes = new Map<string, number>()
   const reading = new Map<string, number>()
@@ -537,6 +588,8 @@ export function connectRelay(options: RelayOptions): Relay {
       return listed
     },
     getObject,
+    uploadFile,
+    downloadFile,
     read,
     cached: (keys) => keys.map((key) => known.get(key)),
     connectedMachines: () => [...machines.values()],

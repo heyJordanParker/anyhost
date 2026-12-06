@@ -31,6 +31,42 @@ async function getObject(env: Env, pool: DurableObjectStub<Pool>, key: string, r
   return new Response(object.body, { status: 206, headers })
 }
 
+const MAX_PARTS = 10_000
+
+async function multipart(env: Env, pool: DurableObjectStub<Pool>, key: string, request: Request, query: URLSearchParams): Promise<Response> {
+  using authorized = await pool.authorize(tokenOf(request.headers.get('authorization')), request.headers.get('x-anyhost-version'))
+  if ('refused' in authorized) return reply(authorized.refused)
+  const isAbsentAsked = request.headers.get('if-none-match') === '*'
+  const present = (): Response => reply(refuse(412, 'precondition', `${key} is in the bucket, and the upload asked If-None-Match: *.`))
+  if (request.method === 'POST' && query.has('uploads')) {
+    if (isAbsentAsked && (await env.BUCKET.head(key)) !== null) return present()
+    return Response.json({ uploadId: (await env.BUCKET.createMultipartUpload(key)).uploadId })
+  }
+  const uploadId = query.get('uploadId')
+  if (uploadId === null || uploadId === '') return reply(refuse(400, 'invalid', `A part, a complete or an abort of ${key} names its uploadId.`))
+  const upload = env.BUCKET.resumeMultipartUpload(key, uploadId)
+  if (request.method === 'PUT') {
+    const partNumber = Number(query.get('partNumber'))
+    if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > MAX_PARTS) return reply(refuse(400, 'invalid', `A part's partNumber is a whole number from 1 to ${MAX_PARTS}.`))
+    if (!request.headers.has('content-length') || request.body === null) return reply(refuse(411, 'length_required', 'A part names its Content-Length.'))
+    return Response.json({ etag: (await upload.uploadPart(partNumber, request.body)).etag })
+  }
+  if (request.method === 'POST') {
+    const body: unknown = await request.json().catch(() => undefined)
+    const parts = typeof body === 'object' && body !== null && Array.isArray((body as { parts?: unknown }).parts) ? (body as { parts: unknown[] }).parts : undefined
+    if (parts === undefined || !parts.every((part) => typeof part === 'object' && part !== null && Number.isInteger((part as R2UploadedPart).partNumber) && typeof (part as R2UploadedPart).etag === 'string')) {
+      return reply(refuse(400, 'invalid', 'A complete names its parts as [{"partNumber":1,"etag":"<etag>"}].'))
+    }
+    if (isAbsentAsked && (await env.BUCKET.head(key)) !== null) {
+      await upload.abort()
+      return present()
+    }
+    return Response.json({ etag: (await upload.complete(parts as R2UploadedPart[])).etag })
+  }
+  await upload.abort()
+  return Response.json({})
+}
+
 function servedOf(range: R2Range | undefined, size: number): { readonly offset: number; readonly end: number } {
   const { offset = 0, length, suffix } = (range ?? {}) as { readonly offset?: number; readonly length?: number; readonly suffix?: number }
   if (suffix !== undefined) return { offset: Math.max(0, size - suffix), end: size }
@@ -49,13 +85,16 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (request.headers.get('upgrade') !== 'websocket') return reply(refuse(426, 'invalid', '/v1/connect opens a WebSocket.'))
     return await pool.fetch(request)
   }
-  if (pathname.startsWith(OBJECTS) && pathname.length > OBJECTS.length && (request.method === 'PUT' || request.method === 'GET')) {
+  const query = new URL(request.url).searchParams
+  const isMultipart = query.has('uploads') || query.has('uploadId')
+  if (pathname.startsWith(OBJECTS) && pathname.length > OBJECTS.length && (isMultipart ? ['POST', 'PUT', 'DELETE'].includes(request.method) : request.method === 'PUT' || request.method === 'GET')) {
     let key: string
     try {
       key = decodeURIComponent(pathname.slice(OBJECTS.length))
     } catch {
       return reply(refuse(400, 'invalid', `${pathname} names no key the relay can decode.`))
     }
+    if (isMultipart) return await multipart(env, pool, key, request, query)
     return request.method === 'PUT' ? await putObject(env, pool, key, request) : await getObject(env, pool, key, request)
   }
   return reply(refuse(404, 'missing', `The relay has no route ${request.method} ${pathname}.`))
