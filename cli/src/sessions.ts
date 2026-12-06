@@ -113,6 +113,26 @@ export const titleOfPrompt =(prompt: string): string => (prompt.split('\n')[0] ?
 
 export type ListRead = { readonly devices: ReadonlyMap<string, Protocol.Device>; readonly indexes: ReadonlyMap<string, readonly IndexedSession[]>; readonly shared: Shared; readonly windows: Windows; readonly holders: ReadonlyMap<string, string> }
 
+export function parentsOf(sessions: readonly Pick<IndexedSession, 'id' | 'parent' | 'source'>[]): ReadonlyMap<string, string> {
+  const started = new Map(sessions.map(({ id, parent }) => [id, parent]))
+  const topOf = (id: string): string => {
+    const seen = new Set([id])
+    let top = id
+    for (let above = started.get(top) ?? ''; above !== '' && !seen.has(above); above = started.get(top) ?? '') {
+      seen.add(above)
+      top = above
+    }
+    return top
+  }
+  return new Map(
+    sessions.map(({ id, parent, source }) => {
+      const asked = source === '' || source === id ? parent : (started.get(source) ?? '')
+      const top = asked === '' ? '' : topOf(asked)
+      return [id, top === id ? '' : top]
+    }),
+  )
+}
+
 export async function agentsOf(
   capture: Capture,
   shown: Shown = { statuses: {}, since: {}, background: [] },
@@ -133,12 +153,10 @@ export async function agentsOf(
   const background = new Set(shown.background)
   const listed = sessions.filter((session) => session.firstPrompt !== '' || session.named === true || (shown.statuses[session.id] ?? '') !== '')
   const byId = new Map(listed.map((session) => [session.id, session]))
-  const parentOf = (id: string): string => {
-    const parent = shared.parents[id] ?? ''
-    return parent === id ? '' : parent
-  }
+  const parents = parentsOf(sessions)
+  const parentOf = (id: string): string => parents.get(id) ?? ''
   const childrenOf = new Map<string, string[]>()
-  for (const { id } of listed) if (parentOf(id) !== '') childrenOf.set(parentOf(id), [...(childrenOf.get(parentOf(id)) ?? []), id])
+  for (const { id, parent } of listed) if (parent !== '' && parent !== id) childrenOf.set(parent, [...(childrenOf.get(parent) ?? []), id])
   const familyOf = (id: string, seen: Set<string> = new Set()): IndexedSession[] => {
     const session = byId.get(id)
     if (session === undefined || seen.has(id)) return []
@@ -158,6 +176,7 @@ export async function agentsOf(
       {
         id: session.id,
         lastActivity: session.lastActivity,
+        parent: parentOf(session.id),
         status,
         statusSince: sinceOf(session.id),
         turnStartedAt: latest(family.map(({ lastPromptAt }) => lastPromptAt)),

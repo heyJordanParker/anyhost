@@ -54,7 +54,7 @@ const USAGE = `anyhost ${plugin.version} keeps every Claude Code and Codex sessi
   anyhost project-name <project> [<name>|--undo]
                                      name a project, by its owner/name key, on every machine, or go back to its own name
   anyhost pin <session> [--undo]     pin a session to the top of every machine's list, where it never settles by itself, or unpin it
-  anyhost organize '<json list>'     change the tags, stages, subagents, project, pin and worktree order and preferences every machine shows: defineTag (a tag is a label key with a name and a color), dropTag, labelSession (a session's labels, a value or null to remove one), defineStages, stageSession, defineRules (each rule's name, match on labels, hasParent, isHeadless and harness, list in inbox, background or hidden, open as tab or peek, and notify; the first that matches a session wins), parentSession (an agent's subagent, listed under the agent above a subagent parent and a fork under its source's parent, or an empty parent to make it an agent of its own), moveProjects, movePins, moveWorktrees (items before an anchor, null for the end), prefer (a key, or one entry of it)
+  anyhost organize '<json list>'     change the tags, stages, subagents, project, pin and worktree order and preferences every machine shows: defineTag (a tag is a label key with a name and a color), dropTag, labelSession (a session's labels, a value or null to remove one), defineStages, stageSession, defineRules (each rule's name, match on labels, hasParent, isHeadless and harness, list in inbox, background or hidden, open as tab or peek, and notify; the first that matches a session wins), moveProjects, movePins, moveWorktrees (items before an anchor, null for the end), prefer (a key, or one entry of it)
   anyhost visit <session> [--at <time>]
                                      mark a session read on every machine up to now or that ISO time, earlier than its last turn marks it unread
   anyhost delete <session>           stop a session on every machine and list it in Deleted, with R2 keeping its whole history, so opening it brings it back;
@@ -404,7 +404,7 @@ async function main(argv: string[]): Promise<number> {
     try {
       const sets = await copySets(db, rootsHere())
       const shared = await sharedOf(relay)
-      const described = sets.map((set) => ({ ...set, members: set.members.map((member) => ({ ...member, parent: shared.parents[member.session] ?? '', pinned: shared.pinned[member.session] !== undefined, fate: member.session === set.kept ? 'kept' : set.archived.includes(member.session) ? 'archived' : 'left' })) }))
+      const described = sets.map((set) => ({ ...set, members: set.members.map((member) => ({ ...member, pinned: shared.pinned[member.session] !== undefined, fate: member.session === set.kept ? 'kept' : set.archived.includes(member.session) ? 'archived' : 'left' })) }))
       console.log(JSON.stringify({ sets: described, moves: movedToKept(shared, sets, new Date().toISOString()).moves }, null, 2))
     } finally {
       relay.close()
@@ -424,7 +424,8 @@ async function main(argv: string[]): Promise<number> {
       const now = Date.now()
       const deletes = oldDeletes(shared, sessions)
       const titleOf = (id: string): string => listed.agents.find((agent) => agent.id === id)?.title ?? ''
-      const describe = ({ id, machine, lastActivity }: ListedSession): object => ({ id, title: titleOf(id), parent: shared.parents[id] ?? '', parentTitle: titleOf(shared.parents[id] ?? ''), machine, lastActivity })
+      const parentOf = (id: string): string => listed.agents.find((agent) => agent.id === id)?.parent ?? ''
+      const describe = ({ id, machine, lastActivity }: ListedSession): object => ({ id, title: titleOf(id), parent: parentOf(id), parentTitle: titleOf(parentOf(id)), machine, lastActivity })
       const purges = purgesDue(withOldDeletes(shared, deletes, new Date(now).toISOString()), listed.agents, new Set(listed.asleep), now).map((purge) => ({ ...purge, parentTitle: titleOf(purge.parent) }))
       console.log(JSON.stringify({ purgeAfterDays: shared.purgeAfterDays, deletes: { agents: deletes.agents.map(describe), subagents: deletes.subagents.map(describe) }, purges }, null, 2))
     } finally {

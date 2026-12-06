@@ -7,7 +7,7 @@ import { jsonOf, recordedSessions } from './claude.ts'
 import type { Device, MachineRoots } from './device.ts'
 import type { Relay } from './relay.ts'
 import { titleOfPrompt } from './sessions.ts'
-import { parented, sharedIn, SHARED_KEY, updateShared, type Shared } from './shared.ts'
+import { sharedIn, SHARED_KEY, updateShared, type Shared } from './shared.ts'
 import { firstUuidIn, namesFork, ownerOf } from './transcript.ts'
 
 export type CopyMember = { readonly session: string; readonly title: string; readonly isDaemon: boolean; readonly isRunning: boolean; readonly lastTurn: string; readonly ownAfterCopy: number }
@@ -110,14 +110,10 @@ export function movedToKept(shared: Shared, sets: readonly CopySet[], now: strin
       const marks = (['settled', 'snoozed'] as const).filter((mark) => next[mark][copy] !== undefined && newer(next[mark][copy], next[mark][kept]) === next[mark][copy])
       const visited = (next.visited[copy] ?? '') > (next.visited[kept] ?? '')
       const staged = next.staged[copy] !== undefined && next.staged[kept] === undefined
-      const parent = (next.parents[copy] ?? '') !== '' && next.parents[kept] === undefined
-      const children = Object.keys(next.parents).filter((child) => next.parents[child] === copy)
       if (pinned) moved('pin')
       for (const mark of marks) moved(mark)
       if (visited) moved('visited')
       if (staged) moved('stage')
-      if (parent) moved(`parent ${next.parents[copy] ?? ''}`)
-      for (const child of children) moved(`subagent ${child}`)
       moved('archived')
       next = {
         ...next,
@@ -127,7 +123,6 @@ export function movedToKept(shared: Shared, sets: readonly CopySet[], now: strin
         snoozed: marks.includes('snoozed') ? { ...next.snoozed, [kept]: next.snoozed[copy] ?? { until: now, at: now } } : next.snoozed,
         visited: visited ? { ...next.visited, [kept]: next.visited[copy] ?? '' } : next.visited,
         staged: staged ? { ...next.staged, [kept]: next.staged[copy] ?? '' } : next.staged,
-        parents: children.reduce((each, child) => parented(each, { session: child, parent: kept }), parent ? parented(next.parents, { session: kept, parent: next.parents[copy] ?? '' }) : next.parents),
         archived: { ...next.archived, [copy]: { archived: true, at: now } },
       }
     }

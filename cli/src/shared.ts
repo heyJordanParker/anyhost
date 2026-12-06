@@ -17,7 +17,6 @@ export type Shared = {
   readonly visited: Readonly<Record<string, string>>
   readonly lastMachine: string
   readonly reach: Readonly<Record<string, string>>
-  readonly parents: Readonly<Record<string, string>>
   readonly pinned: Readonly<Record<string, string>>
   readonly pinOrder: readonly string[]
   readonly tags: Readonly<Record<string, Tag>>
@@ -64,7 +63,6 @@ export type Organize =
   | { readonly op: 'defineStages'; readonly stages: readonly Stage[] }
   | { readonly op: 'defineRules'; readonly rules: readonly Rule[] }
   | { readonly op: 'stageSession'; readonly session: string; readonly stage: string }
-  | { readonly op: 'parentSession'; readonly session: string; readonly parent: string; readonly source?: string }
   | { readonly op: 'moveProjects'; readonly projects: readonly string[]; readonly before: string | null }
   | { readonly op: 'movePins'; readonly sessions: readonly string[]; readonly before: string | null }
   | { readonly op: 'moveWorktrees'; readonly project: string; readonly worktrees: readonly Worktree[]; readonly before: Worktree | null }
@@ -77,7 +75,7 @@ const DAY_MS = 86_400_000
 const SUBAGENT_SETTLE_MS = 3_600_000
 export const SETTLE_MOST_DAYS = 90
 export const PURGE_AFTER_DAYS = [7, 30, 90]
-const EMPTY: Shared = { archived: {}, settled: {}, snoozed: {}, deleted: {}, purgeAsked: {}, purged: {}, settleAfterDays: 7, purgeAfterDays: 30, projectNames: {}, projectOrder: [], visited: {}, lastMachine: '', reach: {}, parents: {}, pinned: {}, pinOrder: [], tags: {}, codexLabels: {}, stages: [], staged: {}, worktreeOrder: {}, preferences: {}, rules: [] }
+const EMPTY: Shared = { archived: {}, settled: {}, snoozed: {}, deleted: {}, purgeAsked: {}, purged: {}, settleAfterDays: 7, purgeAfterDays: 30, projectNames: {}, projectOrder: [], visited: {}, lastMachine: '', reach: {}, pinned: {}, pinOrder: [], tags: {}, codexLabels: {}, stages: [], staged: {}, worktreeOrder: {}, preferences: {}, rules: [] }
 
 const decodedOnce = new WeakMap<Read, Shared>()
 const LISTED_PREFERENCES = ['shelves', 'unfolded', 'closed']
@@ -114,7 +112,7 @@ export async function updateObject<T>(relay: Relay, key: string, decode: (answer
 export const updateShared = (relay: Relay, change: (shared: Shared) => Shared): Promise<Shared> => updateObject(relay, SHARED_KEY, sharedIn, change)
 
 export type AgentState = 'working' | 'inbox' | 'snoozed' | 'settled' | 'archived' | 'deleted' | 'purged'
-export type AgentFacts = Pick<IndexedSession, 'id' | 'lastActivity'> & {
+export type AgentFacts = Pick<IndexedSession, 'id' | 'lastActivity' | 'parent'> & {
   readonly status: AgentStatus | ''
   readonly statusSince: string
   readonly turnStartedAt: string
@@ -145,8 +143,7 @@ export function stateOf(shared: Shared, agent: AgentFacts, now = Date.now()): Pl
   if (agent.status === 'working') return { state: 'working', since: agent.statusSince || agent.turnStartedAt || agent.lastActivity, isAsking: false, changesAt: '' }
   const isAsking = agent.askedAt !== ''
   const returned = [mark?.at ?? '', isAsking ? agent.askedAt : agent.statusSince || agent.lastActivity].reduce((most, each) => (each > most ? each : most))
-  const parent = shared.parents[agent.id] ?? ''
-  const settleAfter = parent !== '' && parent !== agent.id ? SUBAGENT_SETTLE_MS : shared.settleAfterDays === null ? null : shared.settleAfterDays * DAY_MS
+  const settleAfter = agent.parent !== '' ? SUBAGENT_SETTLE_MS : shared.settleAfterDays === null ? null : shared.settleAfterDays * DAY_MS
   if (settleAfter === null || agent.isFamilyBusy || shared.pinned[agent.id] !== undefined) return { state: 'inbox', since: returned, isAsking, changesAt: '' }
   const settlesAt = Math.max(Date.parse(returned) + settleAfter, agent.shownAt + LEFT_SCREEN_MS)
   if (settlesAt <= now) return { state: 'settled', since: iso(settlesAt), isAsking: false, changesAt: '' }
@@ -185,45 +182,6 @@ export const visit = (relay: Relay, session: string, at: string): Promise<Shared
 const without = <T>(record: Readonly<Record<string, T>>, key: string): Record<string, T> => Object.fromEntries(Object.entries(record).filter(([each]) => each !== key))
 const unpinned = (shared: Shared, session: string): Pick<Shared, 'pinned' | 'pinOrder'> => ({ pinned: without(shared.pinned, session), pinOrder: shared.pinOrder.filter((each) => each !== session) })
 const worktreeKey = ({ machine, folder }: Worktree): string => `${machine}\0${folder}`
-
-const topOf = (parents: Readonly<Record<string, string>>, session: string): string => {
-  const seen = new Set<string>()
-  let top = session
-  for (let above = parents[top] ?? ''; above !== '' && !seen.has(above); above = parents[top] ?? '') {
-    seen.add(top)
-    top = above
-  }
-  return top
-}
-
-export function parented(parents: Readonly<Record<string, string>>, { session, parent, source = '' }: Omit<Extract<Organize, { op: 'parentSession' }>, 'op'>): Record<string, string> {
-  const rest = without(parents, session)
-  const asked = parent === '' ? '' : source === '' || source === session ? parent : (rest[source] ?? '')
-  const top = asked === '' ? '' : topOf(rest, asked)
-  if (top === '' || top === session) return rest
-  return { ...Object.fromEntries(Object.entries(rest).map(([child, above]) => [child, above === session ? top : above])), [session]: top }
-}
-
-const PARENTS_BACKUP_KEY = 'shared.before-parents.json'
-export type ParentMove = { readonly session: string; readonly from: string; readonly to: string }
-
-export const flattenedParents = (parents: Readonly<Record<string, string>>, sourceOf: (session: string) => string): Record<string, string> =>
-  Object.keys(parents).reduce<Record<string, string>>((each, session) => parented(each, { session, parent: each[session] ?? '', source: sourceOf(session) }), { ...parents })
-
-export async function flattenParentsOnce(relay: Relay, sources: () => Promise<ReadonlyMap<string, string>>): Promise<readonly ParentMove[]> {
-  const [backup, current] = await relay.read([PARENTS_BACKUP_KEY, SHARED_KEY])
-  if (backup !== undefined && backup.status !== 404) return []
-  const saved = await relay.runOne({ op: 'put', key: PARENTS_BACKUP_KEY, bytes: current !== undefined && 'bytes' in current ? current.bytes : new TextEncoder().encode(JSON.stringify(sharedIn(current))), if: { none: '*' } })
-  if (saved.status !== 200) return []
-  const sourceOf = await sources()
-  let moves: readonly ParentMove[] = []
-  await updateShared(relay, (shared) => {
-    const parents = flattenedParents(shared.parents, (session) => sourceOf.get(session) ?? '')
-    moves = Object.entries(shared.parents).flatMap(([session, from]) => (parents[session] === from ? [] : [{ session, from, to: parents[session] ?? '' }]))
-    return { ...shared, parents }
-  })
-  return moves
-}
 
 function moved<T>(list: readonly T[], items: readonly T[], before: T | null, keyOf: (item: T) => string = String): T[] {
   const keys = new Set(items.map(keyOf))
@@ -276,8 +234,6 @@ function organized(shared: Shared, change: Exclude<Organize, { op: 'window' }>):
     case 'stageSession':
       if (change.stage !== '' && !shared.stages.some(({ id }) => id === change.stage)) throw new Error(`No stage has the id ${change.stage}.`)
       return { ...shared, staged: change.stage === '' ? without(shared.staged, change.session) : { ...shared.staged, [change.session]: change.stage } }
-    case 'parentSession':
-      return { ...shared, parents: parented(shared.parents, change) }
     case 'moveProjects':
       return { ...shared, projectOrder: moved(shared.projectOrder, change.projects, change.before) }
     case 'movePins':

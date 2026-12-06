@@ -116,43 +116,6 @@ test("a session's start, end, quit, turn start and end, permission prompt, folde
   expect(bodies.every(({ session, folder, at }) => session === 'test-session' && folder === '/test/plugins/anyhost' && !Number.isNaN(Date.parse(at)))).toBe(true)
 })
 
-test('each background session this session starts, on any machine, lists as its subagent, as does each one its goal started before a resume, and a subagent in its own window does not', async () => {
-  const tested = testMod(anyhost, { files: instance })
-  const organized: { readonly op: string; readonly session: string; readonly parent: string }[] = []
-  tested.fakes.process.spawn = () => held()
-  tested.fakes.http.fetch = async (url, init) => {
-    if (url.endsWith('/organize')) organized.push(...(JSON.parse(textOf(init?.body ?? '')) as { changes: typeof organized }).changes)
-    return { status: 200, ok: true, headers: {}, text: '{}' }
-  }
-
-  const earlier = await tested.startTask({ title: 'Book the hotel', isBackground: true })
-  await tested.raise.onSessionStart({ source: 'resume' })
-  await tested.startTask({ title: 'Read the docs', agentType: 'Explore' })
-  const later = await tested.startTask({ title: 'Book the train', isBackground: true })
-  await tested.settle()
-
-  expect(new Set(organized.map(({ op, session, parent }) => `${op} ${session} ${parent}`))).toEqual(new Set([`parentSession ${earlier} test-session`, `parentSession ${later} test-session`]))
-})
-
-test('a background fork this session starts tells the program the session it copies, so the program lists it beside that session', async () => {
-  const tested = testMod(anyhost, { files: instance })
-  const organized: { readonly op: string; readonly session: string; readonly parent: string; readonly source?: string }[] = []
-  tested.fakes.process.spawn = () => held()
-  tested.fakes.http.fetch = async (url, init) => {
-    if (url.endsWith('/organize')) organized.push(...(JSON.parse(textOf(init?.body ?? '')) as { changes: typeof organized }).changes)
-    return { status: 200, ok: true, headers: {}, text: '{}' }
-  }
-
-  const fork = await tested.startTask({ title: 'Try SQL instead', isBackground: true, forkedFrom: 'test-session' })
-  const task = await tested.startTask({ title: 'Book the train', isBackground: true })
-  await tested.settle()
-
-  expect(organized).toEqual([
-    { op: 'parentSession', session: fork, parent: 'test-session', source: 'test-session' },
-    { op: 'parentSession', session: task, parent: 'test-session' },
-  ])
-})
-
 test("a turn's start and end tell the program the times of the turn's own lines in Claude Code's transcript, not when the mod heard them", async () => {
   const tested = testMod(anyhost, { files: instance })
   const posted: string[] = []
@@ -599,14 +562,14 @@ test('Claude lists every agent of every machine with what it does, starts one on
   expect(await tested.callTool('list_agents', { limit: 1 })).toEqual({
     result: JSON.stringify([{ id: AGENT.id, tool: 'claude', title: 'Checkout retry', firstPrompt: AGENT.firstPrompt, machine: 'devbox', holder: 'devbox', status: 'idle', lastActivity: AGENT.lastActivity, repo: AGENT.repo, cwd: AGENT.cwd, state: 'inbox', parent: null, source: null }]),
   })
-  expect(await tested.callTool('start_agent', { folder: '/Users/jordan/shop', machine: 'devbox', prompt: 'You are the CTO. Watch every agent.' })).toEqual({ result: JSON.stringify({ session: 'c3', machine: 'devbox' }) })
+  expect(await tested.callTool('start_agent', { folder: '/Users/jordan/shop', machine: 'devbox', title: 'CTO', prompt: 'You are the CTO. Watch every agent.' })).toEqual({ result: JSON.stringify({ session: 'c3', machine: 'devbox' }) })
   const mailed = await tested.callTool('tell_agent', { agent: '3f9c2b1e', text: 'Book the train' })
   expect(await tested.callTool('read_agent', { agent: '3f9c2b1e', lines: 40 })).toEqual({ result: JSON.stringify(told) })
   expect(await tested.callTool('press_keys', { agent: '3f9c2b1e', keys: ['down', 'enter'] })).toEqual({ result: JSON.stringify(told) })
   expect(JSON.parse((mailed as { readonly result: string }).result)).toMatchObject({ agent: AGENT.id })
   expect(tested.shown.sent.map(({ session, type, text }) => ({ session, type, text }))).toEqual([{ session: AGENT.id, type: 'prompt', text: 'Book the train' }])
   expect(asked.filter(({ method }) => method === 'POST')).toEqual([
-    { method: 'POST', path: '/new', body: { folder: '/Users/jordan/shop', machine: 'devbox', prompt: 'You are the CTO. Watch every agent.', parent: 'test-session' } },
+    { method: 'POST', path: '/new', body: { folder: '/Users/jordan/shop', machine: 'devbox', title: 'CTO', prompt: 'You are the CTO. Watch every agent.', parent: 'test-session' } },
     { method: 'POST', path: '/agents/tell', body: { session: '3f9c2b1e', lines: 40 } },
     { method: 'POST', path: '/agents/tell', body: { session: '3f9c2b1e', keys: ['down', 'enter'] } },
   ])
@@ -706,16 +669,27 @@ test('Claude opens an agent on this machine, as when the machine that ran it is 
   expect(asked.at(-1)).toEqual({ method: 'POST', path: '/agents/open', body: { session: '3f9c2b1e' } })
 })
 
-test('Claude forks an agent through its program, at its end or at one of its messages', async () => {
-  const fork = { session: 'f0000000-0000-4000-8000-000000000000', machine: 'devbox' }
-  const { tested, asked } = withProgram({ 'POST /agents/fork': [{ body: fork }, { body: fork }] })
+test("start_agent starts an agent on this machine as cmod's task of this agent, which records this agent as its parent", async () => {
+  const { tested, asked } = withProgram({})
 
-  expect(await tested.callTool('fork_agent', { agent: '3f9c2b1e' })).toEqual({ result: JSON.stringify(fork) })
-  expect(await tested.callTool('fork_agent', { agent: '3f9c2b1e', at: '7f1e0000-0000-4000-8000-000000000000' })).toEqual({ result: JSON.stringify(fork) })
-  expect(asked.filter(({ method }) => method === 'POST')).toEqual([
-    { method: 'POST', path: '/agents/fork', body: { session: '3f9c2b1e', at: '' } },
-    { method: 'POST', path: '/agents/fork', body: { session: '3f9c2b1e', at: '7f1e0000-0000-4000-8000-000000000000' } },
-  ])
+  const started = JSON.parse(((await tested.callTool('start_agent', { folder: '/Users/jordan/trip', title: 'Book the train', prompt: 'Book the 9:00 to Porto.' })) as { readonly result: string }).result) as { readonly session: string; readonly machine: string }
+
+  expect(started).toEqual({ session: expect.stringMatching(/^task-/), machine: 'test-computer' })
+  expect(asked.filter(({ method }) => method === 'POST')).toEqual([])
+})
+
+test("fork_agent forks an agent this machine holds as cmod's task of this agent, and one another machine holds through the program, which types the prompt into the fork", async () => {
+  const here = { ...AGENT, id: 'a4000000-0000-4000-8000-000000000000', machine: 'test-computer', holder: '' }
+  const fork = { session: 'f0000000-0000-4000-8000-000000000000', machine: 'devbox' }
+  const listed = { body: { agents: [AGENT, here] } }
+  const { tested, asked } = withProgram({ 'GET /agents': [listed, listed], 'POST /agents/fork': [{ body: fork }] }, [{ id: here.id, title: here.title, isRunning: false }])
+  const resultOf = async (input: Record<string, unknown>): Promise<unknown> => JSON.parse(((await tested.callTool('fork_agent', input)) as { readonly result: string }).result)
+
+  const forkedHere = await resultOf({ agent: 'a4000000', title: 'Try SQL instead', prompt: 'Use SQL for the report.' })
+  const forkedThere = await resultOf({ agent: '3f9c2b1e', title: 'Retry once more', prompt: 'Retry the checkout.', at: '7f1e0000-0000-4000-8000-000000000000' })
+
+  expect([forkedHere, forkedThere]).toEqual([{ session: expect.stringMatching(/^task-/), machine: 'test-computer' }, fork])
+  expect(asked.filter(({ method }) => method === 'POST')).toEqual([{ method: 'POST', path: '/agents/fork', body: { session: AGENT.id, at: '7f1e0000-0000-4000-8000-000000000000', prompt: 'Retry the checkout.', sender: 'test-session' } }])
 })
 
 test('Claude lists a fork with the agent it was forked from as its source, and never as a child of that agent', async () => {

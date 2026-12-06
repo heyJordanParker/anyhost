@@ -10,9 +10,8 @@ import { forkAgent, type MoveHere } from '../src/move.ts'
 import { restore } from '../src/resume.ts'
 import { agentsOf, downloadJournal } from '../src/sessions.ts'
 import { forkedTranscript, piecesFrom } from '../src/transcript.ts'
-import { organize, sharedOf } from '../src/shared.ts'
 import { eventLoopDuring, failTest, memoryRelay, noCode, until, type MemoryRelay } from './memory.ts'
-import { anyhostOn, captureOn, HOST, isUploaded, machineFor, serveOn, SESSION, temporaryFolder, uploadFiles } from './program.ts'
+import { anyhostOn, captureOn, HOST, isUploaded, machineFor, metadataLine, serveOn, SESSION, temporaryFolder, uploadFiles } from './program.ts'
 
 const mac: Device = { id: 'device-mac', name: 'mac', os: 'darwin', arch: 'arm64' }
 const server: Device = { id: 'device-server', name: 'server', os: 'linux', arch: 'x64' }
@@ -144,7 +143,6 @@ test('a fork, a split at an earlier message and a duplicate each restore byte-ex
   expect(written.get(duplicate)).toContain(`"forkedFrom":{"sessionId":"${PARENT}","messageUuid":"${messages.at(-1)}"}`)
   expect(readFileSync(join(folder, `${fork}.jsonl`), 'utf8')).toContain('Go on in the fork')
   expect((await relay.claims()).get(PARENT)).toBe(mac.id)
-  expect((await sharedOf(b.capture.relay)).parents).toEqual({})
   expect([fork, split, duplicate].map((session) => b.capture.db.query<{ source: string }, [string]>('select source from sessions where id = ?').get(session)?.source)).toEqual([PARENT, PARENT, PARENT])
 }, 60_000)
 
@@ -172,21 +170,21 @@ test('anyhost fork asks the program, which forks the session it holds into one t
   const session = /into ([0-9a-f-]{36}) on anyhost-a\.$/m.exec(forked.out)?.[1] ?? ''
   const listed = JSON.parse((await anyhostOn(host.env, ['list', '--json'])).out) as { readonly agents: readonly { readonly id: string; readonly title: string; readonly parent: string; readonly source: string }[] }
   const brief = JSON.parse((await anyhostOn(host.env, ['list', '--json', '--brief'])).out) as { readonly agents: readonly { readonly id: string; readonly source: string }[] }
-  const shared = JSON.parse(new TextDecoder().decode((await relay.read('shared.json')) ?? new TextEncoder().encode('{}'))) as { readonly parents?: Readonly<Record<string, string>> }
 
   expect([forked.code, forked.err]).toEqual([0, ''])
   expect(readFileSync(join(folder, `${session}.jsonl`), 'utf8')).toContain(`"forkedFrom":{"sessionId":"${SESSION}"`)
   expect(listed.agents.find(({ id }) => id === session)).toMatchObject({ title: 'Plan the trip (fork)', parent: '', source: SESSION })
   expect(listed.agents.find(({ id }) => id === SESSION)).toMatchObject({ parent: '', source: '' })
   expect(brief.agents.find(({ id }) => id === session)?.source).toBe(SESSION)
-  expect(shared.parents?.[session]).toBeUndefined()
 }, 60_000)
 
 test('a fork anyhost makes of a subagent lists under that subagent\'s parent, beside it', async () => {
   const relay = await memoryRelay()
-  const { a } = await parentOn(relay, 4)
+  const { a, parent } = await parentOn(relay, 4)
   const top = 'a0a0a0a0-0000-4000-8000-000000000000'
-  await organize(a.capture.relay, mac.id, [{ op: 'parentSession', session: PARENT, parent: top }])
+  appendFileSync(parent, metadataLine({ parent: top }))
+  await uploadFiles(a.capture, PARENT, parent)
+  await writeIndex(a.capture)
 
   const { session } = await forkAgent(a.capture, PARENT, '', moverOf(a.capture))
   const { agents } = await agentsOf(a.capture)

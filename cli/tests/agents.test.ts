@@ -1,13 +1,13 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { watch } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
 import { WAIT_HOLD_MS } from './times.ts'
-import { CTO, hookOn, isIndexed, isUploaded, LAPTOP, logOf, machineFor, OTHER_SESSION, PASS_MS, postTo, runningOn, runsOn, sentOn, serveOn, SESSION, tripOn, watchList, WORKER, workerOn } from './program.ts'
+import { CTO, hookOn, isIndexed, isUploaded, LAPTOP, logOf, machineFor, metadataLine, OTHER_SESSION, PASS_MS, postTo, runningOn, runsOn, sentOn, serveOn, SESSION, tripOn, watchList, WORKER, workerOn } from './program.ts'
 
-test('an agent started on another machine for an agent gets its first message from that agent and its machine, lists it as its parent, answers its last messages from there, and is purged once deleted', async () => {
+test("an agent started on another machine for an agent gets its title and that agent as its parent through cmod's task, its first message as typed, answers its last messages from there, and is purged once deleted", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   const worker = await workerOn(relay)
@@ -15,17 +15,17 @@ test('an agent started on another machine for an agent gets its first message fr
   await until(() => relay.isConnected(LAPTOP.id), 'the laptop connecting')
   const checkout = tripOn(laptop)
 
-  const started = await postTo(laptop.socket, '/new', { machine: WORKER.name, folder: checkout, prompt: 'Book the train', parent: CTO })
+  const started = await postTo(laptop.socket, '/new', { machine: WORKER.name, folder: checkout, title: 'Train', prompt: 'Book the train', parent: CTO })
   const session = String(started.body['session'])
   await until(() => sentOn(worker.folder).length > 0, 'the first message going in')
+  const command = runsOn(worker.folder)[0]?.command ?? ''
   const cwd = runsOn(worker.folder)[0]?.cwd ?? ''
   const transcript = join(worker.env['HOME'] ?? '', '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${session}.jsonl`)
   const line = (value: object): string => `${JSON.stringify({ sessionId: session, cwd, ...value })}\n`
   mkdirSync(join(transcript, '..'), { recursive: true })
-  writeFileSync(
+  appendFileSync(
     transcript,
-    line({ type: 'user', timestamp: '2026-11-12T10:00:00.000Z', message: { role: 'user', content: '<anyhost from="c7000000 on anyhost-b" reach="tell_agent c7000000 when done or stuck">Book the train</anyhost>' } }) +
-      line({ type: 'assistant', timestamp: '2026-11-12T10:00:01.000Z', message: { id: 'msg_1', role: 'assistant', content: [{ type: 'text', text: 'Looking at the trains.' }] } }) +
+    line({ type: 'assistant', timestamp: '2026-11-12T10:00:01.000Z', message: { id: 'msg_1', role: 'assistant', content: [{ type: 'text', text: 'Looking at the trains.' }] } }) +
       line({ type: 'assistant', timestamp: '2026-11-12T10:00:02.000Z', message: { id: 'msg_1', role: 'assistant', content: [{ type: 'tool_use', id: 'tool_1', name: 'Bash', input: {} }] } }) +
       line({ type: 'user', timestamp: '2026-11-12T10:00:03.000Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool_1', content: 'the 9:15 is free' }] } }) +
       line({ type: 'assistant', timestamp: '2026-11-12T10:00:04.000Z', message: { id: 'msg_2', role: 'assistant', content: [{ type: 'text', text: 'Booked the 9:15 train.' }] } }),
@@ -41,7 +41,8 @@ test('an agent started on another machine for an agent gets its first message fr
   const deleted = await postTo(laptop.socket, '/agents/delete', { session: session.slice(0, 8) })
   const state = ((await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as { agents: { id: string; state: string }[] }).agents.find(({ id }) => id === session)?.state
 
-  expect(sentOn(worker.folder)).toEqual(['t0 <anyhost from="c7000000 on anyhost-b" reach="tell_agent c7000000 when done or stuck">Book the train</anyhost>'])
+  expect(sentOn(worker.folder)).toEqual(['t0 Book the train'])
+  expect(command).toContain(`--name Train --settings {"env":{"CMOD_TASK":"{\\"session\\":\\"${CTO}\\",\\"title\\":\\"Train\\",`)
   expect(read).toMatchObject({ status: 200, body: { machine: WORKER.name, messages: [{ role: 'assistant', at: '2026-11-12T10:00:01.000Z', text: 'Looking at the trains.' }, { role: 'assistant', at: '2026-11-12T10:00:04.000Z', text: 'Booked the 9:15 train.' }] } })
   expect(earlier).toMatchObject({ status: 200, body: { messages: [{ role: 'assistant', at: '2026-11-12T10:00:01.000Z', text: 'Looking at the trains.' }] } })
   expect(parent).toBe(CTO)
@@ -57,7 +58,7 @@ test('a session started on another machine, for an agent or for no agent, runs i
   await until(() => relay.isConnected(LAPTOP.id), 'the laptop connecting')
   const checkout = tripOn(laptop)
 
-  const subagent = String((await postTo(laptop.socket, '/new', { machine: WORKER.name, folder: checkout, prompt: 'Book the train', parent: CTO })).body['session'])
+  const subagent = String((await postTo(laptop.socket, '/new', { machine: WORKER.name, folder: checkout, title: 'Train', prompt: 'Book the train', parent: CTO })).body['session'])
   const own = String((await postTo(laptop.socket, '/new', { machine: WORKER.name, folder: checkout, prompt: 'Book the hotel' })).body['session'])
   await until(() => sentOn(worker.folder).length === 2, 'both first messages going in', 30_000)
 
@@ -78,7 +79,7 @@ const agentStartingSubagents = async () => {
   const subagent = async (prompt: string) => {
     const stop = new AbortController()
     const changes = watch(records, { signal: stop.signal })
-    const started = await postTo(laptop.socket, '/new', { machine: WORKER.name, folder: checkout, prompt, parent: SESSION })
+    const started = await postTo(laptop.socket, '/new', { machine: WORKER.name, folder: checkout, title: prompt, prompt, parent: SESSION })
     const child = String(started.body['session'])
     const busyRecord = (): string => readdirSync(records).filter((name) => name.endsWith('.json')).map((name) => join(records, name)).find((path) => readFileSync(path, 'utf8').includes(child) && readFileSync(path, 'utf8').includes('"status":"busy"')) ?? ''
     if (busyRecord() === '') for await (const { filename } of changes) if (filename !== null && busyRecord() !== '') break
@@ -152,7 +153,7 @@ test('an agent that starts waiting while its machine hears no change of Claude C
   const worker = await machineFor(relay, WORKER)
   const served = await serveOn({ ...worker.env, ANYHOST_WATCHER_DROPS: '1', ANYHOST_BACKUP_MS: PASS_MS })
   await until(() => relay.isConnected(WORKER.id), 'the worker connecting')
-  const started = await postTo(laptop.socket, '/new', { machine: WORKER.name, folder: tripOn(laptop), prompt: 'Book the train', parent: SESSION })
+  const started = await postTo(laptop.socket, '/new', { machine: WORKER.name, folder: tripOn(laptop), title: 'Train', prompt: 'Book the train', parent: SESSION })
   const child = String(started.body['session'])
   await until(() => sentOn(worker.folder).length > 0, 'the first message going in', 30_000)
   const records = join(worker.env['CLAUDE_CONFIG_DIR'] ?? '', 'sessions')
@@ -166,16 +167,13 @@ test('an agent that starts waiting while its machine hears no change of Claude C
   expect(served.logged()).not.toContain('could not tell')
 }, 150_000)
 
-test('a link the program writes for a fork whose caller names no source reads the source from the fork, so the fork lists beside the subagent it copies', async () => {
+test("a fork lists beside the subagent it copies, under the parent cmod recorded for that subagent", async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
-  const asker = 'a0a0a0a0-0000-4000-8000-000000000000'
+  appendFileSync(laptop.transcript, metadataLine({ parent: CTO }))
+  await hookOn(laptop.socket, 'started', laptop.cwd, SESSION)
   writeFileSync(join(dirname(laptop.transcript), `${OTHER_SESSION}.jsonl`), `{"type":"user","cwd":"${laptop.cwd}","sessionId":"${OTHER_SESSION}","forkedFrom":{"sessionId":"${SESSION}","messageUuid":"${crypto.randomUUID()}"},"message":{"role":"user","content":"Plan the trip"}}\n`)
   await hookOn(laptop.socket, 'started', laptop.cwd, OTHER_SESSION)
 
-  const organized = await postTo(laptop.socket, '/organize', { changes: [{ op: 'parentSession', session: SESSION, parent: CTO }, { op: 'parentSession', session: OTHER_SESSION, parent: asker }] })
-  const { agents } = (await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as { agents: { id: string; parent: string }[] }
-
-  expect(organized.status).toBe(200)
-  expect([SESSION, OTHER_SESSION].map((session) => agents.find(({ id }) => id === session)?.parent)).toEqual([CTO, CTO])
+  await watchList(laptop.socket, (agents) => [SESSION, OTHER_SESSION].every((session) => agents.some(({ id, parent }) => id === session && parent === CTO)))
 }, 60_000)

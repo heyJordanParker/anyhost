@@ -3,7 +3,7 @@ import { rm } from 'node:fs/promises'
 import { MAX_KEYS } from '../../relay/protocol.ts'
 import { chunksPrefix, journalPrefix, writeIndex, type Capture, type IndexedSession } from './capture.ts'
 import type { Relay } from './relay.ts'
-import type { Agent } from './sessions.ts'
+import { parentsOf, type Agent } from './sessions.ts'
 import { SHARED_KEY, sharedIn, updateShared, type Shared } from './shared.ts'
 import type { MachineRoots } from './device.ts'
 import { ownerOf } from './transcript.ts'
@@ -15,17 +15,12 @@ export type PurgeReason = 'deleted' | 'aged'
 export type Purge = { readonly id: string; readonly title: string; readonly parent: string; readonly state: Agent['state']; readonly lastActivity: string; readonly machine: string; readonly reason: PurgeReason }
 export type OldDeletes<T extends IndexedSession = IndexedSession> = { readonly agents: readonly T[]; readonly subagents: readonly T[] }
 
-export const isSubagent = (shared: Shared, session: string): boolean => {
-  const parent = shared.parents[session] ?? ''
-  return parent !== '' && parent !== session
-}
-
 const isAged = (shared: Shared, agent: Agent, now: number): boolean =>
   shared.purgeAfterDays !== null && (agent.state === 'settled' || agent.state === 'archived') && Date.parse(agent.lastActivity) + shared.purgeAfterDays * DAY_MS <= now
 
 export function purgeRefusal(shared: Shared, agent: Agent | undefined, onScreen: ReadonlySet<string>, now: number): string {
   if (agent === undefined) return 'anyhost lists no such session'
-  if (!isSubagent(shared, agent.id)) return 'it has no parent, and anyhost purges only a subagent'
+  if (agent.parent === '') return 'it has no parent, and anyhost purges only a subagent'
   if (shared.purged[agent.id] !== undefined) return 'it is purged already'
   if (shared.purgeAsked[agent.id] === undefined && !isAged(shared, agent, now)) return `nobody deleted it, and it has not rested Settled or Archived for ${shared.purgeAfterDays ?? 'the'} days since its last turn`
   if (agent.status !== '' || agent.background || agent.terminal !== '') return 'it runs on a machine'
@@ -81,7 +76,9 @@ export async function purgeSession(capture: Capture, session: string, read: () =
 
 export function oldDeletes<T extends IndexedSession>(shared: Shared, sessions: readonly T[]): OldDeletes<T> {
   const removed = sessions.filter(({ id, deleted }) => deleted && shared.deleted[id] === undefined && shared.purgeAsked[id] === undefined && shared.purged[id] === undefined)
-  return { agents: removed.filter(({ id }) => !isSubagent(shared, id)), subagents: removed.filter(({ id }) => isSubagent(shared, id)) }
+  const parents = parentsOf(sessions)
+  const isSubagent = ({ id }: T): boolean => (parents.get(id) ?? '') !== ''
+  return { agents: removed.filter((session) => !isSubagent(session)), subagents: removed.filter(isSubagent) }
 }
 
 export function withOldDeletes(shared: Shared, { agents, subagents }: OldDeletes, at: string): Shared {

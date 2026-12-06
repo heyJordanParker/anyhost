@@ -10,7 +10,7 @@ import { devicesOf, type Device, type MachineRoots } from '../src/device.ts'
 import { restore } from '../src/resume.ts'
 import { agentsOf, downloadJournal, listSessions } from '../src/sessions.ts'
 import type { AgentStatus } from '../../relay/protocol.ts'
-import { flattenParentsOnce, organize, pin, settle, sharedIn, sharedOf, snooze, stateOf, type Shared } from '../src/shared.ts'
+import { organize, pin, settle, sharedIn, snooze, stateOf, type Shared } from '../src/shared.ts'
 import { copyT3Marks } from '../src/t3.ts'
 import { test, whenTestEnds } from './test.ts'
 import { statusesHere } from '../src/move.ts'
@@ -213,14 +213,13 @@ test("a claimed session lists the holder's entry, even when the old holder wrote
 
 test('the agents list leaves out a session nobody wrote a prompt in, and names the session whose agent started each one', async () => {
   const relay = await memoryRelay()
-  const entry = { tool: 'claude', title: '', cwd: '/work', repo: '', repoFolder: '', entrypoint: 'cli', size: 10, lastActivity: new Date().toISOString() }
+  const entry = { tool: 'claude', title: '', cwd: '/work', repo: '', repoFolder: '', entrypoint: 'cli', size: 10, source: '', lastActivity: new Date().toISOString() }
   const { capture } = captureOn(mac, relay)
   await relay.objects.put(`sessions/${mac.id}/index.json`, new TextEncoder().encode(JSON.stringify([
     { ...entry, id: 'aaaaaaaa-0000-0000-0000-000000000001', firstPrompt: 'You are the CTO.' },
-    { ...entry, id: 'bbbbbbbb-0000-0000-0000-000000000002', firstPrompt: 'Fix the login' },
+    { ...entry, id: 'bbbbbbbb-0000-0000-0000-000000000002', firstPrompt: 'Fix the login', parent: 'aaaaaaaa-0000-0000-0000-000000000001' },
     { ...entry, id: 'cccccccc-0000-0000-0000-000000000003', firstPrompt: '' },
   ])))
-  await relay.objects.put('shared.json', new TextEncoder().encode(JSON.stringify({ parents: { 'bbbbbbbb-0000-0000-0000-000000000002': 'aaaaaaaa-0000-0000-0000-000000000001' } })))
 
   const { agents } = await agentsOf(capture)
 
@@ -259,10 +258,10 @@ const NOW = Date.parse('2026-11-15T12:00:00.000Z')
 const hoursAgo = (hours: number): string => new Date(NOW - hours * 3_600_000).toISOString()
 const idOf = (n: number): string => `aaaaaaaa-0000-0000-0000-00000000000${n}`
 
-async function listedWith(sessions: readonly { readonly lastActivity: string; readonly lastPromptAt?: string }[], shared: object, statuses: Readonly<Record<string, AgentStatus>> = {}) {
+async function listedWith(sessions: readonly { readonly lastActivity: string; readonly lastPromptAt?: string; readonly parent?: string; readonly source?: string }[], shared: object, statuses: Readonly<Record<string, AgentStatus>> = {}) {
   const relay = await memoryRelay()
   const { capture } = captureOn(mac, relay)
-  const entry = { tool: 'claude', title: '', firstPrompt: 'Plan the trip', cwd: '/work', repo: '', repoFolder: '', entrypoint: 'cli', size: 10, lastPromptAt: '' }
+  const entry = { tool: 'claude', title: '', firstPrompt: 'Plan the trip', cwd: '/work', repo: '', repoFolder: '', entrypoint: 'cli', size: 10, lastPromptAt: '', source: '' }
   await relay.objects.put(`sessions/${mac.id}/index.json`, new TextEncoder().encode(JSON.stringify(sessions.map((session, at) => ({ ...entry, id: idOf(at + 1), ...session })))))
   await relay.objects.put('shared.json', new TextEncoder().encode(JSON.stringify(shared)))
   const listed = await agentsOf(capture, { statuses, since: {}, background: [] }, new Map(), new Map(), undefined, NOW)
@@ -295,10 +294,10 @@ test('a session idle past settleAfterDays reads settled, and a pinned, snoozed, 
 
 test("archiving a session leaves its subagents in their own states, and a subagent that starts waiting for you brings its parent back to the Inbox", async () => {
   const quiet = { lastActivity: hoursAgo(2) }
-  const family = { parents: { [idOf(2)]: idOf(1), [idOf(3)]: idOf(2) }, archived: { [idOf(1)]: { archived: true, at: hoursAgo(1) } } }
+  const family = { archived: { [idOf(1)]: { archived: true, at: hoursAgo(1) } } }
 
-  const working = await listedWith([quiet, quiet, { lastActivity: hoursAgo(0.5) }], family, { [idOf(3)]: 'working' })
-  const waiting = await listedWith([quiet, quiet, quiet], family, { [idOf(3)]: 'waiting' })
+  const working = await listedWith([quiet, { ...quiet, parent: idOf(1) }, { lastActivity: hoursAgo(0.5), parent: idOf(2) }], family, { [idOf(3)]: 'working' })
+  const waiting = await listedWith([quiet, { ...quiet, parent: idOf(1) }, { ...quiet, parent: idOf(2) }], family, { [idOf(3)]: 'waiting' })
 
   expect([working.byId('state'), waiting.byId('state'), waiting.byId('isAsking')]).toEqual([
     ['archived', 'inbox', 'working'],
@@ -309,11 +308,11 @@ test("archiving a session leaves its subagents in their own states, and a subage
 
 test('a subagent that works keeps the session that started it out of Settled, and one that waits keeps it out of Snoozed too, however deep it runs', async () => {
   const old = { lastActivity: hoursAgo(10 * 24) }
-  const parents = { [idOf(2)]: idOf(1), [idOf(3)]: idOf(2), [idOf(5)]: idOf(4) }
+  const family = [old, { ...old, parent: idOf(1) }, { ...old, parent: idOf(2) }, old, { ...old, parent: idOf(4) }]
   const snoozed = { [idOf(1)]: { until: hoursAgo(-24), at: hoursAgo(1) }, [idOf(4)]: { until: hoursAgo(-24), at: hoursAgo(1) } }
 
-  const quiet = await listedWith([old, old, old, old, old], { parents, snoozed: { [idOf(4)]: snoozed[idOf(4)] } })
-  const busy = await listedWith([old, old, old, old, old], { parents, snoozed }, { [idOf(3)]: 'working', [idOf(5)]: 'waiting' })
+  const quiet = await listedWith(family, { snoozed: { [idOf(4)]: snoozed[idOf(4)] } })
+  const busy = await listedWith(family, { snoozed }, { [idOf(3)]: 'working', [idOf(5)]: 'waiting' })
 
   expect([quiet.byId('state'), busy.byId('state'), busy.byId('snoozedUntil')]).toEqual([
     ['settled', 'settled', 'settled', 'snoozed', 'settled'],
@@ -322,15 +321,10 @@ test('a subagent that works keeps the session that started it out of Settled, an
   ])
 })
 
-test('a subagent names the session that started it even while that session lists nowhere, and an empty parent makes it an agent of its own', async () => {
-  const { capture, listed } = await listedWith([{ lastActivity: hoursAgo(1) }, { lastActivity: hoursAgo(1) }], { parents: { [idOf(2)]: 'ffffffff-0000-0000-0000-00000000000f' } })
-  await organize(capture.relay, mac.id, [{ op: 'parentSession', session: idOf(2), parent: '' }, { op: 'parentSession', session: idOf(1), parent: idOf(2) }])
-  const parentsOf = (agents: readonly { readonly id: string; readonly parent: string }[]) => [idOf(1), idOf(2)].map((id) => agents.find((agent) => agent.id === id)?.parent)
+test('a subagent names the session that started it even while that session lists nowhere', async () => {
+  const { listed } = await listedWith([{ lastActivity: hoursAgo(1) }, { lastActivity: hoursAgo(1), parent: 'ffffffff-0000-0000-0000-00000000000f' }], {})
 
-  expect([parentsOf(listed.agents), parentsOf((await agentsOf(capture)).agents)]).toEqual([
-    ['', 'ffffffff-0000-0000-0000-00000000000f'],
-    [idOf(2), ''],
-  ])
+  expect([idOf(1), idOf(2)].map((id) => listed.agents.find((agent) => agent.id === id)?.parent)).toEqual(['', 'ffffffff-0000-0000-0000-00000000000f'])
 })
 
 const parentsIn = async (capture: Capture): Promise<(string | undefined)[]> => {
@@ -340,21 +334,14 @@ const parentsIn = async (capture: Capture): Promise<(string | undefined)[]> => {
 const recent = { lastActivity: hoursAgo(1) }
 
 test('a task a subagent starts lists under the agent above that subagent', async () => {
-  const { capture } = await listedWith([recent, recent, recent, recent, recent], { parents: { [idOf(2)]: idOf(1) } })
-
-  await organize(capture.relay, mac.id, [{ op: 'parentSession', session: idOf(3), parent: idOf(2) }])
+  const { capture } = await listedWith([recent, { ...recent, parent: idOf(1) }, { ...recent, parent: idOf(2) }, recent, recent], {})
 
   expect(await parentsIn(capture)).toEqual(['', idOf(1), idOf(1), '', ''])
 })
 
 test('no parent is ever a subagent: an agent that becomes a subagent hands its own subagents to the agent above it', async () => {
-  const { capture } = await listedWith([recent, recent, recent, recent, recent], { parents: { [idOf(2)]: idOf(1), [idOf(3)]: idOf(1) } })
+  const { capture } = await listedWith([{ ...recent, parent: idOf(4) }, { ...recent, parent: idOf(1) }, { ...recent, parent: idOf(1) }, { ...recent, parent: idOf(5) }, recent], {})
 
-  await organize(capture.relay, mac.id, [
-    { op: 'parentSession', session: idOf(1), parent: idOf(4) },
-    { op: 'parentSession', session: idOf(4), parent: idOf(5) },
-    { op: 'parentSession', session: idOf(5), parent: idOf(3) },
-  ])
   const { agents } = await agentsOf(capture)
   const parentOf = new Map(agents.map(({ id, parent }) => [id, parent]))
 
@@ -362,44 +349,16 @@ test('no parent is ever a subagent: an agent that becomes a subagent hands its o
   expect(await parentsIn(capture)).toEqual([idOf(5), idOf(5), idOf(5), idOf(5), ''])
 })
 
-test('a fork cmod reports as a task of the agent that asked for it lists as an agent of its own when it copies an agent, a fork of itself included', async () => {
-  const { capture } = await listedWith([recent, recent, recent, recent, recent], {})
-
-  await organize(capture.relay, mac.id, [
-    { op: 'parentSession', session: idOf(2), parent: idOf(1), source: idOf(1) },
-    { op: 'parentSession', session: idOf(3), parent: idOf(1), source: idOf(4) },
-  ])
+test('a fork cmod started as a task of the agent that asked for it lists as an agent of its own when it copies an agent, a fork of itself included', async () => {
+  const { capture } = await listedWith([recent, { ...recent, parent: idOf(1), source: idOf(1) }, { ...recent, parent: idOf(1), source: idOf(4) }, recent, recent], {})
 
   expect(await parentsIn(capture)).toEqual(['', '', '', '', ''])
 })
 
-test('a fork cmod reports as a task of the agent that asked for it lists under the parent of the subagent it copies, beside it', async () => {
-  const { capture } = await listedWith([recent, recent, recent, recent, recent], { parents: { [idOf(2)]: idOf(1) } })
-
-  await organize(capture.relay, mac.id, [
-    { op: 'parentSession', session: idOf(3), parent: idOf(4), source: idOf(2) },
-    { op: 'parentSession', session: idOf(5), parent: idOf(2), source: idOf(2) },
-  ])
+test('a fork cmod started as a task of the agent that asked for it lists under the parent of the subagent it copies, beside it', async () => {
+  const { capture } = await listedWith([recent, { ...recent, parent: idOf(1) }, { ...recent, parent: idOf(4), source: idOf(2) }, recent, { ...recent, parent: idOf(2), source: idOf(2) }], {})
 
   expect(await parentsIn(capture)).toEqual(['', idOf(1), idOf(1), '', idOf(1)])
-})
-
-test('the one-time repair moves each fork under its source\'s parent and each nested subagent under the agent at the top, saves shared.json beside it first, and runs once', async () => {
-  const { capture } = await listedWith([recent, recent, recent, recent, recent], { parents: { [idOf(2)]: idOf(1), [idOf(3)]: idOf(2), [idOf(4)]: idOf(2) } })
-  const before = await sharedOf(capture.relay)
-  const sources = async () => new Map([[idOf(4), idOf(2)]])
-
-  const moves = await flattenParentsOnce(capture.relay, sources)
-  const saved = sharedIn((await capture.relay.read(['shared.before-parents.json']))[0])
-  const again = await flattenParentsOnce(capture.relay, sources)
-
-  expect(moves).toEqual([
-    { session: idOf(3), from: idOf(2), to: idOf(1) },
-    { session: idOf(4), from: idOf(2), to: idOf(1) },
-  ])
-  expect(await parentsIn(capture)).toEqual(['', idOf(1), idOf(1), idOf(1), ''])
-  expect(saved).toEqual(before)
-  expect(again).toEqual([])
 })
 
 test("a settle mark holds through the session's own work until you prompt it or it starts waiting for you, and an unsettle mark puts the session back in the Inbox, whose settle timer starts again from then", async () => {
@@ -428,7 +387,7 @@ test("a settle mark holds through the session's own work until you prompt it or 
 })
 
 test('an agent a screen showed less than 5 minutes ago stays in the Inbox past its settle time, and the state says when its next timer fires', () => {
-  const facts = { id: idOf(1), lastActivity: hoursAgo(8 * 24), status: '' as const, statusSince: '', turnStartedAt: '', askedAt: '', isFamilyBusy: false }
+  const facts = { id: idOf(1), lastActivity: hoursAgo(8 * 24), parent: '', status: '' as const, statusSince: '', turnStartedAt: '', askedAt: '', isFamilyBusy: false }
   const shared = sharedIn(undefined)
 
   const shownJustNow = stateOf(shared, { ...facts, shownAt: NOW - 60_000 }, NOW)
@@ -444,11 +403,11 @@ test('an agent a screen showed less than 5 minutes ago stays in the Inbox past i
 
 test('a subagent settles an hour after it came back to the Inbox, whatever settleAfterDays says, while an agent waits its days', () => {
   const facts = { lastActivity: hoursAgo(2), status: '' as const, statusSince: '', turnStartedAt: '', askedAt: '', isFamilyBusy: false, shownAt: 0 }
-  const shared = { ...sharedIn(undefined), parents: { [idOf(2)]: idOf(1), [idOf(3)]: idOf(1) }, settleAfterDays: null }
+  const shared = { ...sharedIn(undefined), settleAfterDays: null }
 
-  const agent = stateOf(shared, { ...facts, id: idOf(1) }, NOW)
-  const settled = stateOf(shared, { ...facts, id: idOf(2) }, NOW)
-  const fresh = stateOf(shared, { ...facts, id: idOf(3), lastActivity: hoursAgo(0.5) }, NOW)
+  const agent = stateOf(shared, { ...facts, id: idOf(1), parent: '' }, NOW)
+  const settled = stateOf(shared, { ...facts, id: idOf(2), parent: idOf(1) }, NOW)
+  const fresh = stateOf(shared, { ...facts, id: idOf(3), parent: idOf(1), lastActivity: hoursAgo(0.5) }, NOW)
 
   expect([agent.state, agent.changesAt]).toEqual(['inbox', ''])
   expect([settled.state, settled.since]).toEqual(['settled', hoursAgo(1)])

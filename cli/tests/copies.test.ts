@@ -11,8 +11,6 @@ const id = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(
 const session = (n: number): string => `${String(n).repeat(8)}-0000-4000-8000-000000000000`
 const SOURCE = session(1)
 const COPY = session(2)
-const PARENT = session(3)
-const CHILD = session(4)
 const ALONE = session(5)
 const RESUMED = session(6)
 const line = (uuid: string, parent: string | null, at: string): string => `${JSON.stringify({ type: 'user', uuid, parentUuid: parent, timestamp: at, message: { role: 'user', content: 'go on' } })}\n`
@@ -65,15 +63,14 @@ test('a set of sessions that continue one conversation, one of them a copy Claud
   expect(sets.find(({ kept }) => kept === COPY)?.members.find(({ session }) => session === SOURCE)?.ownAfterCopy).toBe(0)
 })
 
-test("the cleanup moves an archived session's pin, parent and subagents to the session it keeps, and deletes nothing from the shared marks", () => {
-  const shared: Shared = { ...sharedIn(undefined), pinned: { [SOURCE]: '2026-12-01T00:00:00.000Z' }, pinOrder: [SOURCE], parents: { [SOURCE]: PARENT, [CHILD]: SOURCE } }
+test("the cleanup moves an archived session's pin to the session it keeps, and deletes nothing from the shared marks", () => {
+  const shared: Shared = { ...sharedIn(undefined), pinned: { [SOURCE]: '2026-12-01T00:00:00.000Z' }, pinOrder: [SOURCE] }
   const set = { members: [], kept: COPY, archived: [SOURCE], rule: 'merged' as const }
 
   const { shared: moved, moves } = movedToKept(shared, [set], '2026-12-01T06:00:00.000Z')
 
   expect(moved.pinned).toEqual({ [SOURCE]: '2026-12-01T00:00:00.000Z', [COPY]: '2026-12-01T00:00:00.000Z' })
   expect(moved.pinOrder).toEqual([COPY])
-  expect(moved.parents).toEqual({ [SOURCE]: PARENT, [COPY]: PARENT, [CHILD]: PARENT })
   expect(moved.archived).toEqual({ [SOURCE]: { archived: true, at: '2026-12-01T06:00:00.000Z' } })
-  expect(moves.map(({ what }) => what)).toEqual(['pin', `parent ${PARENT}`, `subagent ${CHILD}`, 'archived'])
+  expect(moves.map(({ what }) => what)).toEqual(['pin', 'archived'])
 })

@@ -2150,6 +2150,11 @@ const isGone = (transcripts: readonly TranscriptRow[] | undefined): boolean =>
   transcripts !== undefined && transcripts.every(({ kept }) => kept === 0) && !transcripts.some(({ path }) => existsSync(path))
 
 
+export function parentHere(db: Database, session: string): string {
+  const row = db.query<Pick<SessionRow, 'metadata' | 'entrypoint'>, [string]>('select metadata, entrypoint from sessions where id = ?').get(session)
+  return row === null ? '' : factsOf(row.metadata, row.entrypoint).parent
+}
+
 function indexOf(db: Database): IndexedSession[] {
   const transcripts = transcriptsIn(db)
   return db
