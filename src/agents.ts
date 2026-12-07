@@ -1,5 +1,5 @@
 import { tool } from '../node_modules/@cmodjs/core/jobs/tool.js'
-import { device, Prompt, Session, sessions, type Mod } from '../node_modules/@cmodjs/core/mod.js'
+import { device, Prompt, Session, SessionId, sessions, type Mod } from '../node_modules/@cmodjs/core/mod.js'
 import { askProgram } from './program.js'
 import type { AnyhostState, Machines } from './state.js'
 
@@ -140,7 +140,7 @@ export function agentTools(mod: Mod<AnyhostState>) {
       execute: async ({ agent, text }) => {
         const { agents, projectNames } = await listNow()
         const reached = found(agents, agent)
-        const { id: mail } = await (await sessions.get(reached.id)).send({ type: Prompt, text, as: Session })
+        const { id: mail } = await (await sessions.get(SessionId.parse(reached.id))).send({ type: Prompt, text, as: Session })
         const { id, title, machine, holder, state, status } = reached
         return { agent: id, title, project: projectOf(reached, projectNames ?? {}), machine: holder || machine, state, status, startsTurn: STARTS_TURN.has(status), mail }
       },
@@ -265,7 +265,7 @@ export function agentTools(mod: Mod<AnyhostState>) {
         const [agents, here] = await Promise.all([agentsNow(), device.read()])
         const source = found(agents, agent)
         if ((source.holder || source.machine) !== here.name) return await askProgram<{ readonly session: string; readonly machine: string }>(mod, '/agents/fork', { session: source.id, at: at ?? '', prompt, sender: sessions.current.id })
-        const task = await (await sessions.get(source.id)).startTask({ prompt, title, isBackground: true, fork: at === undefined ? true : { at } })
+        const task = await (await sessions.get(SessionId.parse(source.id))).startTask({ prompt, title, isBackground: true, fork: at === undefined ? true : { at } })
         return { session: task.id, machine: here.name }
       },
     }),

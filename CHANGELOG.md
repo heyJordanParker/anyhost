@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.49] - 2026-12-07
+
+### Changed
+- anyhost runs on cmod 16, which gives every session id its own type and names each session's harness and process. anyhost needs cmod 16.0.0 or later.
+
 ## [0.11.48] - 2026-12-07
 
 ### Changed

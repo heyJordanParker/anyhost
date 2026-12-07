@@ -1,3 +1,41 @@
+// node_modules/@cmodjs/core/ids.js
+var idText = /^\S{1,128}$/;
+function idOf(name) {
+  const is = (value) => typeof value === "string" && idText.test(value);
+  return {
+    is,
+    parse: (value) => {
+      if (!is(value))
+        throw new Error(`${String(JSON.stringify(value))} is no ${name}: an id is 1 to 128 characters with no spaces.`);
+      return value;
+    }
+  };
+}
+function serialOf(name) {
+  const is = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  return {
+    is,
+    parse: (value) => {
+      const number = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+      if (!is(number))
+        throw new Error(`${String(JSON.stringify(value))} is no ${name}: it is a whole number from 0.`);
+      return number;
+    }
+  };
+}
+var SessionId = idOf("SessionId");
+var AgentId = idOf("AgentId");
+var MessageId = idOf("MessageId");
+var DeviceId = idOf("DeviceId");
+var HarnessId = idOf("HarnessId");
+var NativeId = idOf("NativeId");
+function nativeOf(harness, session) {
+  return { harness, id: NativeId.parse(session) };
+}
+var MailId = serialOf("MailId");
+var noSession = "";
+var unsavedTask = "";
+
 // node_modules/@cmodjs/core/hotkeys.js
 var hotkeyName = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 var comboShape = /^(?:(?:ctrl|alt|shift|meta)\+){1,2}(?:[a-z0-9]|f(?:[1-9]|1[0-2])|tab|enter|escape|space|backspace|delete|up|down|left|right|home|end|pageup|pagedown|[`\-=[\]\\;',./])$/;
@@ -296,7 +334,7 @@ function readHotkeys(hotkeys) {
     throw new Error(`package.json "cmod.hotkeys" is not a map of hotkeys to their title and optional default combo. ${fix}`);
   return { hotkeys: checkHotkeys('package.json "cmod"', hotkeys) };
 }
-var coreVersion = "12.0.0";
+var coreVersion = "16.0.0";
 var oldestCmodVersion = "10.0.0";
 function hotkeyCommand(mod, hotkey) {
   return `${mod}--${hotkey}`;
@@ -404,7 +442,7 @@ function isAtLeast(version, minimum) {
 function isObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-var claudeCodeHarness = "claude-code";
+var claudeCodeHarness = HarnessId.parse("claude-code");
 var modNamePattern = /^[a-z][a-z0-9-]*$/;
 var metadataLimit = 262144;
 var settingCommands = { title: "rename", color: "color" };
@@ -2593,7 +2631,7 @@ var loadedMethod = "cmod:isLoaded";
 async function answerCall(name, api, e) {
   const method = Object.hasOwn(api, e.method) ? api[e.method] : undefined;
   if (method === undefined)
-    return { deny: `${name} has no method ${e.method}.` };
+    return { deny: noMethod(name, e.method) };
   try {
     return { value: await method(e.input) };
   } catch (error) {
@@ -2617,12 +2655,18 @@ function answeringOwnCalls(claude, router) {
   const call = async (input) => {
     if (input.to !== name)
       return claude.cmod.call(input);
-    const answer = await router.dispatch("cmod.call", { ...input, caller: name }, async () => ({ deny: `${name} has no method ${input.method}.` }));
+    const answer = await router.dispatch("cmod.call", { ...input, caller: name }, async () => ({ deny: noMethod(name, input.method) }));
     if (answer.deny !== undefined)
       throw new Error(answer.deny);
     return answer.value;
   };
   return { ...claude, cmod: { call } };
+}
+function noMethod(name, method) {
+  return `${name} has no method ${method}.`;
+}
+function isNoMethod(name, method, error) {
+  return messageOf(error).endsWith(noMethod(name, method));
 }
 function stillInstalling(name) {
   return `${name} is installing. Try again when it's ready.`;
@@ -2776,7 +2820,7 @@ function storedDevice(text) {
     return;
   const { id, name, os, arch } = value;
   const isDevice = typeof id === "string" && machineId.test(id) && typeof name === "string" && Object.values(systems).includes(os) && Object.values(machines).includes(arch);
-  return isDevice ? { id, name, os, arch } : undefined;
+  return isDevice ? { id: DeviceId.parse(id), name, os, arch } : undefined;
 }
 async function measureDevice(claude) {
   const output = async (argv) => {
@@ -2793,12 +2837,12 @@ async function measureDevice(claude) {
   if (arch === undefined)
     throw new Error(`cmod reads the device of arm64 and x64 computers, and this one is ${machine}.`);
   if (os === "linux")
-    return { id: await appSpecific(await linuxMachineId(claude.fs)), name: node, os, arch };
+    return { id: DeviceId.parse(await appSpecific(await linuxMachineId(claude.fs))), name: node, os, arch };
   const [platform, name] = await Promise.all([output(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]), output(["scutil", "--get", "LocalHostName"])]);
   const uuid = platformUuid.exec(platform)?.[1];
   if (uuid === undefined)
     throw new Error("cmod could not read this computer: ioreg -rd1 -c IOPlatformExpertDevice names no IOPlatformUUID.");
-  return { id: await appSpecific(uuid.replaceAll("-", "").toLowerCase()), name, os, arch };
+  return { id: DeviceId.parse(await appSpecific(uuid.replaceAll("-", "").toLowerCase())), name, os, arch };
 }
 async function linuxMachineId(fs) {
   for (const path of machineIdFiles) {
@@ -2824,6 +2868,29 @@ async function hmacSha256(key, message) {
 }
 function bytesOf(hex) {
   return Uint8Array.from(hex.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));
+}
+
+// node_modules/@cmodjs/core/runtime/claude-code-process.js
+var processOfWords = { busy: "running", waiting: "waiting", idle: "ready" };
+function claudeCodeProcess(words, told = {}) {
+  const hasBackgroundWork = told.hasBackgroundWork === true;
+  if (words === undefined)
+    return { status: "starting", hasBackgroundWork };
+  if (words !== "shell")
+    return { status: processOfWords[words], hasBackgroundWork };
+  return told.status === "idle" ? { status: "ready", hasBackgroundWork: true } : { status: "running", hasBackgroundWork };
+}
+function processStatusOf({ process, status }) {
+  if (process?.status !== undefined)
+    return { status: process.status, hasBackgroundWork: process.hasBackgroundWork === true };
+  return claudeCodeProcess(status, process?.hasBackgroundWork === undefined ? {} : { hasBackgroundWork: process.hasBackgroundWork });
+}
+function processOf(data) {
+  if (data.process === undefined)
+    return;
+  const { pid, startedAt } = data.process;
+  const since = data.process.statusSince ?? data.statusSince;
+  return { pid, startedAt, ...processStatusOf(data), ...since === undefined ? {} : { statusSince: since } };
 }
 
 // node_modules/@cmodjs/core/runtime/router.js
@@ -4474,7 +4541,8 @@ function harnessOf(task) {
 function subagentTranscript(sessionTranscript, task) {
   return sessionTranscript?.endsWith(".jsonl") === true ? `${sessionTranscript.slice(0, -".jsonl".length)}/subagents/agent-${task}.jsonl` : undefined;
 }
-var sessionFields = { id: true, title: true, color: true, project: true, cwd: true, transcriptPath: true, model: true, harness: true, parent: true, isHeadless: true, metadata: true, startedAt: true, lastAt: true, forkedFrom: true, isRunning: true, agentType: true, visitedAt: true, device: true, status: true, statusSince: true, process: true, waitingFor: true, contextPercent: true, lastTurn: true, openCall: true };
+var sessionFields = { id: true, title: true, color: true, project: true, cwd: true, model: true, parent: true, isHeadless: true, metadata: true, startedAt: true, lastAt: true, forkedFrom: true, isRunning: true, agentType: true, visitedAt: true, device: true, waitingFor: true, lastTurn: true, openCall: true };
+var claudeCodeFields = ["transcriptPath", "contextPercent"];
 async function usageOf(claude) {
   const [model, usage] = await Promise.all([claude.session.model(), claude.session.usage()]);
   const { tokens, window, percent } = usage.context;
@@ -4500,6 +4568,9 @@ function payloadOf(change) {
 function isHeardBy(event, matcher, change) {
   const named = change.type === Message ? event === Message || event === change.message.type : event === change.type;
   return named && (matcher === undefined || matches(payloadOf(change), matcher));
+}
+function ownedSession(data) {
+  return data.id === unsavedTask ? noSession : SessionId.parse(data.id);
 }
 function taskOfChange(change) {
   if (change.type === Message)
@@ -4557,8 +4628,8 @@ function createSessionsClient({ name, claude, report, hookOn, routeOn, permissio
   const parents = new Map;
   const readingParents = new Map;
   const known = new Map;
-  let current = { id: "", title: "", project: "", cwd: "", model: "", harness: claudeCodeHarness, isHeadless: false, metadata: {}, startedAt: "", lastAt: "", isRunning: true };
-  let told = { session: "" };
+  let current = { id: noSession, title: "", project: "", cwd: "", model: "", harness: claudeCodeHarness, isHeadless: false, metadata: {}, startedAt: "", lastAt: "", isRunning: true };
+  let told = { session: noSession };
   let described;
   const ownOnly = (method) => new Error(`${name}: ${method} works only in a mod's own session.`);
   const colored = ({ color: _color, ...data }) => told.session === data.id && told.color !== undefined ? { ...data, color: told.color } : data;
@@ -4729,7 +4800,7 @@ function createSessionsClient({ name, claude, report, hookOn, routeOn, permissio
     };
   };
   const taskOf = (session, data) => {
-    const record = data.isBackground === true ? { session: data.id } : { session, task: data.id };
+    const record = data.isBackground === true ? { session: ownedSession(data) } : { session, task: data.id };
     return {
       id: data.id,
       title: data.title,
@@ -4799,7 +4870,15 @@ function createSessionsClient({ name, claude, report, hookOn, routeOn, permissio
     const where = () => owned === undefined ? { session: id() } : { session: owned.session, task: owned.task };
     const turnsOf = async (options = {}) => (await call(conversationMethods.turns, { ...where(), ...options })).map((turn) => turnOf(where(), turn));
     const contextsOf = async () => (await call(conversationMethods.contexts, where())).map((context) => contextOf(where(), context));
-    const data = Object.defineProperties({}, Object.fromEntries(Object.keys(sessionFields).map((key) => [key, { get: () => read()[key], enumerable: true, configurable: true }])));
+    const isClaudeCode = read().harness === claudeCodeHarness;
+    const field = (get) => ({ get, enumerable: true, configurable: true });
+    const data = Object.defineProperties({}, {
+      ...Object.fromEntries(Object.keys(sessionFields).map((key) => [key, field(() => read()[key])])),
+      ...isClaudeCode ? Object.fromEntries(claudeCodeFields.map((key) => [key, field(() => read()[key])])) : {},
+      native: field(() => nativeOf(read().harness, read().id)),
+      process: field(() => processOf(read())),
+      settings: field(() => read().settings ?? {})
+    });
     const session = Object.assign(data, {
       search: (text, matcher) => recordPart(scope()).search(text, matcher),
       ...hears ? eventMethods(scope, true) : {},
@@ -4883,8 +4962,7 @@ function createSessionsClient({ name, claude, report, hookOn, routeOn, permissio
         return { runs: isTurning ? "afterTurn" : "now" };
       },
       mail: (options = {}) => call(conversationMethods.mail, { session: id(), ...options }),
-      reloadPlugins: () => act(id(), "reloadPlugins", null),
-      reloadSkills: () => act(id(), "reloadSkills", null),
+      ...isClaudeCode ? { reloadPlugins: () => act(id(), "reloadPlugins", null), reloadSkills: () => act(id(), "reloadSkills", null) } : {},
       restart: () => act(id(), "restart", null),
       callTool: async (toolCall) => await withFiles(await act(id(), "callTool", toolCall))
     });
@@ -4894,7 +4972,7 @@ function createSessionsClient({ name, claude, report, hookOn, routeOn, permissio
     const isBackground = data.isBackground === true;
     const transcriptPath = isBackground ? known.get(data.id)?.transcriptPath : subagentTranscript(parent?.transcriptPath, data.id);
     return sessionOf(() => ({
-      id: data.id,
+      id: ownedSession(data),
       title: data.title,
       project: parent?.project ?? "",
       ...data.agentType === undefined ? {} : { agentType: data.agentType },
@@ -5040,7 +5118,7 @@ function createSessionsClient({ name, claude, report, hookOn, routeOn, permissio
       known.set(data.id, data);
       return sessionOf(() => known.get(data.id) ?? data, undefined, false, false);
     }
-    current = { ...current, title: current.title || data.title, device: data.device };
+    current = { ...current, title: current.title || data.title, device: data.device, ...data.settings === undefined ? {} : { settings: data.settings } };
     return currentSession;
   };
   return {
@@ -5183,7 +5261,7 @@ async function spawnTask(claude, task, forkedFrom) {
     throw new Error(`Claude Code refused the task: ${started.deny}`);
   if (started.agentId === undefined)
     throw new Error("Claude Code answered without starting a task.");
-  return { id: started.agentId, title: task.title, ...forkedFrom === undefined ? { agentType: agentType ?? "general-purpose" } : { forkedFrom }, model: started.model, openedBy: "", openedAt: new Date().toISOString() };
+  return { id: AgentId.parse(started.agentId), title: task.title, ...forkedFrom === undefined ? { agentType: agentType ?? "general-purpose" } : { forkedFrom }, model: started.model, openedBy: "", openedAt: new Date().toISOString() };
 }
 function processPayloadOf(named, input) {
   const fields = recordOf(input);
@@ -8163,7 +8241,7 @@ function createLifecycle(definition, permissionRoutes = () => {
     heldListens.clear();
     for (const call of held) {
       const failed = (error) => void toastFailure({ id: `listens:${String(call.caller)}`, message: `${String(call.caller)} hears nothing from this session`, error });
-      activeRouter.dispatch("cmod.call", call, async () => ({ deny: `${definition.name} has no method ${call.method}.` })).then((answer) => ("deny" in answer) ? failed(new Error(answer.deny)) : undefined, failed);
+      activeRouter.dispatch("cmod.call", call, async () => ({ deny: noMethod(definition.name, call.method) })).then((answer) => ("deny" in answer) ? failed(new Error(answer.deny)) : undefined, failed);
     }
     runtime.claude.ui.invalidate("ui.render");
     runSteps(active.mod).catch((error) => toastFailure({ id: "cmod:steps", message: "Its installer stopped", error, isCritical: true }));
@@ -8539,7 +8617,7 @@ async function createMod(definition, runtime) {
   const announce = (feature) => {
     added.push(feature);
   };
-  const [session, root, startCwd, home, configHome, cacheHome] = await Promise.all([claude.session.id(), claude.session.root(), claude.session.cwd(), claude.env.home(), claude.env.configHome(), claude.env.cacheHome()]);
+  const [session, root, startCwd, home, configHome, cacheHome] = await Promise.all([claude.session.id().then(SessionId.parse), claude.session.root(), claude.session.cwd(), claude.env.home(), claude.env.configHome(), claude.env.cacheHome()]);
   const configRoot = configHome ?? (home === undefined ? undefined : `${home}/.claude`);
   const places = { home, configRoot, projectRoot: () => modState.root };
   const files = createModFiles({ name: definition.name, claude, places, report });
@@ -8569,7 +8647,7 @@ async function createMod(definition, runtime) {
       return;
     try {
       const parent = await claude.cmod.call({ to: cmodPluginName, method: "forkParent", input: null });
-      return typeof parent === "string" ? parent : undefined;
+      return SessionId.is(parent) ? parent : undefined;
     } catch (error) {
       claude.ui.warn("fork:values", `${definition.name} starts without the session values of the conversation it was forked from: ${messageOf(error)}`);
       return;
@@ -8845,13 +8923,13 @@ async function createMod(definition, runtime) {
     agentType = e.agent_id === undefined ? e.agent_type : agentType;
     const previous = followed?.id;
     if (e.source === "fork" && previous !== undefined && previous !== e.session_id)
-      forkedFrom = previous;
+      forkedFrom = SessionId.parse(previous);
     else if (e.session_id !== previous) {
       forkedFrom = undefined;
       parentAsked = undefined;
     }
     hasEarlierPrompts = e.source !== "startup" && e.source !== "clear";
-    await followCurrent(e.session_id, e.session_title).catch((error) => report({ id: "cmod:current", message: "Kept the details of the session from before", error }));
+    await followCurrent(SessionId.parse(e.session_id), e.session_title).catch((error) => report({ id: "cmod:current", message: "Kept the details of the session from before", error }));
     await modState.switchSession(e.session_id, e.source, e.transcript_path).catch((error) => {
       report({ id: "cmod:session", message: `Kept its session values from before the ${e.source}`, error });
     });
@@ -8863,7 +8941,7 @@ async function createMod(definition, runtime) {
     if (e.session_id !== await claude.session.id())
       return next(e);
     const isPerson = e.source === undefined || e.source === "user" || e.source === "sdk";
-    await followCurrent(e.session_id, e.session_title || (isPerson && !hasEarlierPrompts && client.sessions.current.title === "" ? firstLine(e.prompt) : undefined)).catch((error) => report({ id: "cmod:current", message: "Kept the details of the session from before", error }));
+    await followCurrent(SessionId.parse(e.session_id), e.session_title || (isPerson && !hasEarlierPrompts && client.sessions.current.title === "" ? firstLine(e.prompt) : undefined)).catch((error) => report({ id: "cmod:current", message: "Kept the details of the session from before", error }));
     return next(e);
   });
   for (const event of ["classic.PostToolUse", "classic.PostToolUseFailure"]) {
@@ -8906,7 +8984,7 @@ async function createMod(definition, runtime) {
     if (told.session === "" || to === cmodPluginName)
       return;
     claude.clock.after(0, () => void claude.cmod.call({ to, method: conversationMethods.sessionColor, input: told }).catch((error) => {
-      if (!isStillInstalling(to, error))
+      if (!isStillInstalling(to, error) && !isNoMethod(to, conversationMethods.sessionColor, error))
         claude.ui.warn("color:tell", `cmod: ${to} did not hear the session's color: ${messageOf(error)}`);
     }));
   };
@@ -8919,7 +8997,7 @@ async function createMod(definition, runtime) {
     if (told === undefined || to === cmodPluginName)
       return;
     claude.clock.after(0, () => void claude.cmod.call({ to, method: conversationMethods.sessionMetadata, input: told }).catch((error) => {
-      if (!isStillInstalling(to, error))
+      if (!isStillInstalling(to, error) && !isNoMethod(to, conversationMethods.sessionMetadata, error))
         claude.ui.warn("metadata:tell", `cmod: ${to} did not hear the session's metadata: ${messageOf(error)}`);
     }));
   };
@@ -9622,7 +9700,7 @@ function resultOf2(value) {
   return JSON.stringify(value);
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-Q3GxPH/release/src/program.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-cxT8vv/release/src/program.ts
 var READY_MS = 1e4;
 var FOLLOW_MS = 1000;
 var programs = new WeakMap;
@@ -9662,7 +9740,7 @@ async function askProgram(mod, path, body) {
   return read;
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-Q3GxPH/release/src/agents.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-cxT8vv/release/src/agents.ts
 var AGENT = { type: "string", description: "The agent id, or its first 8 characters." };
 var WAKES = "An idle agent takes the message at once, works, and rests again on its own.";
 var STARTS_TURN = new Set(["", "idle"]);
@@ -9776,7 +9854,7 @@ function agentTools(mod) {
       execute: async ({ agent, text }) => {
         const { agents, projectNames } = await listNow();
         const reached = found(agents, agent);
-        const { id: mail } = await (await sessions.get(reached.id)).send({ type: Prompt, text, as: Session });
+        const { id: mail } = await (await sessions.get(SessionId.parse(reached.id))).send({ type: Prompt, text, as: Session });
         const { id, title, machine, holder, state, status } = reached;
         return { agent: id, title, project: projectOf(reached, projectNames ?? {}), machine: holder || machine, state, status, startsTurn: STARTS_TURN.has(status), mail };
       }
@@ -9897,7 +9975,7 @@ function agentTools(mod) {
         const source = found(agents, agent);
         if ((source.holder || source.machine) !== here.name)
           return await askProgram(mod, "/agents/fork", { session: source.id, at: at ?? "", prompt, sender: sessions.current.id });
-        const task = await (await sessions.get(source.id)).startTask({ prompt, title, isBackground: true, fork: at === undefined ? true : { at } });
+        const task = await (await sessions.get(SessionId.parse(source.id))).startTask({ prompt, title, isBackground: true, fork: at === undefined ? true : { at } });
         return { session: task.id, machine: here.name };
       }
     }),
@@ -9910,7 +9988,7 @@ function agentTools(mod) {
   ];
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-Q3GxPH/release/src/connect.tsx
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-cxT8vv/release/src/connect.tsx
 var CONNECT_WAIT_MS = 15000;
 var pause = (mod, ms) => new Promise((resolve) => void mod.after(ms, resolve));
 function follow(mod) {
@@ -10060,12 +10138,12 @@ function ConnectingView({ mod, connecting }) {
   }, connecting.error));
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-Q3GxPH/release/src/state.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-cxT8vv/release/src/state.ts
 var initialState = {
   memory: { connecting: null, isFollowing: false, joined: null, joining: null, relayState: null, machines: null, isAdding: false, removing: null, problem: null }
 };
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-Q3GxPH/release/src/views/machines.tsx
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-cxT8vv/release/src/views/machines.tsx
 function momentOf(iso) {
   const at = new Date(iso);
   const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -10199,7 +10277,7 @@ function MachineList({ mod, machines, removing }) {
   }, "[Cancel]"))))));
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-Q3GxPH/release/src/mod.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-cxT8vv/release/src/mod.ts
 var MACHINES_EVERY_MS = 1e4;
 var MOVING = new Set(["waiting", "uploading", "moving"]);
 var anyhost = defineMod({
@@ -10356,7 +10434,7 @@ var anyhost = defineMod({
   }
 });
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-Q3GxPH/release/hooks/register.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-cxT8vv/release/hooks/register.ts
 function register(addHook, options) {
   registerMod(addHook, anyhost, options);
 }
