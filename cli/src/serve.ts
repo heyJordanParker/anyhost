@@ -1668,12 +1668,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           await offSession(session)
           await tell(capture, session, { text: '', keys: [], lines: 0, sender: '', sleep: true }, mover)
         },
-        fork: async (session, { prompt, title, at = '' }, { caller = '' } = {}) => {
-          await offSession(session)
-          const forked = await forkAgent(capture, session, at, mover)
-          await tell(capture, forked.session, { text: prompt, keys: [], lines: 0, sender: caller }, mover)
-          return { id: forked.session, title, openedBy: caller, openedAt: new Date().toISOString(), forkedFrom: session }
-        },
         startTask: async (session, { prompt, title, cwd = '', device: named }, { caller = '' } = {}) => {
           const target = isJoined() ? (await machinesForList()).devices.find(({ id, name }) => id === named || name === named) : undefined
           if (target === undefined || target.id === device.id || relay.connectedMachines().some(({ id }) => id === target.id)) throw new NotHeld(session)
