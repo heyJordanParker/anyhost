@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.47] - 2026-12-07
+
+### Fixed
+- A card's subagents list the ones that wait on you first, then the ones running, then the rest by their latest activity. Before, they sorted by when each one's state began, so an agent working for 24 minutes listed below agents that finished since.
+- Show more under a card's subagents folds again when you close that card's subagents. It now holds per card and only until the pane restarts, so no card opens with every finished subagent listed.
+
 ## [0.11.46] - 2026-12-06
 
 ### Added

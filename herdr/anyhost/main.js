@@ -180,8 +180,9 @@ const MOTION_MOST = 40;
 const FILTER_BODY_MOST = 460;
 const CARD_HEIGHT = UI.space.xs * 2 + UI.height.inline * 3;
 const SUBAGENT_HEIGHT = UI.space.xs * 2 + UI.height.inline * 2;
-const ALL_SUBAGENTS = "allSubagents";
 const LISTED_SUBAGENTS = new Set(["working", "inbox"]);
+const subagentRankOf = (r) => (r.state === "blocked" && !r.isOffline ? 0 : isRunning(r.state) ? 1 : 2);
+const bySubagentRank = (a, b) => subagentRankOf(a) - subagentRankOf(b) || byRecent(a, b) || byKey(a, b);
 const byStateSince = (a, b) => b.stateSinceMs - a.stateSinceMs || byKey(a, b);
 const WORKING_SHELF = "sidebarWorkingShelfEnabled";
 const RESTING_WORDS = { snoozed: "Snoozed", settled: "Settled", archived: "Archived" };
@@ -1721,7 +1722,7 @@ export default class Anyhost extends View {
   }
 
   readPreferences() {
-    const seen = JSON.stringify(this.view === "board" ? [preference("groupBy", "stage")] : [entriesOf("shelves"), entriesOf("unfolded"), preference(ALL_SUBAGENTS, false)]);
+    const seen = JSON.stringify(this.view === "board" ? [preference("groupBy", "stage")] : [entriesOf("shelves"), entriesOf("unfolded")]);
     if (seen === this.preferencesSeen) return false;
     const isFirst = this.preferencesSeen === undefined;
     this.preferencesSeen = seen;
@@ -2368,6 +2369,7 @@ export default class Anyhost extends View {
     this.departing = new Map();
     this.laid = null;
     this.unfolded = new Set(Object.keys(entriesOf("unfolded")));
+    this.revealed = new Set();
     this.shelfShown = {};
     this.frozen = null;
     this.isPointerIn = false;
@@ -3297,12 +3299,12 @@ export default class Anyhost extends View {
   }
 
   subsOf(r, model, root = r) {
-    const isAll = preference(ALL_SUBAGENTS, false) === true;
+    const isAll = this.revealed.has(r.key);
     const family = (model.childrenOf.get(r.key) ?? []).filter((c) => !c.deleted || r.deleted);
     const resting = family.filter((c) => !LISTED_SUBAGENTS.has(c.placed)).length;
     const children = family
       .filter((c) => isAll || LISTED_SUBAGENTS.has(c.placed))
-      .sort(byStateSince)
+      .sort(bySubagentRank)
       .map((c) => {
         const subs = this.subsOf(c, model, root);
         return { id: `ah-child-${c.key}`, row: c, subs, height: SUBAGENT_HEIGHT + subs.height, open: (cx) => this.showSubagent(cx, root, c) };
@@ -3315,7 +3317,7 @@ export default class Anyhost extends View {
           open: () => run(model.statusOf.has(k.address) ? "pane.focus" : "terminal.peek", { terminal: k.address }),
         }))
       : [];
-    const reveal = resting === 0 ? [] : [{ id: `ah-reveal-${r.key}`, reveal: isAll ? "Show fewer" : `Show ${resting} more`, isAll, height: UI.height.row }];
+    const reveal = resting === 0 ? [] : [{ id: `ah-reveal-${r.key}`, key: r.key, reveal: isAll ? "Show fewer" : `Show ${resting} more`, isAll, height: UI.height.row }];
     const rows = [...children, ...kids, ...reveal];
     const isFolded = family.length + kids.length > 0;
     const isOpen = isFolded && this.unfolded.has(r.key);
@@ -3356,7 +3358,12 @@ export default class Anyhost extends View {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        if (!this.unfolded.delete(r.key)) this.unfolded.add(r.key);
+        const conceal = (key) => {
+          this.revealed.delete(key);
+          for (const c of this.model.childrenOf.get(key) ?? []) conceal(c.key);
+        };
+        if (this.unfolded.delete(r.key)) conceal(r.key);
+        else this.unfolded.add(r.key);
         preferEntry("unfolded", r.key, this.unfolded.has(r.key) ? true : null);
         this.act((cx) => this.redrawList(cx));
       })
@@ -3368,7 +3375,7 @@ export default class Anyhost extends View {
   subRows(ctx, subs, depth = 0) {
     const { t, shown } = ctx;
     return subs.rows.flatMap((s) => {
-      if (s.reveal) return [this.reveal(t, s.id, s.isAll ? `${OWN}/chevron-up` : "chevron-down", s.reveal, () => prefer(ALL_SUBAGENTS, s.isAll ? null : true)).pl(UI.space.sm + depth * UI.space.lg)];
+      if (s.reveal) return [this.reveal(t, s.id, s.isAll ? `${OWN}/chevron-up` : "chevron-down", s.reveal, () => void (this.revealed.delete(s.key) || this.revealed.add(s.key))).pl(UI.space.sm + depth * UI.space.lg)];
       const r = s.row;
       const isFaded = r !== undefined && recedes(r, Boolean(r.address) && (r.address === shown || r.views.includes(shown)));
       const lead = r !== undefined ? this.harnessIcon(t, r) : (this.programIcon(s.kid.program, t.dim) ?? div().size(UI.icon.body).flex_none());
