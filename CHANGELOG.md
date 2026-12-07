@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.11.48] - 2026-12-07
+
+### Changed
+- anyhost runs on cmod 12. fork_agent forks an agent this machine holds as cmod 12 forks one, as a task this agent starts, and cmod no longer asks anyhost to fork a session of a machine that is off, as cmod 12 forks only on the machine that holds the session.
+
 ## [0.11.47] - 2026-12-07
 
 ### Fixed

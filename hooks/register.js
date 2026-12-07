@@ -296,7 +296,7 @@ function readHotkeys(hotkeys) {
     throw new Error(`package.json "cmod.hotkeys" is not a map of hotkeys to their title and optional default combo. ${fix}`);
   return { hotkeys: checkHotkeys('package.json "cmod"', hotkeys) };
 }
-var coreVersion = "11.1.0";
+var coreVersion = "12.0.0";
 var oldestCmodVersion = "10.0.0";
 function hotkeyCommand(mod, hotkey) {
   return `${mod}--${hotkey}`;
@@ -3062,7 +3062,8 @@ function locatingPrograms(claude) {
           const ready = waiting(request.argv);
           const spawn = () => claude.process.spawn({ ...request, argv: located(request.argv) });
           return ready === undefined ? spawn() : spawnedAfter(ready, spawn);
-        }
+        },
+        hookEnv: () => claude.process.hookEnv()
       }
     },
     waitFor(download) {
@@ -4473,7 +4474,7 @@ function harnessOf(task) {
 function subagentTranscript(sessionTranscript, task) {
   return sessionTranscript?.endsWith(".jsonl") === true ? `${sessionTranscript.slice(0, -".jsonl".length)}/subagents/agent-${task}.jsonl` : undefined;
 }
-var sessionFields = { id: true, title: true, color: true, project: true, cwd: true, transcriptPath: true, model: true, harness: true, parent: true, isHeadless: true, metadata: true, startedAt: true, lastAt: true, forkedFrom: true, isRunning: true, agentType: true, visitedAt: true, device: true, status: true, waitingFor: true, contextPercent: true, lastTurn: true, openCall: true };
+var sessionFields = { id: true, title: true, color: true, project: true, cwd: true, transcriptPath: true, model: true, harness: true, parent: true, isHeadless: true, metadata: true, startedAt: true, lastAt: true, forkedFrom: true, isRunning: true, agentType: true, visitedAt: true, device: true, status: true, statusSince: true, process: true, waitingFor: true, contextPercent: true, lastTurn: true, openCall: true };
 async function usageOf(claude) {
   const [model, usage] = await Promise.all([claude.session.model(), claude.session.usage()]);
   const { tokens, window, percent } = usage.context;
@@ -4845,7 +4846,18 @@ function createSessionsClient({ name, claude, report, hookOn, routeOn, permissio
     const started = (starting) => startedBy(id(), starting);
     const named = (task) => task.metadata === undefined ? task : { ...task, metadata: withMetadataEntry({}, name, task.metadata) };
     return Object.assign(session, {
-      startTask: (task) => started(task.isBackground === true || task.device !== undefined || harnessOf(task) !== claudeCodeHarness ? act(id(), "startBackgroundTask", named(task)) : isHere() ? spawnTask(claude, task) : act(id(), "startTask", task)),
+      startTask: (task) => {
+        if (task.fork !== undefined) {
+          const { fork, ...rest } = task;
+          const forked = fork === true ? rest : { ...rest, at: fork.at };
+          if (isHere() && task.isBackground !== true && fork === true)
+            return started(spawnTask(claude, rest, current.id));
+          if (!isHere() && task.isBackground === true && current.id !== "")
+            return startedBy(current.id, act(current.id, "forkSession", { ...named(forked), source: id() }));
+          return started(act(id(), "fork", named(forked)));
+        }
+        return started(task.isBackground === true || task.device !== undefined || harnessOf(task) !== claudeCodeHarness ? act(id(), "startBackgroundTask", named(task)) : isHere() ? spawnTask(claude, task) : act(id(), "startTask", task));
+      },
       update: async (changes) => {
         try {
           updateOf(changes);
@@ -4861,13 +4873,6 @@ function createSessionsClient({ name, claude, report, hookOn, routeOn, permissio
           redescribe(told);
         else
           relist(told);
-      },
-      fork: (task) => {
-        if (isHere() && task.isBackground !== true && task.at === undefined)
-          return started(spawnTask(claude, task, current.id));
-        if (!isHere() && task.isBackground === true && current.id !== "")
-          return startedBy(current.id, act(current.id, "forkSession", { ...named(task), source: id() }));
-        return started(act(id(), "fork", named(task)));
       },
       delete: async () => {
         await act(id(), "delete", null);
@@ -9083,7 +9088,8 @@ async function startMod($, eventInput, passOn) {
     },
     process: {
       run: (argv, init) => $.process.run(argv, init),
-      spawn: (request) => $.process.spawn(request)
+      spawn: (request) => $.process.spawn(request),
+      hookEnv: () => $.process.hookEnv()
     },
     fs: {
       read: (path) => $.fs.read(path),
@@ -9616,7 +9622,7 @@ function resultOf2(value) {
   return JSON.stringify(value);
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-Du6vGE/release/src/program.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-Q3GxPH/release/src/program.ts
 var READY_MS = 1e4;
 var FOLLOW_MS = 1000;
 var programs = new WeakMap;
@@ -9656,7 +9662,7 @@ async function askProgram(mod, path, body) {
   return read;
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-Du6vGE/release/src/agents.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-Q3GxPH/release/src/agents.ts
 var AGENT = { type: "string", description: "The agent id, or its first 8 characters." };
 var WAKES = "An idle agent takes the message at once, works, and rests again on its own.";
 var STARTS_TURN = new Set(["", "idle"]);
@@ -9891,7 +9897,7 @@ function agentTools(mod) {
         const source = found(agents, agent);
         if ((source.holder || source.machine) !== here.name)
           return await askProgram(mod, "/agents/fork", { session: source.id, at: at ?? "", prompt, sender: sessions.current.id });
-        const task = await (await sessions.get(source.id)).fork({ prompt, title, isBackground: true, ...at === undefined ? {} : { at } });
+        const task = await (await sessions.get(source.id)).startTask({ prompt, title, isBackground: true, fork: at === undefined ? true : { at } });
         return { session: task.id, machine: here.name };
       }
     }),
@@ -9904,7 +9910,7 @@ function agentTools(mod) {
   ];
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-Du6vGE/release/src/connect.tsx
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-Q3GxPH/release/src/connect.tsx
 var CONNECT_WAIT_MS = 15000;
 var pause = (mod, ms) => new Promise((resolve) => void mod.after(ms, resolve));
 function follow(mod) {
@@ -10054,12 +10060,12 @@ function ConnectingView({ mod, connecting }) {
   }, connecting.error));
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-Du6vGE/release/src/state.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-Q3GxPH/release/src/state.ts
 var initialState = {
   memory: { connecting: null, isFollowing: false, joined: null, joining: null, relayState: null, machines: null, isAdding: false, removing: null, problem: null }
 };
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-Du6vGE/release/src/views/machines.tsx
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-Q3GxPH/release/src/views/machines.tsx
 function momentOf(iso) {
   const at = new Date(iso);
   const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -10193,7 +10199,7 @@ function MachineList({ mod, machines, removing }) {
   }, "[Cancel]"))))));
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-Du6vGE/release/src/mod.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-Q3GxPH/release/src/mod.ts
 var MACHINES_EVERY_MS = 1e4;
 var MOVING = new Set(["waiting", "uploading", "moving"]);
 var anyhost = defineMod({
@@ -10350,7 +10356,7 @@ var anyhost = defineMod({
   }
 });
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-Du6vGE/release/hooks/register.ts
+// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-Q3GxPH/release/hooks/register.ts
 function register(addHook, options) {
   registerMod(addHook, anyhost, options);
 }

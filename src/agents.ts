@@ -265,7 +265,7 @@ export function agentTools(mod: Mod<AnyhostState>) {
         const [agents, here] = await Promise.all([agentsNow(), device.read()])
         const source = found(agents, agent)
         if ((source.holder || source.machine) !== here.name) return await askProgram<{ readonly session: string; readonly machine: string }>(mod, '/agents/fork', { session: source.id, at: at ?? '', prompt, sender: sessions.current.id })
-        const task = await (await sessions.get(source.id)).fork({ prompt, title, isBackground: true, ...(at === undefined ? {} : { at }) })
+        const task = await (await sessions.get(source.id)).startTask({ prompt, title, isBackground: true, fork: at === undefined ? true : { at } })
         return { session: task.id, machine: here.name }
       },
     }),
