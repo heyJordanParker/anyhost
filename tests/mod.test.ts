@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { slashCommand } from '../node_modules/@cmodjs/core/jobs/slash-command.js'
-import { Prompt, Reply, type Mod, type ProcessSpawnOptions, type Subprocess } from '../node_modules/@cmodjs/core/mod.js'
+import { Prompt, Reply, SessionId, type Mod, type ProcessSpawnOptions, type Subprocess } from '../node_modules/@cmodjs/core/mod.js'
 import { testMod } from '../node_modules/@cmodjs/core/testing.js'
 import { anyhost } from '../src/mod.js'
 import { connectStep } from '../src/connect.js'
@@ -517,7 +517,7 @@ test('Claude lists every agent of every machine with what it does, starts one on
   expect(await tested.callTool('read_agent', { agent: '3f9c2b1e', lines: 40 })).toEqual({ result: JSON.stringify(told) })
   expect(await tested.callTool('press_keys', { agent: '3f9c2b1e', keys: ['down', 'enter'] })).toEqual({ result: JSON.stringify(told) })
   expect(JSON.parse((mailed as { readonly result: string }).result)).toMatchObject({ agent: AGENT.id })
-  expect(tested.shown.sent.map(({ session, type, text }) => ({ session, type, text }))).toEqual([{ session: AGENT.id, type: 'prompt', text: 'Book the train' }])
+  expect(tested.shown.sent.map(({ session, type, text }) => ({ session, type, text }))).toEqual([{ session: SessionId.parse(AGENT.id), type: 'prompt', text: 'Book the train' }])
   expect(asked.filter(({ method }) => method === 'POST')).toEqual([
     { method: 'POST', path: '/new', body: { folder: '/Users/jordan/shop', machine: 'devbox', title: 'CTO', prompt: 'You are the CTO. Watch every agent.', parent: 'test-session' } },
     { method: 'POST', path: '/agents/tell', body: { session: '3f9c2b1e', lines: 40 } },

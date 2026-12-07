@@ -1674,7 +1674,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           const started = await startNew(capture, target.name, cwd, prompt, mover, caller === '' ? undefined : { parent: caller, title })
           return { id: started, title, openedBy: caller, openedAt: new Date().toISOString() }
         },
-        harnesses: () => [],
         update: async (session) => {
           const { machine } = await ownedSession(session)
           throw new Error(`${session.slice(0, 8)} is a session of ${machine.name}, which is off, so it takes a change once ${machine.name} connects.`)
