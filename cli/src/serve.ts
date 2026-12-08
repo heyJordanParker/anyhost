@@ -383,6 +383,14 @@ export async function work(device: Device): Promise<void> {
   }
 }
 
+type RunningInCmod = {
+  readonly id: string
+  readonly release?: { readonly idleAfterMs?: number | 'never' }
+  readonly process?: CmodInterfaces['cmod/Sessions']['methods']['open'] extends (...args: never[]) => infer P ? Awaited<P> : never
+}
+
+const runningInCmod = async (): Promise<readonly RunningInCmod[]> => JSON.parse(await cmod(['sessions', 'list', '--running', '--every-project', '--json'])) as RunningInCmod[]
+
 export async function serve(device: Device, names?: RelayNames, cloudflare?: Cloudflare): Promise<void> {
   const socket = serveSocket()
   const running = await fetch('http://localhost/status', { unix: socket, signal: AbortSignal.timeout(RUNNING_MS) }).then(
@@ -1094,21 +1102,28 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   let nextPurges: readonly Purge[] = []
   let isDeletesMarked = false
-  const releasePolicies = new Map<string, string>()
+  const refusedPolicies = new Map<string, string>()
   const setReleasePolicies = async (): Promise<void> => {
     const records = await recordedSessions(roots.claudeHome)
     if (records.length === 0) return
-    const agents = new Map((await listedAgents()).map((agent) => [agent.id, agent]))
-    for (const { sessionId } of records) {
+    const [agents, released] = await Promise.all([
+      listedAgents().then((listed) => new Map(listed.map((agent) => [agent.id, agent]))),
+      runningInCmod().then((listed) => new Map(listed.map(({ id, release }) => [id, release?.idleAfterMs]))),
+    ])
+    for (const { pid, sessionId } of records) {
       const state = agents.get(sessionId)?.state ?? 'inbox'
       if (GONE.has(state)) {
         await stopCopy(capture, sessionId)
         continue
       }
-      const policy = JSON.stringify({ idleAfterMs: (agents.get(sessionId)?.pinned ?? '') !== '' ? 'never' : RESTING.has(state) ? LEFT_SCREEN_MS : STOP_MS })
-      if (releasePolicies.get(sessionId) === policy) continue
-      await cmod(['sessions', 'update', sessionId, '--release', policy])
-      releasePolicies.set(sessionId, policy)
+      const idleAfterMs = (agents.get(sessionId)?.pinned ?? '') !== '' ? 'never' : RESTING.has(state) ? LEFT_SCREEN_MS : STOP_MS
+      const tried = `${pid} ${idleAfterMs}`
+      if (released.get(sessionId) === idleAfterMs || refusedPolicies.get(sessionId) === tried) continue
+      await settle(`release policy of ${sessionId.slice(0, 8)}`, async () => {
+        refusedPolicies.set(sessionId, tried)
+        await cmod(['sessions', 'update', sessionId, '--release', JSON.stringify({ idleAfterMs })])
+        refusedPolicies.delete(sessionId)
+      })
     }
   }
   const listedAgents = async (): Promise<readonly Agent[]> => {
@@ -1694,8 +1709,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         open: async (session) => {
           await offSession(session)
           await openHere(capture, session, mover)
-          const listed = JSON.parse(await cmod(['sessions', 'list', '--running', '--every-project', '--json'])) as readonly { readonly id: string; readonly process?: CmodInterfaces['cmod/Sessions']['methods']['open'] extends (...args: never[]) => infer P ? P : never }[]
-          const running = listed.find(({ id }) => id === session)?.process
+          const running = (await runningInCmod()).find(({ id }) => id === session)?.process
           if (running === undefined) throw new Error(`cmod lists no process of ${session.slice(0, 8)} after anyhost opened it on ${device.name}.`)
           return running
         },

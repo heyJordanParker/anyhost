@@ -1,7 +1,7 @@
 import { expect, spyOn } from 'bun:test'
 import { test, whenTestEnds } from './test.ts'
 import type { Subprocess } from 'bun'
-import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { Readable } from 'node:stream'
@@ -92,9 +92,11 @@ const transcriptOf = (machine: Machine, cwd: string, session: string): string =>
 
 const cmodOn = (machine: Machine): string => join(machine.env['XDG_DATA_HOME'] ?? '', 'cmod', 'programs', 'cmod')
 
-test("each session running here tells cmod when to release it: a pinned one never, an archived one once no screen shows it, any other after anyhost's stop time, and an archived parent's subagent keeps its own", async () => {
+test("each session running here tells cmod when to release it: a pinned one never, an archived one once no screen shows it, any other after anyhost's stop time, and an archived parent's subagent keeps its own, even when cmod refuses another session's policy, and again once cmod forgets it", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
+  const refuses = join(laptop.folder, 'cmod.refuses')
+  writeFileSync(refuses, '')
   const cwd = transcriptIn(laptop)
   for (const session of [OTHER_SESSION, THIRD_SESSION, FOURTH_SESSION]) transcriptIn(laptop, session)
   appendFileSync(transcriptOf(laptop, cwd, OTHER_SESSION), metadataLine({ parent: SESSION }))
@@ -105,13 +107,15 @@ test("each session running here tells cmod when to release it: a pinned one neve
   for (const session of [SESSION, OTHER_SESSION, THIRD_SESSION, FOURTH_SESSION]) await hookOn(laptop.socket, 'started', cwd, session)
 
   expect((await postTo(laptop.socket, '/agents/archive', { session: SESSION, archived: true })).status).toBe(200)
-  const wanted = [
-    `sessions update ${SESSION} --release {"idleAfterMs":5000}`,
-    `sessions update ${OTHER_SESSION} --release {"idleAfterMs":60000}`,
-    `sessions update ${THIRD_SESSION} --release {"idleAfterMs":"never"}`,
-    `sessions update ${FOURTH_SESSION} --release {"idleAfterMs":60000}`,
-  ]
-  await until(() => wanted.every((line) => logOf(laptop.folder, 'cmod.log').includes(line)), 'cmod hearing each release policy', 30_000)
+  const policies = { [SESSION]: '5000', [OTHER_SESSION]: '60000', [THIRD_SESSION]: '"never"', [FOURTH_SESSION]: '60000' }
+  const wanted = (): string[] =>
+    Object.entries(policies)
+      .filter(([session]) => session !== readFileSync(refuses, 'utf8'))
+      .map(([session, idleAfterMs]) => `sessions update ${session} --release {"idleAfterMs":${idleAfterMs}}`)
+  const told = (times: number): boolean => readFileSync(refuses, 'utf8') !== '' && wanted().every((line) => logOf(laptop.folder, 'cmod.log').filter((each) => each === line).length >= times)
+  await until(() => told(1), 'cmod hearing every release policy but the refused one', 30_000)
+  writeFileSync(join(laptop.folder, 'cmod.releases'), '')
+  await until(() => told(2), 'cmod hearing each forgotten release policy again', 30_000)
 
   expect(runs.map(({ copy }) => hasEnded(copy))).toEqual([false, false, false, false])
   expect((await sharedIn(relay)).archived?.[OTHER_SESSION]).toBeUndefined()

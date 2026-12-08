@@ -754,7 +754,7 @@ const reachOf = (machine) => {
   if (!pulse || machine === pulse.here) return "";
   return pulse.all.machines.find((m) => m.name === machine)?.on ?? null;
 };
-const targetOf = (r) => ({ key: r.key, title: r.title, tool: r.tool ?? r.session?.tool ?? r.harness ?? "claude", machine: r.machine, space: r.space, checkout: r.checkout ?? null, address: r.address ?? null, archived: Boolean(r.archived), deleted: Boolean(r.deleted), isRemote: Boolean(r.isRemote), isChild: Boolean(r.isChild), opens: r.opens ?? "tab" });
+const targetOf = (r) => ({ key: r.key, title: r.title, tool: r.tool ?? r.session?.tool ?? r.harness ?? "claude", machine: r.machine, space: r.space, checkout: r.checkout ?? null, address: r.address ?? null, archived: Boolean(r.archived), deleted: Boolean(r.deleted), isRemote: Boolean(r.isRemote), isChild: Boolean(r.isChild), opens: r.opens ?? "tab", isAsleep: Boolean(r.isAsleep) });
 const openStepOf = (s, on) =>
   s.tool === "claude"
     ? { args: ["open", s.key, "--json"], timeout: LONG_MS, on: on || null }
@@ -770,7 +770,7 @@ const openSession = (s, how = {}) => {
   if (space !== null && workspaceOf(space).mode === "board") changeWorkspace(space, { mode: "tabs" });
   const now = Date.now();
   setShared(OPENED, { ...Object.fromEntries(Object.entries(shared(OPENED) ?? {}).filter(([, at]) => now - at < OPEN_QUIET_MS)), [s.key]: now });
-  if (!s.address) startOpening(s, on ?? "");
+  if (!s.address || s.isAsleep) startOpening(s, on ?? "");
   want({ session: s.key, space, title: s.title, machine: s.machine, folder: s.checkout, ...(s.opens === "peek" ? { act: "peek" } : {}), ...how });
 };
 const startSession = (machine, folder, on, failed, space = null, project = null) => {
@@ -1921,7 +1921,7 @@ export default class Anyhost extends View {
       if (r.section && passes(r)) sections[r.section].push(r);
     }
     sections.pinned = this.pinnedOf(sections.pinned);
-    for (const section of ["active", "working", "snoozed", "settled"]) sections[section].sort(byStateSince);
+    for (const section of ["active", "working", "snoozed", "settled"]) sections[section].sort((a, b) => a.isAsleep - b.isAsleep || byStateSince(a, b));
     sections.deleted.sort(byRecent);
     sections.background.sort(byRecent);
     const kidsOf = programsUnder(live.all);

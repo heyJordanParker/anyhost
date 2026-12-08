@@ -2,6 +2,13 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.12.1] - 2026-12-09
+
+### Fixed
+- A session sleeps after 24 hours idle again, as before 0.12.0. cmod put sessions started or woken since 0.12.0 to sleep after 2 minutes, because one session that refused its sleep rule kept anyhost from telling cmod the rule of every other. anyhost now tells each session's rule on its own, and tells it again whenever cmod reports another.
+- A click on a sleeping session wakes it in its tab, as before 0.12.0, so you no longer press enter on the Released screen.
+- Asleep sessions list below the awake ones of their section.
+
 ## [0.12.0] - 2026-12-08
 
 ### Changed
