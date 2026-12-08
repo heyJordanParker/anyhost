@@ -7,7 +7,7 @@ import { WAIT_HOLD_MS, type Activity, type Shown } from './activity.ts'
 import { captureAgainFrom, chainOf, changedFiles, checkoutOf, checkoutOfEntry, framesOf, holdHere, journalOf, journalPrefix, parentHere, recordSummaryFrom, sealJournal, startCode, stopJournal, uploadedSizeOf, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim, type Placement } from './claims.ts'
 import { pauseCopy, pausedSessions, recordedSessions, resumeCopy, run, statusOf, statusOfRecord, stopCopy, whenSessions, type OnRecordsChange, type RunningSession } from './claude.ts'
-import { cmod, cmodPath, devicesOf, otherMachine } from './device.ts'
+import { cmod, cmodPath, devicesOf, otherMachine, runningInCmod } from './device.ts'
 import { openTerminal, placeTerminal, pressKeys, readTerminal, sendTo, spaceOf, terminalAt } from './hc.ts'
 import { showTerminal, type Place } from './herdr.ts'
 import type { Relay } from './relay.ts'
@@ -589,7 +589,7 @@ async function tellHere(capture: Capture, session: string, told: Tell, here: Mov
     const running = await runnerHere(capture, session, here)
     if (running !== undefined)
       void untilSettledIdle(capture, session, here)
-        .then(() => cmod(['sessions', 'release', session]))
+        .then(async () => cmod(['sessions', (await runningInCmod()).find(({ id }) => id === session)?.process?.isOwned === false ? 'end' : 'release', session]))
         .catch((error: unknown) => console.error(`${stamp()} anyhost could not put ${id} to sleep: ${reasonOf(error)}`))
     return { status: (await activityOf(capture, here.activity, session)) ?? 'idle', screen: running === undefined ? '' : await readTerminal(running, 0) }
   }

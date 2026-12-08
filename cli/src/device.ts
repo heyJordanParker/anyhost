@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { rm, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import type { CmodInterfaces } from 'claude-code'
 import plugin from '../../.claude-plugin/plugin.json'
 import type * as Protocol from '../../relay/protocol.ts'
 import type { Login, Relay } from './relay.ts'
@@ -40,6 +41,14 @@ export async function cmod(args: readonly string[], stdin?: string): Promise<str
   if (code !== 0) throw new Error(error.trim().split('\n')[0] || `cmod ${args.slice(0, 2).join(' ')} exited with ${code}.`)
   return output
 }
+
+type RunningInCmod = {
+  readonly id: string
+  readonly release?: { readonly idleAfterMs?: number | 'never' }
+  readonly process?: CmodInterfaces['cmod/Sessions']['methods']['open'] extends (...args: never[]) => infer P ? Awaited<P> : never
+}
+
+export const runningInCmod = async (): Promise<readonly RunningInCmod[]> => JSON.parse(await cmod(['sessions', 'list', '--running', '--every-project', '--json'])) as RunningInCmod[]
 
 export const cmodDevice = async (): Promise<Device> => JSON.parse(await cmod(['device', '--json'])) as Device
 

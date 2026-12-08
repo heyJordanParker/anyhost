@@ -12,7 +12,7 @@ import { cleanUpCopiesOnce } from './copies.ts'
 import { changedFiles, countedRelay, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordSource, recordSummaryFrom, relistSessions, openDatabase, QUIET_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Changed, type Fleet, type Problems } from './capture.ts'
 import { markersIn, pausedSessions, recordedSessions, stopCopy, type OnRecordsChange } from './claude.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
-import { cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, stateFolder, type DataFolder, type Device } from './device.ts'
+import { cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningInCmod, stateFolder, type DataFolder, type Device } from './device.ts'
 import { closeTerminal, coreEnvironment, followTerminals, hcPath, isKeptShell, shownAt, label, machinesReached, sendTo, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SPACE_LABEL, type Terminal, type TerminalChange } from './hc.ts'
 import { PLACES, type Place } from './herdr.ts'
 import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machines.ts'
@@ -382,14 +382,6 @@ export async function work(device: Device): Promise<void> {
     relay.close()
   }
 }
-
-type RunningInCmod = {
-  readonly id: string
-  readonly release?: { readonly idleAfterMs?: number | 'never' }
-  readonly process?: CmodInterfaces['cmod/Sessions']['methods']['open'] extends (...args: never[]) => infer P ? Awaited<P> : never
-}
-
-const runningInCmod = async (): Promise<readonly RunningInCmod[]> => JSON.parse(await cmod(['sessions', 'list', '--running', '--every-project', '--json'])) as RunningInCmod[]
 
 export async function serve(device: Device, names?: RelayNames, cloudflare?: Cloudflare): Promise<void> {
   const socket = serveSocket()

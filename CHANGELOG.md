@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.12.2] - 2026-12-09
+
+### Fixed
+- Sleep puts every session to sleep again. A session that started before 0.12.0 ran in a process cmod did not open, so cmod refused to release it, and Sleep did nothing. anyhost now ends such a session's Claude Code once its turn ends, and the session wakes on a click or a message.
+
 ## [0.12.1] - 2026-12-09
 
 ### Fixed

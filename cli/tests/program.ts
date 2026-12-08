@@ -98,13 +98,14 @@ if [ "$1 $2 $4" = "sessions update --release" ]; then
   exit 0
 fi
 if [ "$1 $2" = "sessions list" ]; then
-  exec perl -MJSON::PP -e 'my %released; if (open my $in, "<", $ARGV[0]) { while (<$in>) { chomp; my ($id, $policy) = split / /, $_, 2; $released{$id} = decode_json($policy) } } my @running; for my $path (glob("$ENV{CLAUDE_CONFIG_DIR}/sessions/*.json")) { open my $in, "<", $path or next; my $text = do { local $/; <$in> }; my ($id) = $text =~ /"sessionId":"([^"]+)"/ or next; my ($pid) = $path =~ /(\\d+)\\.json$/; next unless kill 0, $pid; push @running, { id => $id, release => { idleAfterMs => 120000, %{ $released{$id} // {} } }, process => { pid => $pid + 0 } } } print encode_json(\\@running)' "$faked/cmod.releases"
+  exec perl -MJSON::PP -e 'my %released; if (open my $in, "<", $ARGV[0]) { while (<$in>) { chomp; my ($id, $policy) = split / /, $_, 2; $released{$id} = decode_json($policy) } } my @running; for my $path (glob("$ENV{CLAUDE_CONFIG_DIR}/sessions/*.json")) { open my $in, "<", $path or next; my $text = do { local $/; <$in> }; my ($id) = $text =~ /"sessionId":"([^"]+)"/ or next; my ($pid) = $path =~ /(\\d+)\\.json$/; next unless kill 0, $pid; push @running, { id => $id, release => { idleAfterMs => 120000, %{ $released{$id} // {} } }, process => { pid => $pid + 0, isOwned => (-e "$ARGV[1]" && do { open my $marks, "<", $ARGV[1]; grep { /^$id$/ } <$marks> }) ? JSON::PP::false : JSON::PP::true } } } print encode_json(\\@running)' "$faked/cmod.releases" "$faked/cmod.unowned"
 fi
-if [ "$1 $2" = "sessions start" ] || [ "$1 $2" = "sessions open" ] || [ "$1 $2" = "sessions release" ]; then
+if [ "$1 $2" = "sessions release" ] && grep -qx "$3" "$faked/cmod.unowned" 2>/dev/null; then echo "cmod sessions: Session $3 runs in a process cmod did not open, so cmod does not release it. cmod sessions end $3 ends it" >&2; exit 1; fi
+if [ "$1 $2" = "sessions start" ] || [ "$1 $2" = "sessions open" ] || [ "$1 $2" = "sessions release" ] || [ "$1 $2" = "sessions end" ]; then
   echo "$*" >> "$(dirname "$(command -v hc)")/../cmod.log"
   verb="$2"
   shift 2
-  if [ "$verb" = release ]; then
+  if [ "$verb" = release ] || [ "$verb" = end ]; then
     for record in "$CLAUDE_CONFIG_DIR"/sessions/*.json; do
       grep -q "\\"sessionId\\":\\"$1\\"" "$record" 2>/dev/null || continue
       kill -9 "$(basename "$record" .json)" 2>/dev/null

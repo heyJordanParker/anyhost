@@ -138,6 +138,23 @@ test('Sleep releases a session through cmod, which ends its Claude Code and leav
   expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('kill'))).toEqual([])
 }, 60_000)
 
+test('Sleep ends a session whose Claude Code cmod did not open, as cmod releases only what it opened', async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  writeFileSync(join(laptop.folder, 'cmod.unowned'), `${SESSION}\n`)
+  const cwd = transcriptIn(laptop)
+  const { copy, terminal } = runnerIn(laptop, 't0', SESSION, 'idle')
+  coreSays(laptop.folder, { seq: 1, terminals: [terminal] })
+  await serveOn(laptop.env)
+  await hookOn(laptop.socket, 'started', cwd)
+
+  const slept = await postTo(laptop.socket, '/agents/tell', { session: SESSION, sleep: true })
+  await copy.exited
+
+  expect(slept.status).toBe(200)
+  expect(logOf(laptop.folder, 'cmod.log').filter((line) => line.startsWith('sessions end') || line.startsWith('sessions release'))).toEqual([`sessions end ${SESSION}`])
+}, 60_000)
+
 test('an open of a session that runs nowhere opens it through cmod and shows it in a tab that attaches to it, labelled with the session, so the tab stays as cmod releases and opens it again', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
