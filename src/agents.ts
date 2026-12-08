@@ -123,13 +123,16 @@ export function agentTools(mod: Mod<AnyhostState>) {
           machine: { type: 'string', description: 'The machine name, from list_machines.' },
           title: { type: 'string', description: 'The title the agent lists under.' },
           prompt: { type: 'string', description: 'The first message the agent gets.' },
+          model: { type: 'string', description: 'The Claude model the agent runs on, such as claude-opus-5-5. Left out, Claude Code picks its default.' },
+          effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'], description: 'How hard the agent thinks. Left out, Claude Code picks its default.' },
         },
         required: ['folder', 'title', 'prompt'],
       },
-      execute: async ({ folder, machine = '', title, prompt }) => {
+      execute: async ({ folder, machine = '', title, prompt, model, effort }) => {
         const here = await device.read()
-        if (machine !== '' && machine !== here.name) return await askProgram<{ readonly session: string; readonly machine: string }>(mod, '/new', { folder, machine, title, prompt, parent: sessions.current.id })
-        const task = await sessions.current.startTask({ prompt, title, cwd: folder, isBackground: true })
+        const runs = { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) }
+        if (machine !== '' && machine !== here.name) return await askProgram<{ readonly session: string; readonly machine: string }>(mod, '/new', { folder, machine, title, prompt, parent: sessions.current.id, ...runs })
+        const task = await sessions.current.startTask({ prompt, title, cwd: folder, isBackground: true, ...runs })
         return { session: task.id, machine: here.name }
       },
     }),
