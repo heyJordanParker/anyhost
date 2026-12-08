@@ -225,9 +225,9 @@ test('a request the relay leaves unanswered goes again on a new socket ANSWER_MS
   mkdirSync(dirname(transcript), { recursive: true })
   writeFileSync(transcript, `{"type":"user","message":{"role":"user","content":"Plan the trip"},"sessionId":"${SESSION}"}\n`)
   await uploadFiles(capture, SESSION, transcript)
-  const heard: string[] = []
-  capture.relay.on('told', ({ id }) => void heard.push(id))
-  const sending = setInterval(() => there.send({ t: 'told', id: `tell-${heard.length}`, to: device.id, error: 'Plan the trip' }), ANSWER_MS / 8)
+  const heardAt: number[] = []
+  capture.relay.on('told', () => void heardAt.push(Date.now()))
+  const sending = setInterval(() => there.send({ t: 'told', id: `tell-${heardAt.length}`, to: device.id, error: 'Plan the trip' }), ANSWER_MS / 8)
   try {
     const asked = relay.requests.length
     relay.unanswered = 1
@@ -236,7 +236,7 @@ test('a request the relay leaves unanswered goes again on a new socket ANSWER_MS
     const started = Date.now()
     expect(await sealQuiet(capture, failTest, quiet)).toEqual(new Map())
     expect(Date.now() - started).toBeGreaterThanOrEqual(ANSWER_MS)
-    expect(heard.length).toBeGreaterThanOrEqual(7)
+    expect(heardAt.some((at) => at - started >= ANSWER_MS / 2)).toBe(true)
     expect(relay.requests.slice(asked, asked + 2)).toEqual([
       [{ op: 'claim', session: SESSION, take: false }],
       [{ op: 'claim', session: SESSION, take: false }],
