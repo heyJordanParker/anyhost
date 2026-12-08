@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { openDatabase } from '../src/capture.ts'
 import { followHolders } from '../src/claims.ts'
 import { memoryRelay, statusOn, until } from './memory.ts'
-import { anyhostOn, CLI, decoder, DESKTOP, killMachine, LAPTOP, machineFor, roots, runsOn, sentOn, serveOn, spawnForTest, startedOn, tripOn, WORKER, workerOn } from './program.ts'
+import { anyhostOn, CLI, decoder, DESKTOP, killMachine, LAPTOP, logOf, machineFor, roots, runsOn, sentOn, serveOn, spawnForTest, startedOn, tripOn, WORKER, workerOn } from './program.ts'
 
 test('anyhost new starts a session on the worker in a terminal of herdr-core in its clone of the same repository, as the machine the session wants', async () => {
   const relay = await memoryRelay()
@@ -166,4 +166,20 @@ test('anyhost new on this machine starts a session through cmod here, which hand
   expect(runsOn(laptop.folder)).toMatchObject([{ session, command: `claude --session-id ${session} You are the CTO. Watch every agent.` }])
   expect(sentOn(laptop.folder)).toEqual([])
   expect((await relay.claims()).get(session)).toBe(LAPTOP.id)
+}, 60_000)
+
+test('anyhost new run by an agent starts the session as its task, so it lists under that agent and never as a session of your own', async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const worker = await workerOn(relay)
+  await serveOn(laptop.env)
+  await until(() => relay.isConnected(LAPTOP.id), 'the laptop connecting')
+  const checkout = tripOn(laptop)
+  const agent = '11111111-2222-3333-4444-555555555555'
+
+  const { code } = await anyhostOn({ ...laptop.env, CLAUDE_CODE_SESSION_ID: agent }, ['new', WORKER.name, join(checkout, 'plans'), 'Book the train'])
+
+  const [run] = runsOn(worker.folder)
+  expect(code).toBe(0)
+  expect(logOf(worker.folder, 'cmod.log').filter((line) => line.startsWith('sessions start'))).toEqual([`sessions start Book the train --parent ${agent} --cwd ${run?.cwd} --id ${run?.session}`])
 }, 60_000)

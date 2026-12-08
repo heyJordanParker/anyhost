@@ -133,12 +133,12 @@ async function moveThroughProgram(session: string, machine: string): Promise<num
   }
 }
 
-async function startThroughProgram(machine: string, folder: string, prompt: string): Promise<string> {
+async function startThroughProgram(machine: string, folder: string, prompt: string, parent: string): Promise<string> {
   const status = await askProgram<Status>('/status', undefined, PROGRAM_RESTART_MS)
   if (status === undefined) throw noProgram()
   const { relay } = status
   if (relay.state !== 'connected') console.log(`Waiting for the relay at ${relay.url} to connect.${relay.message === '' ? '' : ` ${relay.message}`} Ctrl-C stops waiting.`)
-  const started = await askProgram<{ readonly session: string }>('/new', { machine, folder: resolve(folder), prompt })
+  const started = await askProgram<{ readonly session: string }>('/new', { machine, folder: resolve(folder), prompt, parent })
   if (started === undefined) throw new Error(`The anyhost program at ${serveSocket()} stopped answering before ${machine} started a session. anyhost list shows whether it did.`)
   return started.session
 }
@@ -197,7 +197,7 @@ const TERMINAL: Progress = {
   enableR2: async () => void (await answer('Press Enter once R2 is on.')),
 }
 
-async function main(argv: string[]): Promise<number> {
+async function main(argv: string[], caller: string): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
@@ -360,7 +360,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'move' && rest.length === 2 && rest[0] !== undefined && rest[1] !== undefined) return await moveThroughProgram(rest[0], rest[1])
   if (command === 'new' && (rest.length === 2 || rest.length === 3) && rest[0] !== undefined && rest[1] !== undefined) {
     const [machine, folder, prompt = ''] = rest
-    const session = await startThroughProgram(machine, folder, prompt)
+    const session = await startThroughProgram(machine, folder, prompt, caller)
     console.log(values.json === true ? JSON.stringify({ session, machine }) : `${machine} started ${session.slice(0, 8)} in a terminal of herdr-core there.`)
     return 0
   }
@@ -451,9 +451,10 @@ async function main(argv: string[]): Promise<number> {
   return command === undefined || values.help === true ? 0 : 2
 }
 
+const caller = process.env['CLAUDE_CODE_SESSION_ID'] ?? ''
 try {
   forgetClaudeMarkers()
-process.exitCode = await main(process.argv.slice(2))
+  process.exitCode = await main(process.argv.slice(2), caller)
 } catch (error) {
   const isBusy = error instanceof Error && 'code' in error && error.code === 'SQLITE_BUSY'
   console.error(isBusy ? `The anyhost program is not answering at ${serveSocket()}, so this command read ${resolve(stateFolder(), 'anyhost.db')} itself, and the program kept it busy for over 5 s. anyhost doctor says why the program does not answer.` : error instanceof Error ? error.message : String(error))

@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.12.3] - 2026-12-09
+
+### Fixed
+- A session an agent starts with `anyhost new` lists under that agent, as one it starts with `start_agent` does. It used to list as a session of your own, on whichever machine it ran.
+
 ## [0.12.2] - 2026-12-09
 
 ### Fixed
