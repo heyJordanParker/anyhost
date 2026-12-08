@@ -5,9 +5,9 @@ import { watch } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
 import { WAIT_HOLD_MS } from './times.ts'
-import { CTO, hookOn, isIndexed, isUploaded, LAPTOP, logOf, machineFor, metadataLine, OTHER_SESSION, PASS_MS, postTo, runningOn, runsOn, sentOn, serveOn, SESSION, tripOn, watchList, WORKER, workerOn } from './program.ts'
+import { CTO, hookOn, isIndexed, isUploaded, LAPTOP, logOf, machineFor, metadataLine, OTHER_SESSION, PASS_MS, postTo, runningOn, runsOn, sentOn, tabsOn, serveOn, SESSION, tripOn, watchList, WORKER, workerOn } from './program.ts'
 
-test("an agent started on another machine for an agent gets its title and that agent as its parent through cmod's task, its first message as typed, answers its last messages from there, and is purged once deleted", async () => {
+test("an agent started on another machine for an agent gets its title, that agent as its parent and its first message through cmod's start, answers its last messages from there, and is purged once deleted", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   const worker = await workerOn(relay)
@@ -17,7 +17,7 @@ test("an agent started on another machine for an agent gets its title and that a
 
   const started = await postTo(laptop.socket, '/new', { machine: WORKER.name, folder: checkout, title: 'Train', prompt: 'Book the train', parent: CTO })
   const session = String(started.body['session'])
-  await until(() => sentOn(worker.folder).length > 0, 'the first message going in')
+  await until(() => runsOn(worker.folder).length > 0, 'the worker starting the session')
   const command = runsOn(worker.folder)[0]?.command ?? ''
   const cwd = runsOn(worker.folder)[0]?.cwd ?? ''
   const transcript = join(worker.env['HOME'] ?? '', '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${session}.jsonl`)
@@ -41,8 +41,9 @@ test("an agent started on another machine for an agent gets its title and that a
   const deleted = await postTo(laptop.socket, '/agents/delete', { session: session.slice(0, 8) })
   const state = ((await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as { agents: { id: string; state: string }[] }).agents.find(({ id }) => id === session)?.state
 
-  expect(sentOn(worker.folder)).toEqual(['t0 Book the train'])
-  expect(command).toContain(`--name Train --settings {"env":{"CMOD_TASK":"{\\"session\\":\\"${CTO}\\",\\"title\\":\\"Train\\",`)
+  expect(sentOn(worker.folder)).toEqual([])
+  expect(command).toBe(`claude --title Train --session-id ${session} Book the train`)
+  expect(logOf(worker.folder, 'cmod.log').filter((line) => line.startsWith('sessions start'))).toEqual([`sessions start Book the train --title Train --parent ${CTO} --cwd ${cwd} --id ${session}`])
   expect(read).toMatchObject({ status: 200, body: { machine: WORKER.name, messages: [{ role: 'assistant', at: '2026-11-12T10:00:01.000Z', text: 'Looking at the trains.' }, { role: 'assistant', at: '2026-11-12T10:00:04.000Z', text: 'Booked the 9:15 train.' }] } })
   expect(earlier).toMatchObject({ status: 200, body: { messages: [{ role: 'assistant', at: '2026-11-12T10:00:01.000Z', text: 'Looking at the trains.' }] } })
   expect(parent).toBe(CTO)
@@ -60,9 +61,10 @@ test('a session started on another machine, for an agent or for no agent, runs i
 
   const subagent = String((await postTo(laptop.socket, '/new', { machine: WORKER.name, folder: checkout, title: 'Train', prompt: 'Book the train', parent: CTO })).body['session'])
   const own = String((await postTo(laptop.socket, '/new', { machine: WORKER.name, folder: checkout, prompt: 'Book the hotel' })).body['session'])
-  await until(() => sentOn(worker.folder).length === 2, 'both first messages going in', 30_000)
+  await until(() => runsOn(worker.folder).length === 2, 'the worker starting both sessions', 30_000)
 
-  expect(logOf(worker.folder, 'spaces.log').sort()).toEqual([`${subagent} `, `${own} `].sort())
+  expect(runsOn(worker.folder).map(({ session }) => session).sort()).toEqual([subagent, own].sort())
+  expect(tabsOn(worker.folder)).toEqual([])
 }, 90_000)
 
 const workingAgain = (socket: string): Promise<void> => watchList(socket, (agents) => agents.some(({ id, status }) => id === SESSION && status === 'working'))
@@ -155,7 +157,7 @@ test('an agent that starts waiting while its machine hears no change of Claude C
   await until(() => relay.isConnected(WORKER.id), 'the worker connecting')
   const started = await postTo(laptop.socket, '/new', { machine: WORKER.name, folder: tripOn(laptop), title: 'Train', prompt: 'Book the train', parent: SESSION })
   const child = String(started.body['session'])
-  await until(() => sentOn(worker.folder).length > 0, 'the first message going in', 30_000)
+  await until(() => runsOn(worker.folder).length > 0, 'the worker starting the session', 30_000)
   const records = join(worker.env['CLAUDE_CONFIG_DIR'] ?? '', 'sessions')
   const record = readdirSync(records).filter((name) => name.endsWith('.json')).map((name) => join(records, name)).find((path) => readFileSync(path, 'utf8').includes(child)) ?? ''
   await until(() => readFileSync(record, 'utf8').includes('"status":"busy"'), 'the first message starting its turn')

@@ -105,9 +105,7 @@ const WHEEL_STEP = 48;
 const CLOSED_MOST = 20;
 const RETIRED = ["anyhost.scope", "anyhost.projectSpace", "anyhost.moving", "anyhost.menu", "anyhost.views", "anyhost.projectMachine", "anyhost.ask", "anyhost.reveal", "anyhost.openingSpace", "anyhost.discarded", "anyhost.undo", "anyhost.undone"];
 const VIEW_LABEL = "anyhost.view";
-const ASLEEP_LABEL = "anyhost.asleep";
 const NONE = "none";
-const SLEEP_LABEL = "anyhost.sleep";
 const ALL = "all";
 const NO_FILTER = { project: null, worktree: null, machine: null, tags: [], states: [], include: [] };
 const STATE = {
@@ -1870,8 +1868,7 @@ export default class Anyhost extends View {
       if (viewed) viewed.views.push(x.address);
       const card = byTerminal.get(x.address) ?? cardOf.get(x.labels?.[SESSION_LABEL] ?? "");
       const agent = statusOf.get(x.address);
-      if (card && x.labels?.[ASLEEP_LABEL]) card.asleepIn = x.address;
-      else if (card && (agent || !x.program?.shell)) Object.assign(card, { address: x.address, status: card.harness === "codex" ? (agent?.status ?? card.status) : card.status, deleted: false, app: null, isRemote: x.address.includes("/") ? card.isRemote : false, machine: x.address.includes("/") ? card.machine : here });
+      if (card && (agent || !x.program?.shell)) Object.assign(card, { address: x.address, status: card.harness === "codex" ? (agent?.status ?? card.status) : card.status, deleted: false, app: null, isRemote: x.address.includes("/") ? card.isRemote : false, machine: x.address.includes("/") ? card.machine : here });
     }
     const rows = cards;
     for (const r of rows) {
@@ -1949,7 +1946,7 @@ export default class Anyhost extends View {
     const state = liveStateOf({ state: listed, since: c.statusSinceMs, background: c.background, isRecorded: c.harness !== "codex" }, terminal);
     const since = state === "blocked" || isRunning(state) ? ((state === listed ? c.statusSinceMs : wordChangedAt(terminal.address)) ?? terminal?.status_ms ?? at) : at;
     const label = isOffline ? "Offline" : state === "blocked" ? (ASKS[terminal?.report?.kind] ?? (terminal?.status === "error" ? "Error" : "Needs you")) : state === "idle" ? "" : STATE[state].name;
-    return { state, label, since, isUnread, isOffline, isAsleep: !c.address && !c.session.status, seenAt: isOffline ? (holder.seenAt ?? null) : null };
+    return { state, label, since, isUnread, isOffline, isAsleep: c.harness === "codex" ? !c.address : !c.session.status, seenAt: isOffline ? (holder.seenAt ?? null) : null };
   }
 
   sectionOf(r, isShownType, filter) {
@@ -2039,7 +2036,7 @@ export default class Anyhost extends View {
     });
     const order = this.orderNow();
     listed.sort((a, b) => placeIn(order, a.key) - placeIn(order, b.key) || b.newest - a.newest);
-    return { here, device: this.data.here, adopted: this.adopted, projectOrder: order, pinOrder: this.pinOrderNow(), all: { ...this.countsOf(counted), machines: machinesListed }, projects: listed, workspaces: this.workspacesOf(rows), sessions: Object.fromEntries(rows.filter((r) => r.address || r.asleepIn ||(!r.isChild && OPEN_SECTIONS.has(r.section))).map((r) => [r.key, this.factsOf(r)])), closed: closedKeys().map((key) => rows.find((r) => r.key === key)).filter((r) => r?.archived && !r.deleted).map((r) => this.factsOf(r)), tags: this.data.tags, stages: this.data.stages, tagUses: Object.fromEntries(Object.keys(this.data.tags).map((id) => [id, rows.filter((r) => r.tags.includes(id)).map((r) => r.key)])), targets: this.data.devices.filter((d) => d.id !== this.data.here && d.connected).map((d) => d.name), settleAfterDays: this.data.settleAfterDays, purgeAfterDays: this.data.purgeAfterDays, pinned: this.pinnedOf(rows.filter((r) => r.section === "pinned")).map((r) => ({ key: r.key, title: r.title, harness: r.harness, state: r.state, space: this.onOf(r.machine) === null ? null : placedSpace(this.onOf(r.machine), r.space) })), known: [...new Map(rows.filter((r) => !r.deleted).map((r) => [r.projectKey, { key: r.projectKey, name: r.projectName }])).values()] };
+    return { here, device: this.data.here, adopted: this.adopted, projectOrder: order, pinOrder: this.pinOrderNow(), all: { ...this.countsOf(counted), machines: machinesListed }, projects: listed, workspaces: this.workspacesOf(rows), sessions: Object.fromEntries(rows.filter((r) => r.address || (!r.isChild && OPEN_SECTIONS.has(r.section))).map((r) => [r.key, this.factsOf(r)])), closed: closedKeys().map((key) => rows.find((r) => r.key === key)).filter((r) => r?.archived && !r.deleted).map((r) => this.factsOf(r)), tags: this.data.tags, stages: this.data.stages, tagUses: Object.fromEntries(Object.keys(this.data.tags).map((id) => [id, rows.filter((r) => r.tags.includes(id)).map((r) => r.key)])), targets: this.data.devices.filter((d) => d.id !== this.data.here && d.connected).map((d) => d.name), settleAfterDays: this.data.settleAfterDays, purgeAfterDays: this.data.purgeAfterDays, pinned: this.pinnedOf(rows.filter((r) => r.section === "pinned")).map((r) => ({ key: r.key, title: r.title, harness: r.harness, state: r.state, space: this.onOf(r.machine) === null ? null : placedSpace(this.onOf(r.machine), r.space) })), known: [...new Map(rows.filter((r) => !r.deleted).map((r) => [r.projectKey, { key: r.projectKey, name: r.projectName }])).values()] };
   }
 
 
@@ -2467,7 +2464,7 @@ export default class Anyhost extends View {
     if (asked.action === "open") return this.open(r, cx);
     if (asked.action === "present") return this.present(cx, r, asked.shape);
     if (asked.action === "peek") return this.peek(r);
-    if (asked.action === "sleep") return r.address && enqueue({ run: [{ hc: ["label", r.address, `${SLEEP_LABEL}=${Date.now()}`] }], failed: "anyhost could not put it to sleep" });
+    if (asked.action === "sleep") return r.session.status && enqueue({ run: [{ args: ["sleep", r.key], timeout: LONG_MS }], failed: "anyhost could not put it to sleep" });
     if (asked.action === "pin") return this.togglePin(cx, r);
     if (asked.action === "settle") return this.toggleSettle(cx, r);
     if (asked.action === "snooze") return this.snooze(cx, r, asked.until ?? null);
@@ -5979,7 +5976,7 @@ export default class Anyhost extends View {
     return JSON.stringify([
       spaces(),
       panes().map((p) => [p.pane, p.tab, p.terminal, p.mod, p.focused, p.zoomed, p.program?.icon, p.program?.tint, p.program?.agent]),
-      terminals().map((x) => [x.address, x.state, x.labels?.[SESSION_LABEL], x.labels?.[ASLEEP_LABEL]]),
+      terminals().map((x) => [x.address, x.state, x.labels?.[SESSION_LABEL]]),
       layout(),
       machines(),
       [w?.platform, w?.titlebar, w?.fullscreen, w?.buttons, at?.space, at?.tab, at?.pane, at?.terminal],

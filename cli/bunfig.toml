@@ -21,6 +21,5 @@ concurrentTestGlob = [
   "**/tests/takeover.test.ts",
   "**/tests/tell.test.ts",
   "**/tests/terminals.test.ts",
-  "**/tests/trust.test.ts",
   "**/tests/watcher.test.ts",
 ]

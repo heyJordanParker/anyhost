@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { openDatabase } from '../src/capture.ts'
 import { followHolders } from '../src/claims.ts'
 import { memoryRelay, statusOn, until } from './memory.ts'
-import { anyhostOn, CLI, decoder, DESKTOP, killMachine, LAPTOP, machineFor, roots, runsOn, sentOn, serveOn, spawnForTest, startedOn, trust, trustedIn, tripOn, WORKER, workerOn } from './program.ts'
+import { anyhostOn, CLI, decoder, DESKTOP, killMachine, LAPTOP, machineFor, roots, runsOn, sentOn, serveOn, spawnForTest, startedOn, tripOn, WORKER, workerOn } from './program.ts'
 
 test('anyhost new starts a session on the worker in a terminal of herdr-core in its clone of the same repository, as the machine the session wants', async () => {
   const relay = await memoryRelay()
@@ -14,7 +14,6 @@ test('anyhost new starts a session on the worker in a terminal of herdr-core in 
   await serveOn(laptop.env)
   await until(() => relay.isConnected(LAPTOP.id), 'the laptop connecting')
   const checkout = tripOn(laptop)
-  trust(laptop, checkout)
 
   const { code, out } = await anyhostOn(laptop.env, ['new', WORKER.name, join(checkout, 'plans')])
 
@@ -27,7 +26,6 @@ test('anyhost new starts a session on the worker in a terminal of herdr-core in 
   const workerCwd = join(worker.env['HOME'] ?? '', 'trip', 'plans')
   expect(readFileSync(join(workerCwd, 'route.md'), 'utf8')).toBe('Lisbon, then Porto\n')
   expect(realpathSync(run?.cwd ?? '')).toBe(realpathSync(workerCwd))
-  expect(trustedIn(worker)).toEqual([realpathSync(join(worker.env['HOME'] ?? '', 'trip'))])
 }, 60_000)
 
 test('anyhost new to a worker whose program ends after it took the start ends with the reason once the relay counts it gone', async () => {
@@ -152,22 +150,20 @@ test("anyhost new while its program's relay is not connected says what it waits 
   expect(code).toBe(0)
 }, 90_000)
 
-test('anyhost new on this machine starts a session in a terminal of herdr-core here and types its first message into it', async () => {
+test('anyhost new on this machine starts a session through cmod here, which hands Claude Code its first message, so nothing is typed', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   await serveOn(laptop.env)
   await until(() => relay.isConnected(LAPTOP.id), 'the laptop connecting')
   const folder = join(laptop.env['HOME'] ?? '', 'trip')
   mkdirSync(folder, { recursive: true })
-  writeFileSync(join(laptop.folder, 'unsettled'), '3')
 
   const { code, out } = await anyhostOn(laptop.env, ['new', LAPTOP.name, folder, 'You are the CTO. Watch every agent.'])
 
   const session = startedOn(laptop)
   expect(code).toBe(0)
   expect(out).toBe(`${LAPTOP.name} started ${session.slice(0, 8)} in a terminal of herdr-core there.\n`)
-  expect(runsOn(laptop.folder)).toMatchObject([{ session, command: `claude --session-id ${session}` }])
-  await until(() => sentOn(laptop.folder).length > 0, 'the first message going in')
-  expect(sentOn(laptop.folder)).toEqual(['t0 You are the CTO. Watch every agent.'])
+  expect(runsOn(laptop.folder)).toMatchObject([{ session, command: `claude --session-id ${session} You are the CTO. Watch every agent.` }])
+  expect(sentOn(laptop.folder)).toEqual([])
   expect((await relay.claims()).get(session)).toBe(LAPTOP.id)
 }, 60_000)

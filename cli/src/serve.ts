@@ -3,20 +3,20 @@ import type { CmodInterfaces } from 'claude-code'
 import { once } from 'node:events'
 import { rmSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { provide, providers, type Usage } from '@cmodjs/core/mod.js'
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
 import { Activity, type Shown } from './activity.ts'
 import { cleanUpCopiesOnce } from './copies.ts'
 import { changedFiles, countedRelay, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordSource, recordSummaryFrom, relistSessions, openDatabase, QUIET_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Changed, type Fleet, type Problems } from './capture.ts'
-import { loginEnvironment, markersIn, pausedSessions, recordedSessions, saveLoginEnvironment, stopCopy, type OnRecordsChange } from './claude.ts'
+import { markersIn, pausedSessions, recordedSessions, stopCopy, type OnRecordsChange } from './claude.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
-import { cmod, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, stateFolder, type DataFolder, type Device } from './device.ts'
-import { coreEnvironment, endTerminal, followTerminals, hcPath, isAsleep, isKeptShell, isShown, isWakeAsked, shownAt, label, machinesReached, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SLEEP_LABEL, type Terminal, type TerminalChange } from './hc.ts'
+import { cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, stateFolder, type DataFolder, type Device } from './device.ts'
+import { closeTerminal, coreEnvironment, followTerminals, hcPath, isKeptShell, shownAt, label, machinesReached, sendTo, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SPACE_LABEL, type Terminal, type TerminalChange } from './hc.ts'
 import { PLACES, type Place } from './herdr.ts'
 import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machines.ts'
-import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiveFork, receiveList, receiveReleased, receiveTell, openHere, resumeInPlace, showAgent, sleepInPlace, startNew, statusesElsewhere, statusesHere, tell, type MoveHere, type Moving } from './move.ts'
+import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiveFork, receiveList, receiveReleased, receiveTell, openHere, showAgent, startNew, statusesElsewhere, statusesHere, tell, type MoveHere, type Moving, type Task } from './move.ts'
 import { connectRelay, isRowsLimit, ROWS_LIMIT, waitAfter, type Login, type Read, type Relay, type RelayState, type Written } from './relay.ts'
 import { readSession } from './resume.ts'
 import { HOOK_EVENTS, MAX_KEYS, type AgentStatus, type DeviceRef, type HookEvent, type Routed } from '../../relay/protocol.ts'
@@ -24,7 +24,7 @@ import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listingOf
 import { hasCopyHere, markOldDeletesOnce, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
 import { anyhostEntryOf, archive, askPurge, markDeleted, tagsOf, taggedMetadata, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, LEFT_SCREEN_MS, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
 import { copyT3Marks } from './t3.ts'
-import { codexSessionOf, codexState, familyOf, filesUnder, isCodexRun, transcriptOf, watchedFolders, type Tool } from './transcript.ts'
+import { codexSessionOf, codexState, filesUnder, isCodexRun, transcriptOf, watchedFolders, type Tool } from './transcript.ts'
 
 const BACKUP_MS = Number(process.env['ANYHOST_BACKUP_MS'] ?? 60_000)
 const SWEEP_ALL_MS = 60 * 60_000
@@ -86,11 +86,13 @@ const LISTINGS_KEPT = 32
 const STOP_MS = Number(process.env['ANYHOST_STOP_MS'] ?? 24 * 60 * 60_000)
 const RESTING: ReadonlySet<AgentState> = new Set(['snoozed', 'settled', 'archived'])
 const GONE: ReadonlySet<AgentState> = new Set(['deleted', 'purged'])
-const DISCARD_EVERY_MS = Number(process.env['ANYHOST_DISCARD_EVERY_MS'] ?? Math.min(30_000, STOP_MS / 4))
-const RESUME_IN_PLACE_MS = 60_000
+const ATTACH_IN_PLACE_MS = 60_000
+const ASLEEP_BEFORE_CMOD = 'anyhost.asleep'
+const CMOD_SESSION_LABEL = 'cmod.session'
 const UPDATE_FIRST_MS = 60_000
 const UPDATE_MOST_MS = 60 * 60_000
 const SHOWN_EVERY_MS = 30_000
+const CMOD_SHOWN_EVERY_MS = 5000
 const ROUTES = 'anyhost serves GET /status, /machines, /agents and /claims/<session>, POST /connect, /connect/account, /connect/r2, /join, /machines/add, /machines/invite, /machines/remove, /move, /move/keep, /new, /agents/tell, /agents/open, /agents/archive, /agents/settle, /agents/snooze, /agents/visit, /agents/pin, /agents/delete, /agents/fork, /agents/show, /organize, /projects/name, /settings, /sessions/changed and /shown'
 
 export const serveSocket = (): string => join(stateFolder(), 'serve.sock')
@@ -586,6 +588,9 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   const othersStatuses = new Map<string, { readonly shown: Shown; readonly at: number }>()
   const moves = new Map<string, Moving>()
+  const terminalWaits = new Set<() => void>()
+  const openingTabs = new Map<string, Promise<string>>()
+  const openedTabs = new Map<string, string>()
   const mover: MoveHere = {
     moves,
     placing: new Map(),
@@ -598,7 +603,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     flush: (session, signal, onRelay) => queue.flush(session, signal, onRelay),
     onRecordsChange,
     opening: new Map(),
-    touched: new Map(),
     activity: new Activity(),
     onStatusElsewhere: (machine, session, status) => {
       const { statuses, since, background } = othersStatuses.get(machine)?.shown ?? { statuses: {}, since: {}, background: [] }
@@ -606,35 +610,54 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       othersStatuses.set(machine, { shown: { statuses: { ...statuses, [session]: status }, since: Object.fromEntries(Object.entries(since).filter(([id]) => id !== session)), background: background.filter((id) => id !== session) }, at: Date.now() })
       sessionsChanged()
     },
-    terminalNow: async (session) => {
+    runnerNow: async (session, waitMs = 0) => {
       await following.read
-      return sessionTerminals().get(session)
+      const until = Date.now() + waitMs
+      for (;;) {
+        const runner = (await runnerTerminals()).get(session)
+        if (runner !== undefined || Date.now() >= until) return runner
+        await new Promise<void>((resolve) => {
+          const woken = (): void => {
+            clearTimeout(late)
+            terminalWaits.delete(woken)
+            resolve()
+          }
+          const late = setTimeout(woken, until - Date.now())
+          terminalWaits.add(woken)
+        })
+      }
     },
-    asleepNow: async (session) => {
+    tabOf: async (session, open) => {
       await following.read
-      return asleepTerminals().get(session)
+      const tab = sessionTerminals().get(session)
+      const opened = openedTabs.get(session)
+      if (tab !== undefined) openedTabs.delete(session)
+      if (tab !== undefined) return tab
+      if (opened !== undefined && !terminals.has(opened)) return opened
+      const opening = openingTabs.get(session) ?? open().then((address) => { openedTabs.set(session, address); return address }).finally(() => openingTabs.delete(session))
+      openingTabs.set(session, opening)
+      return await opening
     },
   }
   const noteChildren = noteWaiting(capture, mover, () => {
     activityChanged()
     sessionsChanged()
   })
-  let isEnding = false
-  const endUnseenNow = (): void => {
-    if (isEnding) return
-    isEnding = true
-    void settle('asleep', () => endUnseen()).finally(() => (isEnding = false))
+  let isReleasing = false
+  const releasePoliciesNow = (): void => {
+    if (isReleasing) return
+    isReleasing = true
+    void settle('release policies', () => setReleasePolicies()).finally(() => (isReleasing = false))
   }
   const recordsChanged = (): void => {
     activityChanged()
     noteChildren()
     labelNow()
-    endUnseenNow()
+    releasePoliciesNow()
     sessionsChanged()
     for (const read of recordsHeard) read()
   }
   const archiveSession = async (asked: string, archived: boolean): Promise<void> => void (await archive(relay, await sessionOf(capture, asked), archived))
-  const lastPromptAt = (session: string): string => capture.db.query<{ last_prompt_at: string }, [string]>('select last_prompt_at from sessions where id = ?').get(session)?.last_prompt_at ?? ''
   const deleteSession = async (asked: string): Promise<string> => {
     const session = await sessionOf(capture, asked)
     const parent = (await agentsOf(capture)).agents.find(({ id }) => id === session)?.parent ?? ''
@@ -662,14 +685,30 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
 
   let terminals: ReadonlyMap<string, Terminal> = new Map()
   const isHere = (address: string): boolean => !address.includes('/')
-  const sessionIn = (address: string): string => terminals.get(address)?.labels[SESSION_LABEL] ?? ''
-  const terminalsOf = (isAsleepNow: boolean): Map<string, string> => {
+  const ownLabels = new Map<string, string>()
+  const sessionIn = (address: string): string => terminals.get(address)?.labels[SESSION_LABEL] ?? ownLabels.get(address) ?? ''
+  const sessionTerminals = (): Map<string, string> => {
     const found = new Map<string, string>()
-    for (const [address, terminal] of terminals) if (isHere(address) && terminal.state === 'live' && sessionIn(address) !== '' && isAsleep(terminal.labels) === isAsleepNow) found.set(sessionIn(address), address)
+    for (const [address, terminal] of terminals) if (isHere(address) && terminal.state === 'live' && sessionIn(address) !== '') found.set(sessionIn(address), address)
     return found
   }
-  const sessionTerminals = (): Map<string, string> => terminalsOf(false)
-  const asleepTerminals = (): Map<string, string> => terminalsOf(true)
+  const runsOf = async (): Promise<[address: string, session: string, terminal: Terminal][]> => {
+    const sessionOfPid = new Map((await recordedSessions(roots.claudeHome)).map(({ pid, sessionId }) => [pid, sessionId]))
+    return [...terminals].flatMap(([address, terminal]): [string, string, Terminal][] => {
+      const pid = [terminal.pid, terminal.foreground?.pid].find((each): each is number => typeof each === 'number' && sessionOfPid.has(each))
+      const session = pid === undefined ? undefined : sessionOfPid.get(pid)
+      return isHere(address) && terminal.state === 'live' && session !== undefined ? [[address, session, terminal]] : []
+    })
+  }
+  const runnerTerminals = async (): Promise<Map<string, string>> => {
+    const runners = new Map((await runsOf()).map(([address, session]) => [session, address]))
+    for (const [session, address] of sessionTerminals()) if (!runners.has(session) && journalOf(capture.db, session)?.tool === 'codex') runners.set(session, address)
+    return runners
+  }
+  const asleepSessions = async (): Promise<string[]> => {
+    const running = new Set((await recordedSessions(roots.claudeHome)).map(({ sessionId }) => sessionId))
+    return [...sessionTerminals().keys()].filter((session) => !running.has(session))
+  }
   const shownSessionsAt = (): Map<string, number> => {
     const shown = new Map<string, number>()
     for (const [address, terminal] of terminals) if (sessionIn(address) !== '') shown.set(sessionIn(address), Math.max(shown.get(sessionIn(address)) ?? 0, shownAt(terminal.labels)))
@@ -677,15 +716,19 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   const labelledAs = new Map<string, string>()
   const labelOwnRuns = async (): Promise<void> => {
-    const sessionOfPid = new Map((await recordedSessions(roots.claudeHome)).map(({ pid, sessionId }) => [pid, sessionId]))
+    const tabs: [string, string, number | undefined][] = (await runsOf()).filter(([, , terminal]) => terminal.labels[SPACE_LABEL] !== undefined).map(([address, session, terminal]) => [address, session, terminal.foreground?.pid ?? terminal.pid ?? undefined])
     for (const [address, terminal] of terminals) {
-      if (!isHere(address) || terminal.state !== 'live') continue
-      const codex = terminal.foreground !== null && sessionIn(address) === '' && isCodexRun(terminal.foreground.argv) ? codexSessionOf(terminal.foreground.pid) : undefined
-      const pid = [terminal.pid, terminal.foreground?.pid].find((each): each is number => typeof each === 'number' && sessionOfPid.has(each))
-      const session = codex ?? (pid === undefined ? undefined : sessionOfPid.get(pid))
-      const run = `${session}\0${pid ?? terminal.foreground?.pid ?? ''}`
-      if (session === undefined || sessionIn(address) === session || labelledAs.get(address) === run) continue
+      const attached = terminal.labels[CMOD_SESSION_LABEL] ?? ''
+      if (isHere(address) && terminal.state === 'live' && attached !== '' && terminal.labels[SPACE_LABEL] !== undefined) tabs.push([address, attached, terminal.pid ?? undefined])
+      if (!isHere(address) || terminal.state !== 'live' || terminal.foreground === null || sessionIn(address) !== '' || !isCodexRun(terminal.foreground.argv)) continue
+      const codex = codexSessionOf(terminal.foreground.pid)
+      if (codex !== undefined) tabs.push([address, codex, terminal.foreground.pid])
+    }
+    for (const [address, session, pid] of tabs) {
+      const run = `${session}\0${pid ?? ''}`
+      if (sessionIn(address) === session || labelledAs.get(address) === run) continue
       await label(address, SESSION_LABEL, session)
+      ownLabels.set(address, session)
       labelledAs.set(address, run)
     }
   }
@@ -694,60 +737,24 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   let labelling = Promise.resolve()
   const labelNow = (): void => void (labelling = labelling.then(() => settle('labelled', labelOwnRuns)))
-  const isAsleepRunner = (terminal: Terminal, record: { readonly pid: number } | undefined): boolean => {
-    const [program = '', command] = terminal.foreground?.argv ?? []
-    if (basename(program) !== 'anyhost' || command !== 'run' || terminal.foreground === null) return false
-    return record === undefined || !familyOf(terminal.foreground.pid).includes(record.pid)
-  }
-  const resumedIn = new Map<string, number>()
-  const keepSessionIn = async (address: string, session: string, wasAsleep: boolean): Promise<void> => {
-    if (Date.now() - (resumedIn.get(address) ?? 0) < RESUME_IN_PLACE_MS) return
-    const isHeldHere = (journalOf(capture.db, session)?.holder ?? '') === ''
-    if (!isHeldHere) return void (await endTerminal(address, 'close'))
-    resumedIn.set(address, Date.now())
-    await (wasAsleep ? sleepInPlace(address) : resumeInPlace(capture, session, address)).catch(async (error: unknown) => {
-      console.error(`${new Date().toISOString()} anyhost closes ${address}, as ${session.slice(0, 8)} could not resume in it: ${error instanceof Error ? error.message : String(error)}`)
-      await endTerminal(address, 'close')
-    })
-  }
-  const discardIdle = async (): Promise<void> => {
-    const records = new Map((await recordedSessions(roots.claudeHome)).map((record) => [record.sessionId, record]))
+  const attachedIn = new Map<string, number>()
+  const attachInPlace = async (): Promise<void> => {
     const now = Date.now()
     for (const [address, terminal] of terminals) {
       const session = sessionIn(address)
-      if (!isHere(address) || session === '' || terminal.state !== 'live') continue
-      const record = records.get(session)
-      if (isKeptShell(terminal)) {
-        await keepSessionIn(address, session, isAsleep(terminal.labels))
+      if (!isHere(address) || session === '' || terminal.state !== 'live' || !(isKeptShell(terminal) || (terminal.labels[ASLEEP_BEFORE_CMOD] ?? '') !== '')) continue
+      if (now - (attachedIn.get(address) ?? 0) < ATTACH_IN_PLACE_MS) continue
+      attachedIn.set(address, now)
+      const journal = journalOf(capture.db, session)
+      if ((journal?.holder ?? '') !== '') {
+        await closeTerminal(address)
         continue
       }
-      if (isAsleepRunner(terminal, record)) {
-        await endTerminal(address, 'close')
-        continue
-      }
-      if (record === undefined || mover.activity.of(record) !== 'idle') continue
-      const since = record.statusSince ?? now
-      const isAsked = Number(terminal.labels[SLEEP_LABEL] ?? 0) > (Date.parse(lastPromptAt(session)) || 0)
-      const lastActive = Math.max(since, shownAt(terminal.labels), mover.touched.get(session) ?? 0)
-      if (!isAsked && (isShown(terminal.labels, now) || now - lastActive < STOP_MS)) continue
-      await stopIfStillIdle(session, record.statusSince, now, isAsked)
+      await sendTo(address, journal?.tool === 'codex' ? `exec codex resume ${session}` : `exec '${await cmodPath()}' sessions attach ${session}`)
+      if ((terminal.labels[ASLEEP_BEFORE_CMOD] ?? '') !== '') await label(address, ASLEEP_BEFORE_CMOD, '')
     }
   }
-  const stopIfStillIdle = async (session: string, since: number | undefined, decidedAt: number, isAsked: boolean): Promise<void> => {
-    const isTouched = (): boolean => mover.opening.has(session) || (mover.touched.get(session) ?? 0) >= decidedAt
-    if (isTouched()) return
-    const record = (await recordedSessions(roots.claudeHome)).find((entry) => entry.sessionId === session)
-    if (record === undefined || record.statusSince !== since || mover.activity.of(record) !== 'idle' || isTouched()) return
-    if (!isAsked && (await sharedOf(relay).catch(() => sharedIn(relay.cached([SHARED_KEY])[0]))).pinned[session] !== undefined) return
-    await stopCopy(capture, session, 'sleep')
-  }
-  let isDiscarding = false
-  const discardNow = (): void => {
-    if (isDiscarding) return
-    isDiscarding = true
-    void settle('discard', discardIdle).finally(() => (isDiscarding = false))
-  }
-  setInterval(discardNow, DISCARD_EVERY_MS)
+  const attachNow = (): void => void settle('attached', attachInPlace)
   const isClosedByPerson = (terminal: Terminal | undefined): boolean => terminal !== undefined && (terminal.reason === 'killed' || (terminal.reason === 'exited' && terminal.exitCode === 0))
   const archiveClosed = (change: TerminalChange): void => {
     const session = sessionIn(change.address)
@@ -816,24 +823,25 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     if (place !== 'peek' && place !== 'hide') void restoreOpened(shown.session)
     return shown
   }
-  const waking = new Set<string>()
-  const wakeAsked = (address: string): void => {
-    const session = sessionIn(address)
-    if (!isHere(address) || session === '' || waking.has(address) || !isWakeAsked(terminals.get(address)?.labels ?? {})) return
-    waking.add(address)
-    void settle('wake', async () => void (await showSession(session, 'focus'))).finally(() => waking.delete(address))
-  }
   const following = followTerminals((now, change) => {
     terminals = now
-    for (const address of change === undefined ? now.keys() : change.type === 'labels' ? [change.address] : []) wakeAsked(address)
+    if (change?.type === 'labels' || change?.type === 'removed') ownLabels.delete(change.address)
+    for (const wake of [...terminalWaits]) wake()
     if (change === undefined) void settle('herdr-core environment', checkCoreMarkers)
     if (change === undefined || change.type === 'created' || change.type === 'restarted' || (change.type === 'foreground' && isCodexRun(now.get(change.address)?.foreground?.argv ?? []))) labelNow()
-    if (change === undefined || (change.type === 'labels' && (now.get(change.address)?.labels[SLEEP_LABEL] ?? '') !== '')) discardNow()
+    if (change === undefined || change.type === 'foreground' || change.type === 'lost') attachNow()
     if (change !== undefined) archiveClosed(change)
     if (change?.type === 'turn' && labelledShown.has(change.address) && sessionIn(change.address) !== '') unvisited.add(sessionIn(change.address))
     if (change === undefined || change.type === 'turn' || SHOWN_CHANGES.has(change.type)) void showNow()
   })
   setInterval(() => void showNow(), SHOWN_EVERY_MS)
+  let showToCmod: (session: string) => Promise<unknown> = async () => undefined
+  const tellCmodShown = (): void => {
+    const now = Date.now()
+    const sessions = new Set(sessionTerminalsOf(new Set([...windows.values()].filter((window) => now - window.at <= SHOWN_MS).flatMap((window) => window.terminals))).values())
+    for (const session of sessions) void showToCmod(session).catch(readFailed(`whether cmod heard that ${session.slice(0, 8)} shows`))
+  }
+  setInterval(tellCmodShown, CMOD_SHOWN_EVERY_MS)
   const watchable: readonly { readonly folder: string; readonly depth: number }[] = [...watchedFolders(roots), { folder: records, depth: 1 }, { folder: dataRoot(), depth: Infinity }]
   const heard = (path: string): void => {
     if (watchable.some(({ folder }) => folder === path)) void watchFolders()
@@ -1086,21 +1094,22 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   let nextPurges: readonly Purge[] = []
   let isDeletesMarked = false
-  const endUnseen = async (): Promise<void> => {
-    const unseen = []
-    const terminalOf = sessionTerminals()
-    const now = Date.now()
+  const releasePolicies = new Map<string, string>()
+  const setReleasePolicies = async (): Promise<void> => {
     const records = await recordedSessions(roots.claudeHome)
     if (records.length === 0) return
-    for (const record of records) {
-      const status = mover.activity.of(record)
-      const labels = terminals.get(terminalOf.get(record.sessionId) ?? '')?.labels ?? {}
-      const lastSeen = Math.max(record.statusSince ?? now, shownAt(labels), mover.touched.get(record.sessionId) ?? 0)
-      if (status !== 'working' && status !== 'waiting' && !mover.opening.has(record.sessionId) && !isShown(labels, now) && now - lastSeen >= LEFT_SCREEN_MS) unseen.push(record.sessionId)
+    const agents = new Map((await listedAgents()).map((agent) => [agent.id, agent]))
+    for (const { sessionId } of records) {
+      const state = agents.get(sessionId)?.state ?? 'inbox'
+      if (GONE.has(state)) {
+        await stopCopy(capture, sessionId)
+        continue
+      }
+      const policy = JSON.stringify({ idleAfterMs: (agents.get(sessionId)?.pinned ?? '') !== '' ? 'never' : RESTING.has(state) ? LEFT_SCREEN_MS : STOP_MS })
+      if (releasePolicies.get(sessionId) === policy) continue
+      await cmod(['sessions', 'update', sessionId, '--release', policy])
+      releasePolicies.set(sessionId, policy)
     }
-    const states = new Map((await listedAgents()).map(({ id, state }) => [id, state]))
-    for (const { sessionId } of records) if (GONE.has(states.get(sessionId) ?? 'inbox')) await stopCopy(capture, sessionId, 'close')
-    for (const session of unseen) if (RESTING.has(states.get(session) ?? 'inbox')) await stopCopy(capture, session, 'sleep')
   }
   const listedAgents = async (): Promise<readonly Agent[]> => {
     const { devices } = await machinesForList()
@@ -1115,7 +1124,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     await readDataFolders()
     await listWritten()
     await readOptions()
-    await settle('environment', () => loginEnvironment())
     await settle('backup', async () => {
       queueFiles(await changedFiles(capture, isAll ? 0 : started - QUIET_MS))
       if (isAll) sweptAllAt = started
@@ -1124,7 +1132,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     if (relay.state.is !== 'connected') return
     if (queue.uploadEvery === 0) queue.drain()
     await settle('index', () => writeIndex(capture))
-    await settle('asleep', () => endUnseen())
+    await settle('release policies', () => setReleasePolicies())
     await settle('purges', () => purgesNext())
     await settle('t3', () => copyT3Marks(relay, capture.db))
     noteChildren()
@@ -1288,7 +1296,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   const agentsEverywhere = async (): Promise<Agents & { readonly asleep: readonly string[]; readonly machines: Awaited<ReturnType<typeof machinesForList>>['machines'] }> => {
     const [elsewhere, here, { devices, machines }] = await Promise.all([statusesElsewhereNow(), statusesHere(capture, mover.activity), machinesForList()])
     const known = new Map(devices.map((machine) => [machine.id, machine]))
-    return { ...(await agentsOf(capture, { statuses: { ...elsewhere.statuses, ...here.statuses }, since: { ...elsewhere.since, ...here.since }, background: [...elsewhere.background, ...here.background] }, sessionTerminals(), shownSessionsAt(), await listOf(known))), asleep: [...asleepTerminals().keys()], machines }
+    return { ...(await agentsOf(capture, { statuses: { ...elsewhere.statuses, ...here.statuses }, since: { ...elsewhere.since, ...here.since }, background: [...elsewhere.background, ...here.background] }, sessionTerminals(), shownSessionsAt(), await listOf(known))), asleep: await asleepSessions(), machines }
   }
   const listings = new Map<string, { readonly agents: Listing; readonly rest: number | bigint }>()
   const listNow = async (after?: string): Promise<object> => {
@@ -1355,6 +1363,8 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     readonly folder?: string
     readonly prompt?: string
     readonly parent?: string
+    readonly model?: string
+    readonly effort?: string
     readonly text?: string
     readonly keys?: readonly string[]
     readonly lines?: number
@@ -1381,7 +1391,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     readonly source?: string
     readonly title?: string
   }
-  const act = async (pathname: string, { id = '', link = '', session = '', machine = '', folder = '', prompt = '', parent = '', text = '', keys = [], lines = 0, messages = 0, skip = 0, sleep = false, place = 'focus', sender = '', apiToken, target = '', archived = true, settled = true, until, pinned = true, settleAfterDays, purgeAfterDays, project = '', name, at = '', changes = [], window = '', terminals: onScreen = [], event = '', source = '', title = '' }: Asked): Promise<Response> => {
+  const act = async (pathname: string, { id = '', link = '', session = '', machine = '', folder = '', prompt = '', parent = '', model = '', effort = '', text = '', keys = [], lines = 0, messages = 0, skip = 0, sleep = false, place = 'focus', sender = '', apiToken, target = '', archived = true, settled = true, until, pinned = true, settleAfterDays, purgeAfterDays, project = '', name, at = '', changes = [], window = '', terminals: onScreen = [], event = '', source = '', title = '' }: Asked): Promise<Response> => {
     switch (pathname) {
       case '/connect': {
         if (connecting?.view.is === 'running') return Response.json(connecting.view)
@@ -1439,7 +1449,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           if (await recordSummaryFrom(capture, session, 'claude', [transcript])) void settle('index', () => writeIndex(capture))
           sessionsChanged()
         }
-        if (event === 'quit' || (event === 'interrupted' && sessionTerminals().has(session)))
+        if (event === 'quit' || (event === 'interrupted' && (await runnerTerminals()).has(session)))
           void settle('closed', async () => {
             await unlabelShellsOf(session)
             await archiveSession(session, true)
@@ -1514,7 +1524,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         if (!(await keepHere(capture, session, mover))) return failed(400, `No move of ${session} can keep it here now: none runs, or its machine runs it already.`)
         return Response.json({})
       case '/new':
-        return await startNew(capture, machine, folder, prompt, mover, parent === '' ? undefined : { parent, title }).then(
+        return await startNew(capture, machine, folder, prompt, mover, parent === '' ? undefined : { parent, title, ...(model === '' ? {} : { model }), ...(effort === '' ? {} : { effort }) }).then(
           async (started) => {
             await updateShared(relay, (shared) => ({ ...shared, lastMachine: machine || device.name }))
             return Response.json({ session: started, machine: machine || device.name })
@@ -1578,7 +1588,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   relay.on('welcome', () => void releaseHeld().then(placeAll).catch(readFailed('the sessions to place')))
   void releaseHeld().then(placeAll).catch(readFailed('the sessions to place'))
-  void settle('environment', () => saveLoginEnvironment())
   void settle('fork starts', () => indexForkStarts(capture))
   void connect().then(
     (connection) => {
@@ -1590,6 +1599,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       })
       relay.on('presence', (presence) => devices.tell('Change', { device: presence.device.id }))
       relay.on('cmod', ({ from, message }) => devices.tell('Message', { device: from.id, message }))
+      showToCmod = (session) => connection.call('cmod/UI', 'show', [session, 'anyhost', [], { isVisible: true }])
       provide('cmod/Repository', {
         list: async (prefix) => (await relay.list(`${REPOSITORY}${prefix}`)).map(({ key, size, etag = '' }) => ({ name: key.slice(REPOSITORY.length), size, etag })),
         read: async (name, { path, range }) => {
@@ -1627,6 +1637,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         const found = isJoined() ? (await heldSessions()).find(({ agent }) => agent.id === session) : undefined
         if (found === undefined) throw new NotHeld(session)
         return found
+      }
+      const startOff = async (named: string | undefined, notHeld: () => Error, cwd: string, prompt: string, task: Task | undefined, id?: string): Promise<string> => {
+        const target = isJoined() ? (await machinesForList()).devices.find(({ id, name }) => id === named || name === named) : undefined
+        if (target === undefined || target.id === device.id || relay.connectedMachines().some(({ id }) => id === target.id)) throw notHeld()
+        return await startNew(capture, target.name, cwd, prompt, mover, task, id)
       }
       const readOff = async (session: string, part: string, options: Readonly<Record<string, unknown>>): Promise<unknown> => await readSession(capture, (await offSession(session)).agent, part, options)
       const listedOf = ({ agent, machine }: { readonly agent: Agent; readonly machine: DeviceRef }) => ({
@@ -1669,11 +1684,22 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           await tell(capture, session, { text: '', keys: [], lines: 0, sender: '', sleep: true }, mover)
         },
         startTask: async (session, { prompt, title, cwd = '', device: named }, { caller = '' } = {}) => {
-          const target = isJoined() ? (await machinesForList()).devices.find(({ id, name }) => id === named || name === named) : undefined
-          if (target === undefined || target.id === device.id || relay.connectedMachines().some(({ id }) => id === target.id)) throw new NotHeld(session)
-          const started = await startNew(capture, target.name, cwd, prompt, mover, caller === '' ? undefined : { parent: caller, title })
+          const started = await startOff(named, () => new NotHeld(session), cwd, prompt, caller === '' ? undefined : { parent: caller, title })
           return { id: started, title, openedBy: caller, openedAt: new Date().toISOString() }
         },
+        start: async ({ id, prompt = '', title, cwd = '', device: named, parent, model }) => {
+          const started = await startOff(named, () => new NotHeld(named ?? ''), cwd, prompt, { ...(parent === undefined ? {} : { parent }), ...(title === undefined ? {} : { title }), ...(model === undefined ? {} : { model }) }, id)
+          return listedOf(await ownedSession(started))
+        },
+        open: async (session) => {
+          await offSession(session)
+          await openHere(capture, session, mover)
+          const listed = JSON.parse(await cmod(['sessions', 'list', '--running', '--every-project', '--json'])) as readonly { readonly id: string; readonly process?: CmodInterfaces['cmod/Sessions']['methods']['open'] extends (...args: never[]) => infer P ? P : never }[]
+          const running = listed.find(({ id }) => id === session)?.process
+          if (running === undefined) throw new Error(`cmod lists no process of ${session.slice(0, 8)} after anyhost opened it on ${device.name}.`)
+          return running
+        },
+        release: async (session) => void (await offSession(session)),
         update: async (session) => {
           const { machine } = await ownedSession(session)
           throw new Error(`${session.slice(0, 8)} is a session of ${machine.name}, which is off, so it takes a change once ${machine.name} connects.`)
@@ -1710,9 +1736,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
             const program = terminal.program ?? terminal.mod
             if (terminal.mod !== 'cmod' || terminal.device.id !== device.id || listenedTerminals.has(program)) continue
             listenedTerminals.add(program)
-            terminal.onPressed(({ session }) => void mover.touched.set(session, Date.now()))
             terminal.onShown(({ session, place }) => {
-              mover.touched.set(session, Date.now())
               if (place !== 'peek' && place !== 'hide') void restoreOpened(session)
             })
           }

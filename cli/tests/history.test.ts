@@ -26,12 +26,11 @@ function moverOf(capture: Capture): MoveHere {
     problems: failTest,
     checkouts: '',
     opening: new Map(),
-    touched: new Map(),
     activity: new Activity(),
     onRecordsChange: () => () => undefined,
     onStatusElsewhere: () => undefined,
-    terminalNow: async () => undefined,
-    asleepNow: async () => undefined,
+    runnerNow: async () => undefined,
+    tabOf: (...[, open]) => open(),
     queue: (session, _tool, path) => void queued.set(session, (queued.get(session) ?? new Set()).add(path)),
     flush: async (session) => {
       const paths = queued.get(session) ?? new Set()

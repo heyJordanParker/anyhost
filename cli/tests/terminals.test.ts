@@ -1,22 +1,21 @@
 import { expect, spyOn } from 'bun:test'
 import { test, whenTestEnds } from './test.ts'
 import type { Subprocess } from 'bun'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { Readable } from 'node:stream'
-import { claudeStart, commandOf, currentFolderOf, isAlive, openFilesOf, processes, resumeArgv, resumedOf, startOf } from '../src/claude.ts'
+import { commandOf, currentFolderOf, openFilesOf, processes, startOf } from '../src/claude.ts'
 import type { Status } from '../src/serve.ts'
 import { shellsOf } from '../src/hc.ts'
-import { familyOf, lastFolderOf, transcriptTailOf } from '../src/transcript.ts'
-import { memoryRelay, until, welcomed } from './memory.ts'
-import { anyhostOn, cmodServeOf, coreEvent, coreSays, decoder, DESKTOP, hookOn, LAPTOP, logOf, machineFor, metadataLine, OTHER_SESSION, postTo, roots, runningOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, temporaryFolder, terminalIn, watchList, withCmod, workerOn } from './program.ts'
+import { familyOf } from '../src/transcript.ts'
+import { memoryRelay, until } from './memory.ts'
+import { anyhostOn, cmodServeOf, coreEvent, coreSays, decoder, hookOn, LAPTOP, logOf, machineFor, metadataLine, OTHER_SESSION, postTo, runningOn, runsOn, tabsOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, temporaryFolder, terminalIn, watchList, withCmod } from './program.ts'
 
 const SHELL = ['/bin/zsh', '-l']
 const CLAUDE = ['claude']
 const THIRD_SESSION = '33333333-4444-5555-6666-777777777777'
 const FOURTH_SESSION = '44444444-5555-6666-7777-888888888888'
-const FIFTH_SESSION = '55555555-6666-7777-8888-999999999999'
 
 type Machine = Awaited<ReturnType<typeof machineFor>>
 
@@ -29,17 +28,6 @@ const claudeIn = (machine: Machine, address: string, session: string, status: st
 }
 
 const hasEnded = (copy: Subprocess): boolean => copy.exitCode !== null || copy.signalCode !== null
-
-const printedUntil = async (child: { readonly stdout: ReadableStream<Uint8Array> }, end: string): Promise<string> => {
-  const reader = child.stdout.getReader()
-  let printed = ''
-  for (let read = await reader.read(); !read.done; read = await reader.read()) {
-    printed += decoder.decode(read.value)
-    if (printed.includes(end)) break
-  }
-  reader.releaseLock()
-  return printed
-}
 
 test("a program started from inside a Claude Code session runs herdr-core without that session's markers, so no terminal it reaches saves no transcript", async () => {
   const relay = await memoryRelay()
@@ -77,99 +65,6 @@ test("a herdr-core that gives its terminals a Claude Code session's markers show
   expect(marked).toContain('CLAUDECODE, CLAUDE_CODE_CHILD_SESSION')
 }, 60_000)
 
-test.serial("the launcher starts Claude Code with the saved login environment, without a Claude Code session's markers, and with the home folder's trust as Claude Code's own pid and start", async () => {
-  const state = temporaryFolder()
-  const before = process.env['XDG_STATE_HOME']
-  process.env['XDG_STATE_HOME'] = state
-  whenTestEnds(() => {
-    if (before === undefined) delete process.env['XDG_STATE_HOME']
-    else process.env['XDG_STATE_HOME'] = before
-  })
-  mkdirSync(join(state, 'anyhost'))
-  writeFileSync(join(state, 'anyhost', 'environment.json'), JSON.stringify({ changedAt: 0, environment: { ANYHOST_PROBE: 'login' } }))
-
-  const child = spawnForTest(claudeStart(['sh', '-c', 'echo "$$ $ANYHOST_PROBE ${CLAUDECODE:-unmarked} trust=$CLAUDE_CODE_RELAUNCH_HOME_TRUST;"; sleep 10'], true), { env: { ...process.env, CLAUDECODE: '1' } })
-  const printed = await printedUntil(child, ';')
-  const claude = Number(printed.split(' ')[0])
-
-  expect(claude).not.toBe(child.pid)
-  expect(printed).toBe(`${claude} login unmarked trust=${claude}:${startOf(claude)};\n`)
-})
-
-test('a resumed session runs as the agent it last ran as, on the model and effort its last turn ran with, in the folder it last ran in, from one read of its transcript', async () => {
-  const transcript = join(temporaryFolder(), `${SESSION}.jsonl`)
-  writeFileSync(
-    transcript,
-    `{"type":"agent-setting","agentSetting":"planner","sessionId":"${SESSION}"}\n{"type":"user","cwd":"/work/first","message":{"role":"user","content":"Plan the trip"}}\n{"type":"assistant","cwd":"/work/trip","message":{"model":"claude-haiku-5-5"},"effort":"medium"}\n{"type":"agent-setting","agentSetting":"pstack:poteto-agent","sessionId":"${SESSION}"}\n`,
-  )
-
-  const tail = await transcriptTailOf(transcript)
-
-  expect(resumeArgv(SESSION, resumedOf(tail))).toEqual(['claude', '--agent', 'pstack:poteto-agent', '--model', 'claude-haiku-5-5', '--effort', 'medium', '--resume', SESSION])
-  expect(lastFolderOf(tail)).toBe('/work/trip')
-})
-
-test('an idle session no screen shows is discarded after the stop time, while one that works, one a screen shows, a pinned one and the rest of its terminals stay, and Sleep discards an idle one at once', async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  const idle = claudeIn(laptop, 't0', SESSION, 'idle')
-  const working = claudeIn(laptop, 't1', OTHER_SESSION, 'busy')
-  const shown = claudeIn(laptop, 't2', THIRD_SESSION, 'idle')
-  const backgrounded = claudeIn(laptop, 't3', FOURTH_SESSION, 'shell')
-  const pinned = claudeIn(laptop, 't4', FIFTH_SESSION, 'idle')
-  await relay.objects.put('shared.json', JSON.stringify({ pinned: { [FIFTH_SESSION]: new Date().toISOString() } }))
-  const shownLabels = { 'anyhost.session': THIRD_SESSION, 'anyhost.shown.device-desktop': String(Date.now()) }
-  coreSays(laptop.folder, {
-    seq: 1,
-    terminals: [
-      terminalIn('t0', CLAUDE, { 'anyhost.session': SESSION }),
-      terminalIn('t1', CLAUDE, { 'anyhost.session': OTHER_SESSION }),
-      terminalIn('t2', CLAUDE, shownLabels),
-      terminalIn('t3', CLAUDE, { 'anyhost.session': FOURTH_SESSION }),
-      terminalIn('t4', CLAUDE, { 'anyhost.session': FIFTH_SESSION }),
-    ],
-  })
-
-  await serveOn({ ...laptop.env, ANYHOST_STOP_MS: '2000' })
-  await until(() => hasEnded(idle), 'the idle session ending', 15_000)
-  await Bun.sleep(2000)
-  const kept = [working, shown, backgrounded, pinned].map(hasEnded)
-  coreSays(laptop.folder, coreEvent('labels', 't2', { labels: { ...shownLabels, 'anyhost.sleep': String(Date.now()) } }))
-
-  expect(kept).toEqual([false, false, false, false])
-  await until(() => hasEnded(shown), 'Sleep ending the shown session', 10_000)
-  expect(logOf(laptop.folder, 'labels.log')).toContain('t0 anyhost.session=')
-  expect(Object.keys((await sharedIn(relay)).archived ?? {})).toEqual([])
-}, 60_000)
-
-test('Sleep asked while a session works, which a screen shows, puts it to sleep once its turn ends', async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  const labels = { 'anyhost.session': SESSION, 'anyhost.shown.device-desktop': String(Date.now()) }
-  const working = claudeIn(laptop, 't0', SESSION, 'busy', Date.now())
-  coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t0', CLAUDE, labels)] })
-  await serveOn(laptop.env)
-
-  coreSays(laptop.folder, coreEvent('labels', 't0', { labels: { ...labels, 'anyhost.sleep': String(Date.now()) } }))
-  writeFileSync(join(laptop.env['CLAUDE_CONFIG_DIR'] ?? '', 'sessions', `${working.pid}.json`), JSON.stringify({ pid: working.pid, sessionId: SESSION, procStart: startOf(working.pid), kind: 'interactive', status: 'idle', statusUpdatedAt: Date.now() + 1000 }))
-  await working.exited
-
-  expect(hasEnded(working)).toBe(true)
-}, 60_000)
-
-const PLACED = { 'anyhost.session': SESSION, 'herdr.space': 'sp1', 'herdr.tab': 'tb1' }
-
-const startScriptIn = async (machine: Machine): Promise<{ readonly start: Subprocess<'pipe', 'pipe', 'inherit'>; readonly claude: number }> => {
-  const launcher = claudeStart(['sh', '-c', 'echo "$$;"; exec sleep 600'], false).with(4, join(machine.env['XDG_STATE_HOME'] ?? '', 'anyhost', 'environment.json'))
-  const start = spawnForTest(launcher, { stdin: 'pipe', env: { ...process.env, HC_TERMINAL_ID: 't0' } })
-  const claude = Number((await printedUntil(start, ';')).split(';')[0])
-  writeFileSync(join(machine.env['CLAUDE_CONFIG_DIR'] ?? '', 'sessions', `${claude}.json`), JSON.stringify({ pid: claude, sessionId: SESSION, procStart: startOf(claude), kind: 'interactive', status: 'idle', statusUpdatedAt: Date.now() - 10_000 }))
-  mkdirSync(join(machine.folder, 'terminals'), { recursive: true })
-  writeFileSync(join(machine.folder, 'terminals', 't0'), `${SESSION} ${start.pid}\n`)
-  coreSays(machine.folder, { seq: 1, terminals: [terminalIn('t0', CLAUDE, PLACED)] })
-  return { start, claude }
-}
-
 const transcriptIn = (machine: Machine, session = SESSION): string => {
   const cwd = join(machine.env['HOME'] ?? '', 'work')
   const transcript = join(machine.env['CLAUDE_CONFIG_DIR'] ?? '', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${session}.jsonl`)
@@ -178,9 +73,6 @@ const transcriptIn = (machine: Machine, session = SESSION): string => {
   writeFileSync(transcript, `{"type":"user","cwd":"${cwd}","sessionId":"${session}","message":{"role":"user","content":"Plan the trip"}}\n`)
   return cwd
 }
-
-const TYPED = /^t0 exec \/bin\/sh \S+\.sh$/
-const startedBy = (typed: string): string => readFileSync(typed.slice(typed.lastIndexOf(' ') + 1), 'utf8')
 
 const sendsOn = (machine: Machine): AsyncIterator<string> => {
   const fifo = join(machine.folder, 'sent.fifo')
@@ -191,281 +83,98 @@ const sendsOn = (machine: Machine): AsyncIterator<string> => {
   return lines[Symbol.asyncIterator]()
 }
 
-test('a session that sleeps keeps its terminal, so its pane keeps its place: Claude Code ends, the asleep line takes the terminal, and an archive leaves it', async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  const { start, claude } = await startScriptIn(laptop)
+const runnerIn = (machine: Machine, address: string, session: string, status: string) => {
+  const copy = claudeIn(machine, address, session, status)
+  return { copy, terminal: { ...terminalIn(address, CLAUDE, {}), pid: copy.pid, foreground: { argv: CLAUDE, pid: copy.pid } } }
+}
 
-  await serveOn({ ...laptop.env, ANYHOST_STOP_MS: '2000' })
-  const shown = await printedUntil(start, 'continue it')
-  const archived = await anyhostOn(laptop.env, ['archive', SESSION])
+const transcriptOf = (machine: Machine, cwd: string, session: string): string => join(machine.env['CLAUDE_CONFIG_DIR'] ?? '', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${session}.jsonl`)
 
-  expect(shown).toContain('Asleep · Press any key to continue it')
-  expect(isAlive(claude)).toBe(false)
-  expect(archived.code).toBe(0)
-  expect(hasEnded(start)).toBe(false)
-  expect(logOf(laptop.folder, 'labels.log').map((line) => line.replace(/=\d+$/, '=<ms>'))).toEqual(['t0 anyhost.asleep=<ms>'])
-  expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('kill') || call.startsWith('run'))).toEqual([])
-}, 60_000)
+const cmodOn = (machine: Machine): string => join(machine.env['XDG_DATA_HOME'] ?? '', 'cmod', 'programs', 'cmod')
 
-test('a session another machine takes falls asleep in its terminal on a line that names that machine, which it shows once', async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  const { start, claude } = await startScriptIn(laptop)
-  await serveOn(laptop.env)
-  const desktop = relay.connect(DESKTOP, roots('/home/desktop'))
-  await welcomed(desktop)
-
-  await desktop.runOne({ op: 'claim', session: SESSION, take: true })
-  const shown = await printedUntil(start, 'now.')
-
-  expect(shown).toEndWith(`\x1b[2J\x1b[H\r\n  ${DESKTOP.name} runs this session now.`)
-  expect(isAlive(claude)).toBe(false)
-  expect(existsSync(join(laptop.env['XDG_STATE_HOME'] ?? '', 'anyhost', 'asleep', 't0'))).toBe(false)
-}, 60_000)
-
-test('the asleep line runs the line pasted into it once its Enter arrives, though the paste comes in pieces', async () => {
-  const start = spawnForTest(claudeStart(['sh', '-c', 'echo "$$;"; exec sleep 600'], false), { stdin: 'pipe' })
-  await printedUntil(start, ';')
-  process.kill(start.pid, 'SIGUSR1')
-  await printedUntil(start, 'continue it')
-
-  for (const piece of ['\x1b[200~echo wo', 'ken in $$\x1b[201~', '\r']) {
-    start.stdin.write(piece)
-    await start.stdin.flush()
-  }
-
-  expect(await printedUntil(start, '\n')).toContain(`woken in ${start.pid}\n`)
-}, 60_000)
-
-test('an open of a session asleep in a terminal continues it in that terminal, so no pane opens and its place and size stay', async () => {
+test("each session running here tells cmod when to release it: a pinned one never, an archived one once no screen shows it, any other after anyhost's stop time, and an archived parent's subagent keeps its own", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   const cwd = transcriptIn(laptop)
-  coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t0', ['perl'], { ...PLACED, 'anyhost.asleep': '1000' })] })
+  for (const session of [OTHER_SESSION, THIRD_SESSION, FOURTH_SESSION]) transcriptIn(laptop, session)
+  appendFileSync(transcriptOf(laptop, cwd, OTHER_SESSION), metadataLine({ parent: SESSION }))
+  const runs = [SESSION, OTHER_SESSION, THIRD_SESSION, FOURTH_SESSION].map((session, at) => runnerIn(laptop, `t${at}`, session, 'idle'))
+  coreSays(laptop.folder, { seq: 1, terminals: runs.map(({ terminal }) => terminal) })
+  await relay.objects.put('shared.json', JSON.stringify({ pinned: { [THIRD_SESSION]: new Date().toISOString() } }))
+  await serveOn({ ...laptop.env, ANYHOST_BACKUP_MS: '1000', ANYHOST_LEFT_SCREEN_MS: '5000', ANYHOST_STOP_MS: '60000' })
+  for (const session of [SESSION, OTHER_SESSION, THIRD_SESSION, FOURTH_SESSION]) await hookOn(laptop.socket, 'started', cwd, session)
+
+  expect((await postTo(laptop.socket, '/agents/archive', { session: SESSION, archived: true })).status).toBe(200)
+  const wanted = [
+    `sessions update ${SESSION} --release {"idleAfterMs":5000}`,
+    `sessions update ${OTHER_SESSION} --release {"idleAfterMs":60000}`,
+    `sessions update ${THIRD_SESSION} --release {"idleAfterMs":"never"}`,
+    `sessions update ${FOURTH_SESSION} --release {"idleAfterMs":60000}`,
+  ]
+  await until(() => wanted.every((line) => logOf(laptop.folder, 'cmod.log').includes(line)), 'cmod hearing each release policy', 30_000)
+
+  expect(runs.map(({ copy }) => hasEnded(copy))).toEqual([false, false, false, false])
+  expect((await sharedIn(relay)).archived?.[OTHER_SESSION]).toBeUndefined()
+}, 60_000)
+
+test('Sleep releases a session through cmod, which ends its Claude Code and leaves its tab', async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const cwd = transcriptIn(laptop)
+  const { copy, terminal } = runnerIn(laptop, 't0', SESSION, 'idle')
+  coreSays(laptop.folder, { seq: 1, terminals: [terminal, terminalIn('t1', ['cmod', 'sessions', 'attach', SESSION], { 'anyhost.session': SESSION })] })
+  await serveOn(laptop.env)
+  await hookOn(laptop.socket, 'started', cwd)
+
+  const slept = await postTo(laptop.socket, '/agents/tell', { session: SESSION, sleep: true })
+  await copy.exited
+
+  expect(slept.status).toBe(200)
+  expect(logOf(laptop.folder, 'cmod.log')).toContain(`sessions release ${SESSION}`)
+  expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('kill'))).toEqual([])
+}, 60_000)
+
+test('an open of a session that runs nowhere opens it through cmod and shows it in a tab that attaches to it, labelled with the session, so the tab stays as cmod releases and opens it again', async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  transcriptIn(laptop)
+  coreSays(laptop.folder, { seq: 1, terminals: [] })
   await serveOn(laptop.env)
 
   const opened = await postTo(laptop.socket, '/agents/open', { session: SESSION })
 
   expect(opened.status).toBe(200)
-  expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('run'))).toEqual([])
-  expect(sentOn(laptop.folder)).toEqual([expect.stringMatching(TYPED)])
-  expect(startedBy(sentOn(laptop.folder)[0] ?? '')).toMatch(new RegExp(`\\ncd ${cwd} && exec .* claude --resume ${SESSION}\\n$`))
-  expect(logOf(laptop.folder, 'labels.log')).toEqual(['t0 anyhost.asleep=', 't0 anyhost.sleep='])
+  expect(logOf(laptop.folder, 'cmod.log').filter((line) => line.startsWith('sessions open'))).toEqual([`sessions open ${SESSION}`])
+  expect(runsOn(laptop.folder).map(({ session, command }) => [session, command])).toEqual([[SESSION, `claude --resume ${SESSION}`]])
+  expect(tabsOn(laptop.folder).map(({ session, command }) => [session, command])).toEqual([[SESSION, `${cmodOn(laptop)} sessions attach ${SESSION}`]])
 }, 60_000)
 
-test('a key pressed in an asleep terminal continues the session in that terminal', async () => {
+test('an open of a session whose tab is here opens it through cmod in that tab, so no second tab opens', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
-  const cwd = transcriptIn(laptop)
-  const asleep = { ...PLACED, 'anyhost.asleep': '1000' }
-  coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t0', ['perl'], asleep)] })
-  const sent = sendsOn(laptop)
+  transcriptIn(laptop)
+  coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t9', ['cmod', 'sessions', 'attach', SESSION], { 'anyhost.session': SESSION })] })
   await serveOn(laptop.env)
 
-  coreSays(laptop.folder, coreEvent('labels', 't0', { labels: { ...asleep, 'anyhost.wake': '2000' } }))
+  const opened = await postTo(laptop.socket, '/agents/open', { session: SESSION })
 
-  expect(startedBy((await sent.next()).value)).toMatch(new RegExp(`\\ncd ${cwd} && exec .* claude --resume ${SESSION}\\n$`))
+  expect(opened.status).toBe(200)
+  expect(runsOn(laptop.folder).map(({ command }) => command)).toEqual([`claude --resume ${SESSION}`])
+  expect(tabsOn(laptop.folder)).toEqual([])
 }, 60_000)
 
-test('a settled session kept in a tab sleeps in its pane once no screen shows it, and a key in that pane wakes it there and leaves it settled', async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  const cwd = transcriptIn(laptop)
-  const { start, claude } = await startScriptIn(laptop)
-  const sent = sendsOn(laptop)
-  await serveOn({ ...laptop.env, ANYHOST_BACKUP_MS: '1000', ANYHOST_LEFT_SCREEN_MS: '0' })
-  await hookOn(laptop.socket, 'started', cwd, SESSION)
-
-  const settled = await postTo(laptop.socket, '/agents/settle', { session: SESSION, settled: true })
-  const asleep = await printedUntil(start, 'continue it')
-  coreSays(laptop.folder, coreEvent('labels', 't0', { labels: { ...PLACED, 'anyhost.asleep': '1000', 'anyhost.wake': '2000' } }))
-  const woken = (await sent.next()).value
-  const listed = JSON.parse((await anyhostOn(laptop.env, ['list', '--json'])).out) as { readonly agents: readonly { readonly id: string; readonly state: string }[] }
-
-  expect(settled.status).toBe(200)
-  expect(asleep).toContain('Asleep · Press any key to continue it')
-  expect(isAlive(claude)).toBe(false)
-  expect(hasEnded(start)).toBe(false)
-  expect(startedBy(woken)).toMatch(new RegExp(`\\ncd ${cwd} && exec .* claude --resume ${SESSION}\\n$`))
-  expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('run') || call.startsWith('kill'))).toEqual([])
-  expect(listed.agents.find(({ id }) => id === SESSION)?.state).toBe('settled')
-}, 60_000)
-
-test('an idle session counts its stop time from the later of going idle and the last time a screen showed it, so one a screen showed 100 s ago and one that went idle 100 s ago stay', async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  const anHourAgo = Date.now() - 3_600_000
-  const seen = claudeIn(laptop, 't0', OTHER_SESSION, 'idle', anHourAgo)
-  const justIdle = claudeIn(laptop, 't1', THIRD_SESSION, 'idle', Date.now() - 100_000)
-  const unseen = claudeIn(laptop, 't2', SESSION, 'idle', anHourAgo)
-  coreSays(laptop.folder, {
-    seq: 1,
-    terminals: [
-      terminalIn('t0', CLAUDE, { 'anyhost.session': OTHER_SESSION, 'anyhost.shown.device-desktop': String(Date.now() - 100_000) }),
-      terminalIn('t1', CLAUDE, { 'anyhost.session': THIRD_SESSION, 'anyhost.shown.device-desktop': String(anHourAgo) }),
-      terminalIn('t2', CLAUDE, { 'anyhost.session': SESSION }),
-    ],
-  })
-
-  await serveOn({ ...laptop.env, ANYHOST_STOP_MS: '120000', ANYHOST_DISCARD_EVERY_MS: '1000' })
-  await until(() => hasEnded(unseen), 'the unseen idle session ending', 15_000)
-
-  expect([hasEnded(seen), hasEnded(justIdle)]).toEqual([false, false])
-}, 60_000)
-
-test('an open or a message restarts an idle session\'s stop time, as T3 Code touches a session at each use, so one idle for an hour that an agent opened stays', async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  const anHourAgo = Date.now() - 3_600_000
-  const opened = claudeIn(laptop, 't0', OTHER_SESSION, 'idle', anHourAgo)
-  const unopened = claudeIn(laptop, 't1', SESSION, 'idle', anHourAgo)
-  coreSays(laptop.folder, { seq: 1, terminals: [] })
-  await serveOn({ ...laptop.env, ANYHOST_STOP_MS: '120000', ANYHOST_DISCARD_EVERY_MS: '1000' })
-
-  expect(await anyhostOn(laptop.env, ['open', OTHER_SESSION, '--json'])).toMatchObject({ code: 0 })
-  coreSays(laptop.folder, coreEvent('created', 't0', terminalIn('t0', CLAUDE, { 'anyhost.session': OTHER_SESSION })))
-  coreSays(laptop.folder, coreEvent('created', 't1', terminalIn('t1', CLAUDE, { 'anyhost.session': SESSION })))
-  await until(() => hasEnded(unopened), 'the unopened idle session ending', 45_000)
-
-  expect(hasEnded(opened)).toBe(false)
-}, 90_000)
-
-test("a press or a show cmod makes in an idle session's terminal restarts its stop time and a show to a place other than peek or hide brings back an archived session, also after cmod serve starts again", async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  const cwd = transcriptIn(laptop, FOURTH_SESSION)
-  const anHourAgo = Date.now() - 3_600_000
-  const pressed = claudeIn(laptop, 't0', OTHER_SESSION, 'idle', anHourAgo)
-  const shown = claudeIn(laptop, 't1', THIRD_SESSION, 'idle', anHourAgo)
-  const untouched = claudeIn(laptop, 't2', SESSION, 'idle', anHourAgo)
-  coreSays(laptop.folder, { seq: 1, terminals: [] })
-  const cmod = cmodServeOf(laptop)
-  await serveOn(withCmod({ ...laptop.env, ANYHOST_STOP_MS: '120000', ANYHOST_DISCARD_EVERY_MS: '1000' }))
-  await hookOn(laptop.socket, 'started', cwd, FOURTH_SESSION)
-  expect((await postTo(laptop.socket, '/agents/archive', { session: FOURTH_SESSION, archived: true })).status).toBe(200)
-
-  await cmod.listens('cmod/Terminal', 'Pressed')
-  await cmod.tell('cmod/Terminal', 'Pressed', { session: OTHER_SESSION })
-  cmod.restart()
-  await cmod.listens('cmod/Terminal', 'Shown')
-  await cmod.tell('cmod/Terminal', 'Shown', { session: THIRD_SESSION, place: 'peek' })
-  await cmod.tell('cmod/Terminal', 'Shown', { session: FOURTH_SESSION, place: 'focus' })
-  for (const [address, session] of [['t0', OTHER_SESSION], ['t1', THIRD_SESSION], ['t2', SESSION]] as const) coreSays(laptop.folder, coreEvent('created', address, terminalIn(address, CLAUDE, { 'anyhost.session': session })))
-  await untouched.exited
-
-  expect([hasEnded(pressed), hasEnded(shown)]).toEqual([false, false])
-  expect((await sharedIn(relay)).archived?.[FOURTH_SESSION]?.archived).toBe(false)
-  expect([cmod.listenerCount('cmod/Terminal', 'Pressed'), cmod.listenerCount('cmod/Terminal', 'Shown')]).toEqual([1, 1])
-}, 90_000)
-
-test("a press cmod makes in an idle session's terminal restarts its stop time when cmod serve starts providing cmod/Terminal after anyhost connected, and anyhost listens to that provider once however often cmod/Providers tells it changed", async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  const anHourAgo = Date.now() - 3_600_000
-  const pressed = claudeIn(laptop, 't0', OTHER_SESSION, 'idle', anHourAgo)
-  const untouched = claudeIn(laptop, 't1', SESSION, 'idle', anHourAgo)
-  coreSays(laptop.folder, { seq: 1, terminals: [] })
-  const cmod = cmodServeOf(laptop, { providesTerminal: false })
-  await serveOn(withCmod({ ...laptop.env, ANYHOST_STOP_MS: '120000', ANYHOST_DISCARD_EVERY_MS: '1000' }))
-
-  await cmod.listens('cmod/Providers', 'Change')
-  await cmod.provideTerminal()
-  await cmod.listens('cmod/Terminal', 'Pressed')
-  await cmod.tell('cmod/Providers', 'Change', { interface: 'cmod/Terminal', device: { id: LAPTOP.id, name: LAPTOP.name } })
-  await cmod.tell('cmod/Terminal', 'Pressed', { session: OTHER_SESSION })
-  for (const [address, session] of [['t0', OTHER_SESSION], ['t1', SESSION]] as const) coreSays(laptop.folder, coreEvent('created', address, terminalIn(address, CLAUDE, { 'anyhost.session': session })))
-  await untouched.exited
-
-  expect(hasEnded(pressed)).toBe(false)
-  expect([cmod.listenerCount('cmod/Terminal', 'Pressed'), cmod.listenerCount('cmod/Terminal', 'Shown')]).toEqual([1, 1])
-}, 90_000)
-
-test("a session another machine archived stops here at the next backup, and one a screen shows, as cmod's show_session puts it on screen, stays while it shows", async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  const cwd = join(laptop.env['HOME'] ?? '', 'work')
-  mkdirSync(cwd, { recursive: true })
-  const shown = claudeIn(laptop, 't0', SESSION, 'idle')
-  const unshown = claudeIn(laptop, 't1', OTHER_SESSION, 'idle')
-  coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t0', CLAUDE, { 'anyhost.session': SESSION, 'anyhost.shown.device-desktop': String(Date.now()) }), terminalIn('t1', CLAUDE, { 'anyhost.session': OTHER_SESSION })] })
-  await serveOn({ ...laptop.env, ANYHOST_BACKUP_MS: '1000', ANYHOST_LEFT_SCREEN_MS: '0' })
-  for (const session of [SESSION, OTHER_SESSION]) await hookOn(laptop.socket, 'started', cwd, session)
-  const worker = await workerOn(relay)
-
-  for (const session of [SESSION, OTHER_SESSION]) expect((await postTo(worker.socket, '/agents/archive', { session, archived: true })).status).toBe(200)
-  await unshown.exited
-
-  expect(hasEnded(shown)).toBe(false)
-}, 60_000)
-
-test('archiving a session ends its Claude Code here once no screen shows it, and leaves its subagent running in a state of its own', async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  const cwd = join(laptop.env['HOME'] ?? '', 'work')
-  mkdirSync(cwd, { recursive: true })
-  const projects = join(laptop.env['CLAUDE_CONFIG_DIR'] ?? '', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'))
-  mkdirSync(projects, { recursive: true })
-  for (const [session, prompt] of [[SESSION, 'Plan the trip'], [OTHER_SESSION, 'Book the hotel']] as const) writeFileSync(join(projects, `${session}.jsonl`), `${JSON.stringify({ type: 'user', cwd, sessionId: session, message: { role: 'user', content: prompt } })}\n`)
-  appendFileSync(join(projects, `${OTHER_SESSION}.jsonl`), metadataLine({ parent: SESSION }))
-  const parent = claudeIn(laptop, 't0', SESSION, 'idle')
-  const subagent = claudeIn(laptop, 't1', OTHER_SESSION, 'idle')
-  coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t0', CLAUDE, { 'anyhost.session': SESSION }), terminalIn('t1', CLAUDE, { 'anyhost.session': OTHER_SESSION })] })
-  await serveOn({ ...laptop.env, ANYHOST_BACKUP_MS: '1000', ANYHOST_LEFT_SCREEN_MS: '0' })
-  for (const session of [SESSION, OTHER_SESSION]) await hookOn(laptop.socket, 'started', cwd, session)
-
-  expect((await postTo(laptop.socket, '/agents/archive', { session: SESSION, archived: true })).status).toBe(200)
-  await parent.exited
-
-  expect(hasEnded(subagent)).toBe(false)
-  expect((await sharedIn(relay)).archived?.[OTHER_SESSION]).toBeUndefined()
-}, 60_000)
-
-test("a 0.9.0 runner asleep, also one whose session runs elsewhere, is closed without archiving its session, and every other terminal, an awake runner too, stays", async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  const runnerOf = (session: string): string[] => ['anyhost', 'run', '--asleep', '--session', session]
-  const runnerTerminal = (address: string, session: string, pid: number) => ({ ...terminalIn(address, ['sh', '-c', 'exec anyhost "$@"', ...runnerOf(session)], { 'anyhost.session': session }, runnerOf(session)), pid, foreground: { argv: runnerOf(session), pid } })
-  claudeIn(laptop, 't9', FOURTH_SESSION, 'idle')
-  const elsewhere = spawnForTest(['sleep', '600'])
-  const awake = spawnForTest(['sh', '-c', 'sleep 600 & echo $!; wait'])
-  const reader = awake.stdout.getReader()
-  let printed = ''
-  while (!printed.includes('\n')) printed += decoder.decode((await reader.read()).value)
-  const awakeClaude = Number(printed.trim())
-  writeFileSync(join(laptop.env['CLAUDE_CONFIG_DIR'] ?? '', 'sessions', `${awakeClaude}.json`), JSON.stringify({ pid: awakeClaude, sessionId: THIRD_SESSION, procStart: startOf(awakeClaude), kind: 'interactive', status: 'busy', statusUpdatedAt: Date.now() }))
-  coreSays(laptop.folder, {
-    seq: 1,
-    terminals: [
-      runnerTerminal('t1', OTHER_SESSION, 4000),
-      terminalIn('t2', SHELL, {}),
-      runnerTerminal('t3', THIRD_SESSION, awake.pid),
-      runnerTerminal('t4', FOURTH_SESSION, elsewhere.pid),
-    ],
-  })
-
-  await serveOn(laptop.env)
-  await until(() => ['kill t1', 'kill t4'].every((call) => logOf(laptop.folder, 'calls.log').includes(call)), 'the program closing the leftovers', 15_000)
-  await Bun.sleep(1500)
-
-  expect(logOf(laptop.folder, 'calls.log').filter((line) => line.startsWith('kill')).sort()).toEqual(['kill t1', 'kill t4'])
-  expect(logOf(laptop.folder, 'labels.log').sort()).toEqual(['t1 anyhost.session=', 't4 anyhost.session='])
-  expect(Object.keys((await sharedIn(relay)).archived ?? {})).toEqual([])
-}, 60_000)
-
-test("after a herdr-core restart gives a session's kept terminal a shell, the session resumes in that same terminal, so its tab and split stay, once, and a kept shell of a session this machine cannot resume is closed", async () => {
+test("after a herdr-core restart gives a session's kept terminal a shell, the shell attaches to the session through cmod, so its tab and split stay, once", async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
   laptop.claude.kill('SIGKILL')
   await laptop.claude.exited
-  coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t0', SHELL, { 'anyhost.session': SESSION }), terminalIn('t1', SHELL, { 'anyhost.session': OTHER_SESSION }), terminalIn('t2', SHELL, {})] })
 
-  await until(() => logOf(laptop.folder, 'calls.log').includes('kill t1') && sentOn(laptop.folder).length > 0, 'the program resuming t0 and closing t1', 15_000)
+  coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t0', SHELL, { 'anyhost.session': SESSION }), terminalIn('t2', SHELL, {})] })
+  await until(() => sentOn(laptop.folder).length > 0, 'the program attaching t0', 15_000)
   await Bun.sleep(2000)
 
-  expect(sentOn(laptop.folder)).toEqual([expect.stringMatching(TYPED)])
-  expect(startedBy(sentOn(laptop.folder)[0] ?? '')).toMatch(new RegExp(`\\ncd \\S+ && exec .* --resume ${SESSION}\\n$`))
-  expect(logOf(laptop.folder, 'calls.log').filter((line) => line.startsWith('kill'))).toEqual(['kill t1'])
+  expect(sentOn(laptop.folder)).toEqual([`t0 exec '${cmodOn(laptop)}' sessions attach ${SESSION}`])
+  expect(logOf(laptop.folder, 'calls.log').filter((line) => line.startsWith('kill'))).toEqual([])
   expect(Object.keys((await sharedIn(relay)).archived ?? {})).toEqual([])
 }, 60_000)
 
@@ -482,35 +191,56 @@ test("after a herdr-core restart gives a Codex session's kept terminal a shell, 
   await watchList(laptop.socket, (agents) => agents.some(({ id }) => id === THIRD_SESSION))
 
   coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t0', SHELL, { 'anyhost.session': THIRD_SESSION })] })
-  const typed = (await sent.next()).value
 
-  expect(typed).toMatch(TYPED)
-  expect(startedBy(typed)).toEndWith(`\ncd ${cwd} && exec codex resume ${THIRD_SESSION}\n`)
+  expect((await sent.next()).value).toBe(`t0 exec codex resume ${THIRD_SESSION}`)
   expect(logOf(laptop.folder, 'calls.log').filter((line) => line.startsWith('kill'))).toEqual([])
 }, 60_000)
 
-test("after a herdr-core restart gives an asleep session's kept terminal a shell, the asleep line takes that terminal again and Claude Code stays ended, so a restart wakes no session that slept", async () => {
+test("a tab an older anyhost put to sleep attaches to its session through cmod once, and loses the older anyhost's asleep label", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   transcriptIn(laptop)
   const sent = sendsOn(laptop)
-  coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t0', SHELL, { ...PLACED, 'anyhost.asleep': '1000' })] })
+  coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t0', ['perl'], { 'anyhost.session': SESSION, 'herdr.space': 'sp1', 'anyhost.asleep': '1000' })] })
   await serveOn(laptop.env)
 
-  const slept = (await sent.next()).value
+  expect((await sent.next()).value).toBe(`t0 exec '${cmodOn(laptop)}' sessions attach ${SESSION}`)
+  await until(() => logOf(laptop.folder, 'labels.log').includes('t0 anyhost.asleep='), 'the program taking the asleep label off', 15_000)
+}, 60_000)
 
-  const script = slept.slice(slept.lastIndexOf(' ') + 1)
-  const started = startedBy(slept)
-  const asleep = spawnForTest(['/bin/sh', script], { stdin: 'pipe' })
-  const shown = await printedUntil(asleep, 'continue it')
+test("a show cmod makes to a place other than peek or hide brings back an archived session, also after cmod serve starts again, and anyhost listens to cmod's terminals once", async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const cwd = transcriptIn(laptop, FOURTH_SESSION)
+  coreSays(laptop.folder, { seq: 1, terminals: [] })
+  const cmod = cmodServeOf(laptop)
+  await serveOn(withCmod(laptop.env))
+  await hookOn(laptop.socket, 'started', cwd, FOURTH_SESSION)
+  expect((await postTo(laptop.socket, '/agents/archive', { session: FOURTH_SESSION, archived: true })).status).toBe(200)
 
-  expect(slept).toMatch(TYPED)
-  expect(started).not.toContain('claude')
-  expect(shown).toStartWith('\x1b[H\x1b[2J')
-  expect(shown).toContain('Asleep · Press any key to continue it')
-  expect(existsSync(script)).toBe(false)
-  expect(logOf(laptop.folder, 'labels.log')).toEqual([])
-  expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('run') || call.startsWith('kill'))).toEqual([])
+  await cmod.listens('cmod/Terminal', 'Shown')
+  cmod.restart()
+  await cmod.listens('cmod/Terminal', 'Shown')
+  await cmod.tell('cmod/Terminal', 'Shown', { session: FOURTH_SESSION, place: 'peek' })
+  const peeked = (await sharedIn(relay)).archived?.[FOURTH_SESSION]?.archived
+  await cmod.tell('cmod/Terminal', 'Shown', { session: FOURTH_SESSION, place: 'focus' })
+  await until(async () => (await sharedIn(relay)).archived?.[FOURTH_SESSION]?.archived === false, 'the show bringing the session back', 15_000)
+
+  expect(peeked).toBe(true)
+  expect(cmod.listenerCount('cmod/Terminal', 'Shown')).toBe(1)
+}, 60_000)
+
+test('a session a window shows is shown to cmod, so cmod keeps it running while it shows, and a session no window shows is not', async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t0', CLAUDE, { 'anyhost.session': SESSION }), terminalIn('t1', CLAUDE, { 'anyhost.session': OTHER_SESSION })] })
+  const cmod = cmodServeOf(laptop)
+  await serveOn(withCmod(laptop.env))
+
+  expect((await postTo(laptop.socket, '/shown', { window: 'w1', terminals: ['t0'] })).status).toBe(200)
+  await cmod.once(() => cmod.shown.includes(SESSION))
+
+  expect(cmod.shown).not.toContain(OTHER_SESSION)
 }, 60_000)
 
 test("a Claude Code its terminal runs, as the Herdr app's own program or typed into a shell, gets its session's label, and a /clear moves the label to the new session", async () => {
@@ -522,11 +252,11 @@ test("a Claude Code its terminal runs, as the Herdr app's own program or typed i
   const typed = spawnForTest(['sleep', '600'])
   recorded(own, SESSION)
   recorded(typed, THIRD_SESSION)
-  coreSays(laptop.folder, { seq: 1, terminals: [{ ...terminalIn('t0', CLAUDE, {}), pid: own.pid, foreground: { argv: CLAUDE, pid: own.pid } }, { ...terminalIn('t1', SHELL, {}), foreground: { argv: CLAUDE, pid: typed.pid } }] })
+  coreSays(laptop.folder, { seq: 1, terminals: [{ ...terminalIn('t0', CLAUDE, { 'herdr.space': 'anyhost-none' }), pid: own.pid, foreground: { argv: CLAUDE, pid: own.pid } }, { ...terminalIn('t1', SHELL, { 'herdr.space': 'anyhost-none' }), foreground: { argv: CLAUDE, pid: typed.pid } }] })
 
   await serveOn(laptop.env)
   await until(() => logOf(laptop.folder, 'labels.log').length > 0, 'the program labelling the Claude Code terminal', 15_000)
-  coreSays(laptop.folder, coreEvent('labels', 't0', { labels: { 'anyhost.session': SESSION } }))
+  coreSays(laptop.folder, coreEvent('labels', 't0', { labels: { 'herdr.space': 'anyhost-none', 'anyhost.session': SESSION } }))
   recorded(own, OTHER_SESSION)
   await until(() => logOf(laptop.folder, 'labels.log').length > 1, 'the program moving the label at a /clear', 15_000)
   await Bun.sleep(1000)

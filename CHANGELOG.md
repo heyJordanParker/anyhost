@@ -2,6 +2,17 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.12.0] - 2026-12-08
+
+### Changed
+- cmod now runs every Claude Code session and puts it to sleep, and anyhost only tells cmod when. A session's tab runs `cmod sessions attach`: when cmod releases an idle session, the tab shows Released and keeps its place, and a key, an open or a message opens the session again in that tab. anyhost tells cmod to keep a pinned session running, to release a snoozed, settled or archived one once no screen shows it, and any other after 24 hours. anyhost needs cmod 16.5.0 or later.
+- The Herdr app's claude command starts a session through cmod (`cmod sessions start --attach`), so a session you open in a Herdr tab sleeps and wakes in its tab like every other. An uninstall gives back the command you had before.
+- A session an agent starts on another machine now gets its parent, title, model and effort from cmod's start, and start_agent takes a model and an effort.
+- Sleep in the sidebar goes through anyhost, which releases the session through cmod once its turn ends.
+
+### Removed
+- anyhost's own Claude Code launcher, its asleep line and its folder-trust step. cmod trusts the folder of every session it runs. A tab an older anyhost put to sleep attaches to its session once this version runs.
+
 ## [0.11.49] - 2026-12-07
 
 ### Changed

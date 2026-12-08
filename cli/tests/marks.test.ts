@@ -2,7 +2,7 @@ import { expect } from 'bun:test'
 import { test } from './test.ts'
 import { memoryRelay, statusOn, until } from './memory.ts'
 import { readFileSync } from 'node:fs'
-import { anyhostOn, LAPTOP, metadataOn, postTo, runningOn, serveOn, SESSION, sharedIn, workerOn } from './program.ts'
+import { anyhostOn, LAPTOP, logOf, metadataOn, postTo, runningOn, serveOn, SESSION, sharedIn, workerOn } from './program.ts'
 
 test('an archive, a visit, a pin, a settle, a snooze, a project name, tags, stages, the project order and the pin order one machine sets reach every machine through the shared list, which another machine reads again only when told it changed, and --undo takes each back', async () => {
   const relay = await memoryRelay()
@@ -135,18 +135,15 @@ test('an archive asked while the relay connects again waits for it and archives 
   expect((await sharedIn(relay)).archived?.[SESSION]?.archived).toBe(true)
 }, 60_000)
 
-test('a session archived during its turn keeps working, and its copy here stops once the turn ends and no screen shows it, as an archived agent runs only while you look at it', async () => {
+test('a session archived during its turn keeps working, and anyhost tells cmod to release it once no screen shows it, as an archived agent runs only while you look at it', async () => {
   const relay = await memoryRelay()
-  const laptop = await runningOn(relay, undefined, undefined, undefined, { ANYHOST_LEFT_SCREEN_MS: '0' })
+  const laptop = await runningOn(relay, undefined, undefined, undefined, { ANYHOST_LEFT_SCREEN_MS: '0', ANYHOST_BACKUP_MS: '1000' })
   laptop.status('busy')
 
   const archived = await postTo(laptop.socket, '/agents/archive', { session: SESSION.slice(0, 8) })
-  await Bun.sleep(1000)
-  const duringTurn = laptop.claude.signalCode
-  laptop.status('idle')
+  await until(() => logOf(laptop.folder, 'cmod.log').includes(`sessions update ${SESSION} --release {"idleAfterMs":0}`), 'anyhost telling cmod to release the archived session')
 
-  await until(() => laptop.claude.signalCode !== null, 'the copy stopping once its turn ended')
-  expect([archived.status, duringTurn, laptop.claude.signalCode]).toEqual([200, null, 'SIGTERM'])
+  expect([archived.status, laptop.claude.signalCode, laptop.claude.exitCode]).toEqual([200, null, null])
 }, 60_000)
 
 test('two machines that move projects, pins and worktrees and set entries of one preference from the same read keep every change, as each change moves its own items', async () => {

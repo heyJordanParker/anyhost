@@ -37,7 +37,7 @@ const USAGE = `anyhost ${plugin.version} keeps every Claude Code and Codex sessi
   anyhost tell <session> --messages <count> [--skip <count>]
                                      print the last messages of a session's conversation, wherever it is held, running or not;
                                      --skip leaves out that many of the newest, to page back through its history
-  anyhost sleep <session>            stop a session's Claude Code and close its terminal once its turn ends; a message or an open starts it again
+  anyhost sleep <session>            end a session's Claude Code through cmod once its turn ends; its tab stays, and a key, a message or an open starts it again
   anyhost show <session> [focus|peek|tab|right|down|hide]
                                      show a session's terminal on this machine's Herdr app: focus it, peek at it, in a tab,
                                      beside or below the focused pane, or take its pane away while it runs on

@@ -6,12 +6,12 @@ import { basename, dirname, join } from 'node:path'
 import type * as Protocol from '../../relay/protocol.ts'
 import { basesOf, checkoutOf, checkoutOfEntry, continueJournal, isCodePart, journalOf, linesOf, recordForkStarts, recordSource, recordSummary, sha256, stopJournal, tailOf, workingFolderOf, writeIndex, type Capture, type FileState, type IndexedSession, type RecordHeader } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim } from './claims.ts'
-import { claudeStart, resumeArgv, resumedOf, statusOf } from './claude.ts'
+import { statusOf } from './claude.ts'
 import { cloneRemote } from './code.ts'
-import { cmod, dataFolders, devicesOf, rootsHere, type MachineRoots } from './device.ts'
+import { cmod, cmodPath, dataFolders, devicesOf, type MachineRoots } from './device.ts'
 import { relocate, rewritesContent, type Roots } from './relocate.ts'
 import { downloadJournal, indexesOf, listSessions, titleOfPrompt, type ListedSession, type Replayed, type ReplayedFile } from './sessions.ts'
-import { codexState, filesUnder, FORK_VERSION, forkedTranscript, historyOf, lastMessageIn, linesFiles, ownerOf, transcriptOf, transcriptTailOf, type Tool } from './transcript.ts'
+import { codexState, filesUnder, FORK_VERSION, forkedTranscript, historyOf, lastMessageIn, linesFiles, ownerOf, type Tool } from './transcript.ts'
 
 const NOTHING = new Uint8Array()
 const VIEW_PIECE_BYTES = 4 * 2 ** 20
@@ -247,8 +247,8 @@ export async function keepConflictedCopy(capture: Capture, session: string, loca
 
 export async function openSession(tool: Tool, id: string, cwd: string): Promise<number> {
   process.chdir(cwd)
-  const transcript = tool === 'claude' ? transcriptOf(rootsHere().claudeHome, id) : undefined
-  const argv = tool === 'codex' ? ['codex', 'resume', id] : claudeStart(resumeArgv(id, transcript === undefined ? {} : resumedOf(await transcriptTailOf(transcript))), true)
+  if (tool === 'claude') await cmod(['sessions', 'open', id])
+  const argv = tool === 'codex' ? ['codex', 'resume', id] : [await cmodPath(), 'sessions', 'attach', id]
   return await Bun.spawn(argv, { env: process.env, stdio: ['inherit', 'inherit', 'inherit'] }).exited
 }
 

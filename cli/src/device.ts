@@ -28,10 +28,14 @@ export function deviceFromEnvironment(): Device {
   return { id, name, os, arch }
 }
 
-export async function cmod(args: readonly string[], stdin?: string): Promise<string> {
+export async function cmodPath(): Promise<string> {
   const program = (await Bun.file(cmodProgram()).exists()) ? cmodProgram() : Bun.which('cmod')
-  if (program === null) throw new Error(`anyhost runs cmod ${args[0]}, and neither ${cmodProgram()} nor a cmod on PATH exists. Install cmod with npm install -g @cmodjs/cli.`)
-  const child = Bun.spawn([program, ...args], { env: process.env, stdin: stdin === undefined ? 'ignore' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' })
+  if (program === null) throw new Error(`anyhost runs cmod, and neither ${cmodProgram()} nor a cmod on PATH exists. Install cmod with npm install -g @cmodjs/cli.`)
+  return program
+}
+
+export async function cmod(args: readonly string[], stdin?: string): Promise<string> {
+  const child = Bun.spawn([await cmodPath(), ...args], { env: process.env, stdin: stdin === undefined ? 'ignore' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' })
   const [output, error, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
   if (code !== 0) throw new Error(error.trim().split('\n')[0] || `cmod ${args.slice(0, 2).join(' ')} exited with ${code}.`)
   return output

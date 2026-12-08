@@ -2,61 +2,49 @@ import { expect } from 'bun:test'
 import { test, whenTestEnds } from './test.ts'
 import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { claudeStart } from '../src/claude.ts'
 import { installHerdr, uninstallHerdr } from '../src/herdr.ts'
 import { script, temporaryFolder } from './program.ts'
 
-const RUNNER_WRAP_0_9_0 = 'program="$HOME/.local/share/cmod/programs/anyhost"; [ -x "$program" ] && exec "$program" run -- "$@"; exec "$@"'
 const PANE = join(import.meta.dir, '..', '..', 'herdr', 'anyhost')
 
-const herdrHomeIn = (home = temporaryFolder()): { readonly herdr: string; readonly record: string } => {
+const herdrHomeIn = (home = temporaryFolder()): { readonly herdr: string; readonly record: string; readonly cmod: string } => {
   const herdr = join(home, '.config', 'herdr-app')
   mkdirSync(herdr, { recursive: true })
-  return { herdr, record: join(home, 'cmod-data', 'herdr.json') }
+  mkdirSync(join(home, 'cmod-data'), { recursive: true })
+  const data = process.env['XDG_DATA_HOME']
+  process.env['XDG_DATA_HOME'] = join(home, 'data')
+  whenTestEnds(() => {
+    if (data === undefined) delete process.env['XDG_DATA_HOME']
+    else process.env['XDG_DATA_HOME'] = data
+  })
+  return { herdr, record: join(home, 'cmod-data', 'herdr.json'), cmod: script(join(home, 'data', 'cmod', 'programs', 'cmod'), '#!/bin/sh\n') }
 }
 const jsonOf = (path: string): unknown => JSON.parse(readFileSync(path, 'utf8'))
 
-const claudeRunIn = async (run: readonly string[]): Promise<{ readonly home: string; readonly run: string[]; readonly name: string }> => {
-  const home = temporaryFolder()
-  const before = process.env['XDG_STATE_HOME']
-  process.env['XDG_STATE_HOME'] = join(home, 'state')
-  whenTestEnds(() => {
-    if (before === undefined) delete process.env['XDG_STATE_HOME']
-    else process.env['XDG_STATE_HOME'] = before
-  })
-  const { herdr, record } = herdrHomeIn(home)
-  writeFileSync(join(herdr, 'programs.json'), JSON.stringify({ programs: { claude: { name: 'Claude', run } } }))
+test("the Herdr app's Claude Code starts through cmod, which releases it once idle and opens it again in its tab, and an uninstall gives back the person's own command", async () => {
+  const { herdr, record, cmod } = herdrHomeIn()
+  writeFileSync(join(herdr, 'programs.json'), JSON.stringify({ programs: { claude: { name: 'Claude', run: ['claude', '--model', 'opus'] } } }))
+
   await installHerdr(record, herdr)
   await installHerdr(record, herdr)
-  const { programs } = jsonOf(join(herdr, 'programs.json')) as { programs: { claude: { name: string; run: string[] } } }
-  expect(existsSync(join(herdr, 'mods', 'anyhost', 'main.js'))).toBe(true)
-  return { home, run: programs.claude.run, name: programs.claude.name }
-}
+  const installed = jsonOf(join(herdr, 'programs.json'))
+  await uninstallHerdr(record, herdr)
 
-test("the Herdr app's Claude Code starts through anyhost's launcher, once, without a Claude Code session's markers, and with no anyhost process of its own", async () => {
-  const { home, run, name } = await claudeRunIn(['claude', '--model', 'opus'])
-  const bin = join(home, 'bin')
-  script(join(bin, 'claude'), '#!/bin/sh\necho "claude $* ${CLAUDE_CODE_CHILD_SESSION:-unmarked}"\n')
-
-  const ran = Bun.spawnSync(run, { env: { HOME: home, PATH: `${bin}:/usr/bin:/bin`, CLAUDE_CODE_CHILD_SESSION: '1' } })
-
-  expect(name).toBe('Claude')
-  expect(run[0]).toBe(claudeStart([], false)[0])
-  expect(ran.stdout.toString()).toBe('claude --model opus unmarked\n')
+  expect(installed).toEqual({ programs: { claude: { name: 'Claude', run: [cmod, 'sessions', 'start', '--attach'] } } })
+  expect(jsonOf(join(herdr, 'programs.json'))).toEqual({ programs: { claude: { name: 'Claude', run: ['claude', '--model', 'opus'] } } })
 })
 
-test("a Herdr app set up by 0.9.0 runs its own Claude Code command through the launcher, with 0.9.0's runner taken out", async () => {
-  const { run } = await claudeRunIn(['sh', '-c', RUNNER_WRAP_0_9_0, 'anyhost', 'claude', '--model', 'opus'])
+test("a Herdr app whose Claude Code an older anyhost's launcher started gets cmod's start, and an uninstall gives back the command the person had before that launcher", async () => {
+  const { herdr, record, cmod } = herdrHomeIn()
+  writeFileSync(join(herdr, 'programs.json'), JSON.stringify({ programs: { claude: { name: 'Claude', run: ['perl', '-e', 'exec @ARGV', '--', '/old/environment.json', '', 'claude'] } } }))
+  writeFileSync(record, JSON.stringify({ claude: { run: ['claude', '--model', 'opus'] } }))
 
-  expect(run.slice(-3)).toEqual(['claude', '--model', 'opus'])
-  expect(run).not.toContain(RUNNER_WRAP_0_9_0)
-})
+  await installHerdr(record, herdr)
+  const installed = jsonOf(join(herdr, 'programs.json'))
+  await uninstallHerdr(record, herdr)
 
-test("a Herdr app whose Claude Code an older launcher starts runs the person's own command through this launcher once", async () => {
-  const older = (argv: readonly string[]): string[] => ['perl', '-e', 'my ($environment, $trustsHome) = splice(@ARGV, 0, 2); exec @ARGV;', '--', '/old/environment.json', '', ...argv]
-  const { run } = await claudeRunIn(older(older(['claude', '--model', 'opus'])))
-
-  expect(run).toEqual(claudeStart(['claude', '--model', 'opus'], false))
+  expect(installed).toEqual({ programs: { claude: { name: 'Claude', run: [cmod, 'sessions', 'start', '--attach'] } } })
+  expect(jsonOf(join(herdr, 'programs.json'))).toEqual({ programs: { claude: { name: 'Claude', run: ['claude', '--model', 'opus'] } } })
 })
 
 test("the Herdr app's sidebar shows the inbox over the projects, split by a divider the person drags, its panes wear anyhost's header, anyhost draws its notifications at the top right and its terminals' right-click menu, the right panel holds cmod's views beside Files and Changes, and the rest of its layout is as the app ships it", async () => {
@@ -293,7 +281,7 @@ test('a Herdr app 0.9 set up takes the new pane over the one 0.9 kept current, a
   expect((jsonOf(record) as { switched: boolean }).switched).toBe(true)
 })
 
-test("an uninstall takes out the pane, the anyhost layout with the nodes the pane added and its sizes and clicks, the keys and the Claude Code launcher anyhost added, and keeps every key the person changed since", async () => {
+test("an uninstall takes out the pane, the anyhost layout with the nodes the pane added and its sizes and clicks, the keys and the Claude Code command anyhost set, and keeps every key the person changed since", async () => {
   const home = temporaryFolder()
   const { herdr, record } = herdrHomeIn(home)
   mkdirSync(join(herdr, 'layouts', '.state'), { recursive: true })

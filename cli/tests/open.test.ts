@@ -1,14 +1,16 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
-import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
-import { anyhostOn, configOf, hookOn, isIndexed, killMachine, LAPTOP, logOf, machineFor, postTo, roots, runningOn, runsOn, script, serveOn, SESSION, terminalOn, tripOn, trust, trustedIn, WORKER, workerOn } from './program.ts'
+import { anyhostOn, coreEvent, coreSays, hookOn, isIndexed, killMachine, LAPTOP, logOf, machineFor, postTo, roots, runningOn, runsOn, script, serveOn, SESSION, terminalOn, tripOn, WORKER, workerOn } from './program.ts'
 
 test('an open of a session a terminal here runs answers that terminal and starts nothing', async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
-  terminalOn(laptop, 'opened-before')
+  terminalOn(laptop, 'opened-before', SESSION, laptop.claude, { 'herdr.space': 'anyhost-none' })
+  await until(() => logOf(laptop.folder, 'labels.log').includes(`opened-before anyhost.session=${SESSION}`), 'the program labelling the tab Claude Code runs in')
+  coreSays(laptop.folder, coreEvent('labels', 'opened-before', { labels: { 'herdr.space': 'anyhost-none', 'anyhost.session': SESSION } }))
 
   const opened = await postTo(laptop.socket, '/agents/open', { session: SESSION })
 
@@ -16,7 +18,7 @@ test('an open of a session a terminal here runs answers that terminal and starts
   expect(runsOn(laptop.folder)).toEqual([])
 }, 60_000)
 
-test("an open runs Claude Code itself in the session's terminal, resumed in the folder it last ran in, which Claude Code then trusts, with no anyhost process in between", async () => {
+test("an open runs Claude Code through cmod, resumed in the folder it last ran in, with no anyhost process in between", async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
 
@@ -25,28 +27,6 @@ test("an open runs Claude Code itself in the session's terminal, resumed in the 
   expect(opened.status).toBe(200)
   expect(runsOn(laptop.folder).map(({ cwd, command }) => ({ cwd, command: command.split(' ').slice(-3).join(' ') }))).toEqual([{ cwd: laptop.cwd, command: `claude --resume ${SESSION}` }])
   expect(runsOn(laptop.folder)[0]?.command).not.toContain(' run ')
-  expect(trustedIn(laptop)).toEqual([realpathSync(laptop.cwd)])
-}, 60_000)
-
-test("an open of a sleeping session whose folder Claude Code trusts already answers within 2 s while another program holds Claude Code's config lock, and leaves the lock and the config as they were", async () => {
-  const relay = await memoryRelay()
-  const laptop = await runningOn(relay)
-  laptop.claude.kill('SIGKILL')
-  await laptop.claude.exited
-  trust(laptop, laptop.cwd)
-  const config = readFileSync(configOf(laptop), 'utf8')
-  const lock = `${configOf(laptop)}.lock`
-  mkdirSync(lock)
-
-  const askedAt = Date.now()
-  const opened = await postTo(laptop.socket, '/agents/open', { session: SESSION })
-  const tookMs = Date.now() - askedAt
-
-  expect(opened.status).toBe(200)
-  expect(tookMs).toBeLessThan(2000)
-  expect(statSync(lock).isDirectory()).toBe(true)
-  expect(readFileSync(configOf(laptop), 'utf8')).toBe(config)
-  expect(runsOn(laptop.folder).map(({ cwd }) => cwd)).toEqual([laptop.cwd])
 }, 60_000)
 
 test('a session working in another terminal, as in tmux, moves into one terminal of herdr-core only once its turn and its background commands ended, however many opens ask for it meanwhile', async () => {
@@ -90,7 +70,7 @@ test("an open of a session whose transcript is on this machine resumes it in the
 }, 60_000)
 
 const herdrAppOn = (folder: string): void => void
-  script(join(folder, 'bin', 'herdr-app'), `#!/bin/sh\ncase "$1" in\n  ls) printf '{"spaces":[{"tabs":[{"terminals":[{"terminal":"t0","pane":"p0"},{"terminal":"t1","pane":"p1"},{"terminal":"t2","pane":"p2"},{"terminal":"t3","pane":"p3"},{"terminal":"t4","pane":"p4"}]}]}]}' ;;\nesac\n`)
+  script(join(folder, 'bin', 'herdr-app'), `#!/bin/sh\ncase "$1" in\n  ls) printf '{"spaces":[{"tabs":[{"terminals":[{"terminal":"t0","pane":"p0"},{"terminal":"t1","pane":"p1"},{"terminal":"t2","pane":"p2"},{"terminal":"t3","pane":"p3"},{"terminal":"t4","pane":"p4"},{"terminal":"t5","pane":"p5"},{"terminal":"t6","pane":"p6"},{"terminal":"t7","pane":"p7"},{"terminal":"t8","pane":"p8"},{"terminal":"t9","pane":"p9"}]}]}]}' ;;\nesac\n`)
 
 const placedOn = (folder: string): Map<string, string> =>
   new Map(logOf(folder, 'labels.log').flatMap((line) => {
@@ -130,7 +110,7 @@ test('each worktree of a repository shows its sessions in a Herdr space of its o
 
   for (const { id } of sessions) expect((await postTo(worker.socket, '/agents/open', { session: id })).status).toBe(200)
   const placedByOpen = placedOn(worker.folder)
-  for (const { id } of sessions) expect((await postTo(worker.socket, '/agents/show', { session: id })).status).toBe(200)
+  for (const { id } of sessions) expect(await postTo(worker.socket, '/agents/show', { session: id })).toMatchObject({ status: 200 })
 
   const keyOf = (checkout: string): string => `anyhost-w-${new Bun.CryptoHasher('sha256').update(checkout).digest('hex').slice(0, 12)}`
   expect(placedByOpen).toEqual(new Map())

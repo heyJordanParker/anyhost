@@ -1,12 +1,9 @@
 import { homedir } from 'node:os'
-import { basename, join } from 'node:path'
-import { asleepLineOf, run } from './claude.ts'
+import { join } from 'node:path'
+import { run } from './claude.ts'
 
 export const SESSION_LABEL = 'anyhost.session'
-export const SLEEP_LABEL = 'anyhost.sleep'
-export const ASLEEP_LABEL = 'anyhost.asleep'
-export const WAKE_LABEL = 'anyhost.wake'
-const SPACE_LABEL = 'herdr.space'
+export const SPACE_LABEL = 'herdr.space'
 const SESSIONS_SLICE = 'anyhost-sessions.slice'
 
 export const hcPath = (): string | undefined => Bun.which('hc', { PATH: `${process.env['PATH'] ?? ''}:${join(homedir(), '.local', 'bin')}` }) ?? undefined
@@ -41,49 +38,20 @@ export async function terminalAt(address: string): Promise<{ readonly isLive: bo
   return { isLive: state === 'live', cwd, labels }
 }
 
-export async function labelledTerminals(session: string): Promise<string[]> {
-  const { terminals } = JSON.parse(await run([hcHere(), 'ls', '--json', '--label', `${SESSION_LABEL}=${session}`])) as { readonly terminals: readonly { readonly address: string }[] }
-  return terminals.map(({ address }) => address)
-}
-
 export const coreEnvironment = (): Promise<string> => run([hcHere(), 'exec', 'env', '-0'])
 
 export const label = async (address: string, key: string, value: string): Promise<void> => void (await run([hcHere(), 'label', address, `${key}=${value}`]))
 
-async function killTerminal(address: string): Promise<void> {
+export async function closeTerminal(address: string): Promise<void> {
   await label(address, SESSION_LABEL, '')
   await run([hcHere(), 'kill', address])
 }
-
-export type End = 'close' | 'sleep'
-
-async function startScriptOf(address: string): Promise<number | undefined> {
-  if (address.includes('/')) return undefined
-  const { state, pid } = JSON.parse(await run([hcHere(), 'get', address, '--json'])) as { readonly state: string; readonly pid: number | null }
-  if (state !== 'live' || pid === null) return undefined
-  const program = (await run(['ps', '-o', 'comm=', '-p', String(pid)]).catch(() => '')).trim()
-  return basename(program).startsWith('perl') ? pid : undefined
-}
-
-export async function endTerminal(address: string, end: End, line = ''): Promise<number | undefined> {
-  const pid = end === 'sleep' ? await startScriptOf(address) : undefined
-  if (pid === undefined) return void (await killTerminal(address))
-  if (line !== '') await Bun.write(asleepLineOf(address), line)
-  await label(address, ASLEEP_LABEL, String(Date.now()))
-  process.kill(pid, 'SIGUSR1')
-  return pid
-}
-
-export const isAsleep = (labels: Readonly<Record<string, string>>): boolean => (labels[ASLEEP_LABEL] ?? '') !== ''
-
-export const isWakeAsked = (labels: Readonly<Record<string, string>>): boolean => isAsleep(labels) && Number(labels[WAKE_LABEL] ?? 0) > Number(labels[ASLEEP_LABEL])
 
 export const SHOWN_LABEL = 'anyhost.shown.'
 export const SHOWN_MS = 90_000
 
 export const shownAt = (labels: Readonly<Record<string, string>>): number =>
   Math.max(0, ...Object.entries(labels).map(([key, value]) => (key.startsWith(SHOWN_LABEL) ? Number(value) || 0 : 0)))
-export const isShown = (labels: Readonly<Record<string, string>>, now = Date.now()): boolean => now - shownAt(labels) < SHOWN_MS
 
 const FOLLOW_FIRST_MS = 1000
 const FOLLOW_MOST_MS = 30_000
@@ -206,8 +174,6 @@ export async function sendTo(address: string, text: string): Promise<void> {
 }
 
 export const pressKeys = async (address: string, keys: readonly string[]): Promise<void> => void (await run([hcHere(), 'keys', address, ...keys]))
-
-export const askToSleep = async (address: string): Promise<void> => await label(address, SLEEP_LABEL, String(Date.now()))
 
 export const readTerminal = async (address: string, lines: number): Promise<string> =>
   (await run([hcHere(), 'read', address, ...(lines > 0 ? ['--lines', String(lines)] : [])])).split('\n').filter((line) => line.trim() !== '').join('\n')

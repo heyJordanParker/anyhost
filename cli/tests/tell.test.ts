@@ -3,7 +3,7 @@ import { test } from './test.ts'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { memoryRelay, until, type MemoryRelay } from './memory.ts'
-import { anyhostOn, copiesOn, CTO, LAPTOP, logOf, machineFor, postTo, runningOn, runsOn, script, sentOn, serveOn, SESSION, startedOn, stepsOf, terminalOn, tripOn, watchList, WORKER, workerOn } from './program.ts'
+import { anyhostOn, copiesOn, CTO, LAPTOP, logOf, machineFor, postTo, runningOn, runsOn, tabsOn, script, sentOn, serveOn, SESSION, startedOn, stepsOf, terminalOn, tripOn, watchList, WORKER, workerOn } from './program.ts'
 import { TELL_MS } from './times.ts'
 
 test('anyhost tell types into a session another machine runs and prints its screen, and with no text only reads it', async () => {
@@ -25,7 +25,7 @@ test('anyhost tell types into a session another machine runs and prints its scre
   expect(sentOn(laptop.folder)).toEqual([])
 }, 60_000)
 
-test('anyhost sleep asks the runner of a session another machine runs to stop its Claude Code, and keeps its terminal', async () => {
+test('anyhost sleep asks the machine that runs a session to release it through cmod once its turn ends', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   const worker = await workerOn(relay)
@@ -37,15 +37,15 @@ test('anyhost sleep asks the runner of a session another machine runs to stop it
   const slept = await anyhostOn(laptop.env, ['sleep', session])
 
   expect(slept).toMatchObject({ code: 0, out: `${session.slice(0, 8)} on ${WORKER.name} goes to sleep once its turn ends. A message wakes it.\n` })
-  expect(logOf(worker.folder, 'labels.log').filter((line) => line.includes('anyhost.sleep='))).toEqual([expect.stringMatching(/^t0 anyhost\.sleep=\d+$/)])
-  expect(copiesOn(worker.folder).filter(({ isRunning }) => isRunning)).toHaveLength(1)
+  await until(() => logOf(worker.folder, 'cmod.log').includes(`sessions release ${session}`), 'the worker releasing the session through cmod')
+  await until(() => copiesOn(worker.folder).every(({ isRunning }) => !isRunning), "the worker's copy ending")
 }, 60_000)
 
 test("anyhost show puts a session's terminal on this machine's Herdr app with Herdr's own commands, as a multiplexer places a pane, and a start alone puts it on no screen", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   script(join(laptop.folder, 'bin', 'herdr-app'), `#!/bin/sh\ncase "$1" in\n  ls) cat '${join(laptop.folder, 'shown.json')}' ;;\n  do) shift; echo "$*" >> '${join(laptop.folder, 'herdr.log')}' ;;\nesac\n`)
-  const shown = (pane: string | null): void => writeFileSync(join(laptop.folder, 'shown.json'), JSON.stringify({ spaces: [{ tabs: [{ terminals: [{ terminal: 't0', pane }] }] }] }))
+  const shown = (pane: string | null): void => writeFileSync(join(laptop.folder, 'shown.json'), JSON.stringify({ spaces: [{ tabs: [{ terminals: [{ terminal: 't1', pane }] }] }] }))
   await serveOn(laptop.env)
   await until(() => relay.isConnected(LAPTOP.id), 'the laptop connecting')
   const folder = join(laptop.env['HOME'] ?? '', 'trip')
@@ -62,17 +62,18 @@ test("anyhost show puts a session's terminal on this machine's Herdr app with He
   const hidden = await anyhostOn(laptop.env, ['show', session, 'hide'])
   const refused = await anyhostOn(laptop.env, ['show', session, 'sideways'])
 
-  expect([kept, peeked, focused, beside, hidden].map(({ code, out }) => ({ code, out }))).toEqual(Array.from({ length: 5 }, () => ({ code: 0, out: `${session.slice(0, 8)} of ${LAPTOP.name} shows in terminal t0.\n` })))
+  expect([kept, peeked, focused, beside, hidden].map(({ code, out }) => ({ code, out }))).toEqual(Array.from({ length: 5 }, () => ({ code: 0, out: `${session.slice(0, 8)} of ${LAPTOP.name} shows in terminal t1.\n` })))
   expect(refused).toMatchObject({ code: 1, err: '/agents/show takes place, one of focus, peek, tab, right, down, hide, not sideways.\n' })
   expect(logOf(laptop.folder, 'herdr.log').map((line) => [line.slice(0, line.indexOf(' ')), JSON.parse(line.slice(line.indexOf(' ') + 1)) as unknown])).toEqual([
-    ['terminal.keep', { terminal: 't0', place: 'tab' }],
-    ['terminal.peek', { terminal: 't0' }],
-    ['agent.focus', { terminal: 't0' }],
-    ['pane.split', { direction: 'right', argv: ['sh', '-c', expect.stringContaining('exec hc attach'), 'view', session, 't0'] }],
-    ['terminal.park', { terminal: 't0' }],
+    ['terminal.keep', { terminal: 't1', place: 'tab' }],
+    ['terminal.peek', { terminal: 't1' }],
+    ['agent.focus', { terminal: 't1' }],
+    ['pane.split', { direction: 'right', argv: ['sh', '-c', expect.stringContaining('exec hc attach'), 'view', session, 't1'] }],
+    ['terminal.park', { terminal: 't1' }],
   ])
-  expect(logOf(laptop.folder, 'spaces.log')).toEqual([`${session} `])
-  expect(logOf(laptop.folder, 'labels.log').filter((line) => line.includes('herdr.space'))).toEqual([`t0 herdr.space=anyhost-none herdr.tab=${session.slice(0, 8)}`])
+  expect(runsOn(laptop.folder).map(({ session: started }) => started)).toEqual([session])
+  expect(tabsOn(laptop.folder).map(({ session: tab }) => tab)).toEqual([session])
+  expect(logOf(laptop.folder, 'labels.log').filter((line) => line.includes('herdr.space'))).toEqual([`t1 herdr.space=anyhost-none herdr.tab=${session.slice(0, 8)}`])
 }, 60_000)
 
 test("anyhost show of a sleeping session with no pane starts its terminal and focuses it once the Herdr app lists it, so the open never fails", async () => {
@@ -81,10 +82,10 @@ test("anyhost show of a sleeping session with no pane starts its terminal and fo
   const asked = join(laptop.folder, 'asked.log')
   script(
     join(laptop.folder, 'bin', 'herdr-app'),
-    `#!/bin/sh\ncase "$1" in\n  ls) echo ls >> '${asked}'; if [ "$(wc -l < '${asked}')" -gt 2 ]; then printf '{"spaces":[{"tabs":[{"terminals":[{"terminal":"t0","pane":"p1"}]}]}]}'; else printf '{"spaces":[]}'; fi ;;\n  do) shift; echo "$*" >> '${join(laptop.folder, 'herdr.log')}' ;;\nesac\n`,
+    `#!/bin/sh\ncase "$1" in\n  ls) echo ls >> '${asked}'; if [ "$(wc -l < '${asked}')" -gt 2 ]; then printf '{"spaces":[{"tabs":[{"terminals":[{"terminal":"t1","pane":"p1"}]}]}]}'; else printf '{"spaces":[]}'; fi ;;\n  do) shift; echo "$*" >> '${join(laptop.folder, 'herdr.log')}' ;;\nesac\n`,
   )
   mkdirSync(join(laptop.folder, 'placed'), { recursive: true })
-  writeFileSync(join(laptop.folder, 'placed', 't0'), 'sp1')
+  writeFileSync(join(laptop.folder, 'placed', 't1'), 'sp1')
   const cwd = join(laptop.env['HOME'] ?? '', 'trip')
   const transcript = join(laptop.env['CLAUDE_CONFIG_DIR'] ?? '', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${SESSION}.jsonl`)
   mkdirSync(dirname(transcript), { recursive: true })
@@ -94,9 +95,9 @@ test("anyhost show of a sleeping session with no pane starts its terminal and fo
 
   const shown = await anyhostOn(laptop.env, ['show', SESSION])
 
-  expect({ code: shown.code, out: shown.out }).toEqual({ code: 0, out: `${SESSION.slice(0, 8)} of ${LAPTOP.name} shows in terminal t0.\n` })
+  expect({ code: shown.code, out: shown.out }).toEqual({ code: 0, out: `${SESSION.slice(0, 8)} of ${LAPTOP.name} shows in terminal t1.\n` })
   expect(logOf(laptop.folder, 'asked.log')).toEqual(['ls', 'ls', 'ls'])
-  expect(logOf(laptop.folder, 'herdr.log')).toEqual(['agent.focus {"terminal":"t0"}'])
+  expect(logOf(laptop.folder, 'herdr.log')).toEqual(['agent.focus {"terminal":"t1"}'])
 }, 60_000)
 
 test('anyhost tell to a session its machine holds in no live terminal opens one there that resumes it with its command, and types into it', async () => {
@@ -120,24 +121,22 @@ test('anyhost tell to a session its machine holds in no live terminal opens one 
   expect(sentOn(worker.folder)).toEqual(['t1 And the hotel'])
 }, 90_000)
 
-test('a message to a session asleep on its own machine looks for its terminal once, wakes that same conversation with claude --resume in a terminal no screen shows, and never starts a new one', async () => {
+test('a message to a session asleep on its own machine wakes that same conversation through cmod in a terminal no screen shows, and never starts a new one', async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
   laptop.claude.kill('SIGKILL')
   await laptop.claude.exited
-  writeFileSync(join(laptop.folder, 'calls.log'), '')
 
   const told = await anyhostOn(laptop.env, ['tell', SESSION.slice(0, 8), 'Wake up and report'])
-  const looked = logOf(laptop.folder, 'calls.log').filter((line) => line.startsWith('ls '))
   const again = await anyhostOn(laptop.env, ['tell', SESSION.slice(0, 8), 'And once more'])
 
   expect(told).toMatchObject({ code: 0 })
-  expect(looked).toEqual([`ls --json --label anyhost.session=${SESSION}`])
   expect(again).toMatchObject({ code: 0 })
   expect(runsOn(laptop.folder).map(({ session, command }) => ({ session, command: command.split(' ').slice(-3).join(' ') }))).toEqual([{ session: SESSION, command: `claude --resume ${SESSION}` }])
   expect(runsOn(laptop.folder).some(({ command }) => command.includes('--session-id'))).toBe(false)
   expect(sentOn(laptop.folder)).toEqual(['t0 Wake up and report', 't0 And once more'])
-  expect(logOf(laptop.folder, 'spaces.log')).toEqual([`${SESSION} `])
+  expect(logOf(laptop.folder, 'cmod.log').filter((line) => line.startsWith('sessions open'))).toEqual([`sessions open ${SESSION}`])
+  expect(tabsOn(laptop.folder)).toEqual([])
 }, 90_000)
 
 test("GET /agents lists what a session another machine runs does now, and an agent's message to it names the agent and the machine that sent it, so the agent it reaches answers it, and keys answer a prompt", async () => {
@@ -257,7 +256,7 @@ test('a message whose Enter Codex swallows is typed once and submitted with one 
 
   const told = await postTo(codex.socket, '/agents/tell', { session: CODEX_SESSION, text: 'Book the train' })
 
-  expect(told.status).toBe(200)
+  expect(told).toMatchObject({ status: 200 })
   expect(sentOn(codex.folder)).toEqual(['t0 Book the train'])
   expect(logOf(codex.folder, 'keys.log')).toEqual(['t0 enter'])
   expect(recordedIn(codex.rollout, 'Book the train')).toEqual(['user_message'])

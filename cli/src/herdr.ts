@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, join, relative } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import alarmClockOff from '../../herdr/anyhost/icons/alarm-clock-off.svg' with { type: 'text' }
 import alarmClock from '../../herdr/anyhost/icons/alarm-clock.svg' with { type: 'text' }
 import appWindow from '../../herdr/anyhost/icons/app-window.svg' with { type: 'text' }
@@ -43,7 +43,8 @@ import pane from '../../herdr/anyhost/main.js' with { type: 'text' }
 import paneLists from '../../herdr/anyhost/lists.js' with { type: 'text' }
 import panePreferences from '../../herdr/anyhost/preferences.js' with { type: 'text' }
 import placement from '../../herdr/anyhost/mod.json'
-import { claudeStart, run } from './claude.ts'
+import { run } from './claude.ts'
+import { cmodPath } from './device.ts'
 import { terminalAt } from './hc.ts'
 
 const ICONS: Record<string, string> = {
@@ -203,7 +204,7 @@ export async function installHerdr(record: string, home = herdrHome()): Promise<
   const switched = was.switched ?? existsSync(join(home, 'mods', MOD, '.switched'))
   const mod = await placeMod(home, was)
   await placeLayout(home)
-  const installed: Installed = { mod, keys: await bindKeys(home, was), claude: await startClaudeClean(home, was), switched: switched || (await switchTo(home)) }
+  const installed: Installed = { mod, keys: await bindKeys(home, was), claude: await startClaudeThroughCmod(home, was), switched: switched || (await switchTo(home)) }
   await mkdir(dirname(record), { recursive: true })
   await writeFile(record, `${JSON.stringify(installed, null, 2)}\n`)
 }
@@ -320,39 +321,27 @@ async function switchTo(home: string): Promise<boolean> {
   return (await child.exited) === 0
 }
 
-const RUNNER_WRAP_0_9_0 = 'program="$HOME/.local/share/cmod/programs/anyhost"; [ -x "$program" ] && exec "$program" run -- "$@"; exec "$@"'
-
-const ownCommandOf = (run: readonly string[]): readonly string[] => {
-  const started = claudeStart([], false)
-  const [, option, script = '', end] = started
-  const isLauncher = basename(run[0] ?? '') === 'perl' && run[1] === option && run[2]?.startsWith(script.slice(0, script.indexOf(';') + 1)) === true && run[3] === end
-  if (isLauncher) return ownCommandOf(run.slice(started.length))
-  if (run[0] === 'sh' && run[2] === RUNNER_WRAP_0_9_0) return run.slice(4)
-  return run
-}
-
 const writeClaudeRun = async (file: string, programs: Programs, run: readonly string[] | null): Promise<void> => {
   const claude = Object.fromEntries(Object.entries(programs.programs?.['claude'] ?? {}).filter(([name]) => name !== 'run'))
   const written: Programs = { ...programs, programs: { ...programs.programs, claude: run === null ? claude : { ...claude, run: [...run] } } }
   if (JSON.stringify(written) !== JSON.stringify(programs)) await writeFile(file, `${JSON.stringify(written, null, 2)}\n`)
 }
 
-async function startClaudeClean(home: string, was: Installed): Promise<Installed['claude']> {
+async function startClaudeThroughCmod(home: string, was: Installed): Promise<Installed['claude']> {
   const file = join(home, 'programs.json')
-  const programs = JSON.parse((await textOf(file)) ?? '{}') as Programs
+  const read = await textOf(file)
+  if (read === undefined) return was.claude
+  const programs = JSON.parse(read) as Programs
   const run = programs.programs?.['claude']?.run
-  await writeClaudeRun(file, programs, claudeStart(ownCommandOf(run ?? ['claude']), false))
-  return was.claude ?? { run: run === undefined ? null : ownCommandOf(run) }
+  await writeClaudeRun(file, programs, [await cmodPath(), 'sessions', 'start', '--attach'])
+  return was.claude ?? { run: run ?? null }
 }
 
 async function restoreClaude(home: string, was: Installed): Promise<void> {
   const file = join(home, 'programs.json')
   const read = await textOf(file)
-  const run = read === undefined ? undefined : (JSON.parse(read) as Programs).programs?.['claude']?.run
-  if (read === undefined || run === undefined || was.claude === undefined) return
-  const own = ownCommandOf(run)
-  if (own === run) return
-  await writeClaudeRun(file, JSON.parse(read) as Programs, JSON.stringify(own) === JSON.stringify(was.claude.run ?? ['claude']) ? was.claude.run : own)
+  if (read === undefined || was.claude === undefined) return
+  await writeClaudeRun(file, JSON.parse(read) as Programs, was.claude.run)
 }
 
 export const PLACES = ['focus', 'peek', 'tab', 'right', 'down', 'hide'] as const

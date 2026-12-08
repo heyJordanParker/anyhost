@@ -87,6 +87,46 @@ afterAll(async () => {
 }, LEAK_CHECK_MS)
 
 const UNKNOWN_CMOD_COMMAND = `*) printf 'cmod: "%s" is not a command.\\n\\nUsage: cmod <command> [arguments]\\n\\n  install     Install any plugin through Claude Code.\\n' "$1" >&2; exit 1 ;;`
+const FAKE_CMOD_SESSIONS = `if [ "$1 $2 $4" = "sessions update --release" ]; then echo "$*" >> "$(dirname "$(command -v hc)")/../cmod.log"; exit 0; fi
+if [ "$1 $2" = "sessions start" ] || [ "$1 $2" = "sessions open" ] || [ "$1 $2" = "sessions release" ]; then
+  echo "$*" >> "$(dirname "$(command -v hc)")/../cmod.log"
+  verb="$2"
+  shift 2
+  if [ "$verb" = release ]; then
+    for record in "$CLAUDE_CONFIG_DIR"/sessions/*.json; do
+      grep -q "\\"sessionId\\":\\"$1\\"" "$record" 2>/dev/null || continue
+      kill -9 "$(basename "$record" .json)" 2>/dev/null
+      rm -f "$record"
+    done
+    exit 0
+  fi
+  if [ "$verb" = open ]; then
+    session="$1"
+    for record in "$CLAUDE_CONFIG_DIR"/sessions/*.json; do grep -q "\\"sessionId\\":\\"$session\\"" "$record" 2>/dev/null && kill -0 "$(basename "$record" .json)" 2>/dev/null && exit 0; done
+    transcript="$(find "$CLAUDE_CONFIG_DIR/projects" -name "$session.jsonl" 2>/dev/null | head -n 1)"
+    cwd="$(grep -o '"cwd":"[^"]*"' "$transcript" 2>/dev/null | tail -n 1 | cut -d '"' -f 4)"
+    exec hc run --bg --json --no-parent --label "cmod.session=$session" --cwd "\${cwd:-$HOME}" -- claude --resume "$session" > /dev/null
+  fi
+  prompt=''; parent=''; cwd=''; session=''; rest=''
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --parent) parent="$2"; shift ;;
+      --cwd) cwd="$2"; shift ;;
+      --id) session="$2"; shift ;;
+      --title|--model|--effort) rest="$rest $1 $2"; shift ;;
+      *) prompt="$1" ;;
+    esac
+    shift
+  done
+  projects="$CLAUDE_CONFIG_DIR/projects/$(printf %s "$cwd" | sed 's/[^a-zA-Z0-9]/-/g')"
+  mkdir -p "$projects"
+  if [ -n "$parent" ]; then printf '{"type":"system","subtype":"informational","content":"<cmod_session_metadata>{\\\\"harness\\\\":\\\\"claude-code\\\\",\\\\"parent\\\\":\\\\"%s\\\\",\\\\"isHeadless\\\\":false,\\\\"metadata\\\\":{}}</cmod_session_metadata>"}\\n' "$parent" >> "$projects/$session.jsonl"; fi
+  if [ -n "$prompt" ]; then
+    export FAKE_STARTS_BUSY=1
+    perl -MJSON::PP -MPOSIX=strftime -e 'print encode_json({ type => "user", isSidechain => JSON::PP::false, sessionId => $ARGV[0], cwd => $ARGV[1], timestamp => strftime("%Y-%m-%dT%H:%M:%S.000Z", gmtime), message => { role => "user", content => $ARGV[2] } }), "\\n"' "$session" "$cwd" "$prompt" >> "$projects/$session.jsonl"
+  fi
+  exec hc run --bg --json --no-parent --label "cmod.session=$session" --cwd "$cwd" -- claude$rest --session-id "$session" \${prompt:+"$prompt"} > /dev/null
+fi`
 export const PASS_MS = '2000'
 export const SESSION = '11111111-2222-3333-4444-555555555555'
 export const roots = (home: string): MachineRoots => ({ home, claudeHome: join(home, '.claude'), claudeTmp: join(home, 'tmp'), codexHome: join(home, '.codex') })
@@ -177,7 +217,9 @@ case "$1" in
     if kill -0 "$pid" 2>/dev/null; then state=live; fi
     space=''
     if [ -e "$F/placed/$2" ]; then space=",\\"herdr.space\\":\\"$(cat "$F/placed/$2")\\""; fi
-    printf '{"state":"%s","pid":%s,"cwd":"%s","labels":{"anyhost.session":"%s"%s}}' "$state" "$pid" "\${cwd:-/}" "$owner" "$space"
+    label=anyhost.session
+    if [ -e "$F/runners/$2" ]; then label=cmod.session; fi
+    printf '{"state":"%s","pid":%s,"cwd":"%s","labels":{"%s":"%s"%s}}' "$state" "$pid" "\${cwd:-/}" "$label" "$owner" "$space"
     exit 0 ;;
   machine) printf '{"machines":[]}'; exit 0 ;;
   label) shift; echo "$*" >> "$F/labels.log"; for pair in "\${@:2}"; do case "$pair" in herdr.space=*) mkdir -p "$F/placed"; printf %s "\${pair#herdr.space=}" > "$F/placed/$1" ;; esac; done; exit 0 ;;
@@ -200,7 +242,7 @@ last=0
 for ((i = 0; i < \${#args[@]}; i++)); do
   case "\${args[i]}" in
     --cwd) cwd="\${args[i + 1]}" ;;
-    --label) case "\${args[i + 1]}" in herdr.space=*) space="\${args[i + 1]#herdr.space=}" ;; anyhost.session=*) session="\${args[i + 1]#anyhost.session=}" ;; esac ;;
+    --label) case "\${args[i + 1]}" in herdr.space=*) space="\${args[i + 1]#herdr.space=}" ;; anyhost.session=*) session="\${args[i + 1]#anyhost.session=}" ;; cmod.session=*) session="\${args[i + 1]#cmod.session=}"; runner=1 ;; esac ;;
     --) last=$i ;;
   esac
 done
@@ -211,23 +253,26 @@ if [ -e "$F/hang" ]; then sleep "$(cat "$F/hang")"; fi
 if [ -e "$F/fail" ]; then cat "$F/fail" >&2; exit 1; fi
 if [ -e "$F/appends" ]; then cat "$F/appends" >> "$(find "$CLAUDE_CONFIG_DIR/projects" -name "$session.jsonl" | head -n 1)"; fi
 address="t$(ls "$F/terminals" | wc -l | tr -d ' ')"
+attach=''
+case "$command" in *" sessions attach "*) attach=1 ;; esac
 running() {
   sleep 600 < /dev/null > /dev/null 2>&1 &
-  echo $! >> "$F/copies"
-  echo "$session $! $cwd" > "$F/terminals/$address"
-  mkdir -p "$F/cwds"
+  pid=$!
+  echo "$session $pid $cwd" > "$F/terminals/$address"
+  mkdir -p "$F/cwds" "$F/runners"
   echo "$cwd" > "$F/cwds/$address"
-  printf '{"pid":%s,"sessionId":"%s","kind":"interactive","cwd":"%s","status":"idle"}' $! "$session" "$cwd" > "$CLAUDE_CONFIG_DIR/sessions/$!.json"
+  labels="{\\"anyhost.session\\":\\"$session\\"}"
+  if [ -n "$runner" ]; then touch "$F/runners/$address"; labels='{}'; fi
+  if [ -z "$attach" ]; then
+    echo $pid >> "$F/copies"
+    status=idle
+    if [ -n "$FAKE_STARTS_BUSY" ]; then status=busy; fi
+    printf '{"pid":%s,"sessionId":"%s","kind":"interactive","cwd":"%s","status":"%s"}' $pid "$session" "$cwd" "$status" > "$CLAUDE_CONFIG_DIR/sessions/$pid.json"
+  fi
+  printf '{"jsonrpc":"2.0","method":"event","params":{"type":"created","terminal":"%s","seq":0,"data":{"address":"%s","argv":[],"state":"live","pid":%s,"labels":%s,"foreground":{"argv":[],"pid":%s}}}}\n' "$address" "$address" $pid "$labels" $pid >> "$F/events.jsonl"
 }
 if [ -e "$F/unlisted" ]; then (while [ -e "$F/unlisted" ]; do sleep 0.1; done; running) < /dev/null > /dev/null 2>&1 &
 else running; fi
-for ((i = 0; i < \${#args[@]}; i++)); do
-  if [ "\${args[i]}" = --settings ]; then
-    projects="$CLAUDE_CONFIG_DIR/projects/$(printf %s "$cwd" | sed 's/[^a-zA-Z0-9]/-/g')"
-    mkdir -p "$projects"
-    perl -MJSON::PP -e 'my $task = decode_json(decode_json($ARGV[0])->{env}{CMOD_TASK}); print encode_json({ type => "system", subtype => "informational", content => "<cmod_session_metadata>" . encode_json({ harness => "claude-code", parent => $task->{session}, isHeadless => JSON::PP::false, metadata => {} }) . "</cmod_session_metadata>" }), "\\n"' "\${args[i + 1]}" >> "$projects/$session.jsonl"
-  fi
-done
 printf '{"address":"%s","state":"live"}' "$address"
 `
 
@@ -256,7 +301,7 @@ export async function machineFor(relay: MemoryRelay, device: Device, person: Rec
   const token = await relay.join(device, roots(home))
   script(
     join(env.XDG_DATA_HOME, 'cmod', 'programs', 'cmod'),
-    `#!/bin/sh\ncase "$*" in\n  "secrets get anyhost token") printf '%s' '${token}' ;;\n  "options get anyhost --json") [ -n "$CLAUDE_CODE_EXECPATH" ] || { echo 'cmod options: claude is not on PATH. Install it, then run the command again.' >&2; exit 1; }; printf '%s' '${JSON.stringify({ person })}' ;;\n  "device --json") printf '%s' '${JSON.stringify(device)}' ;;\n  ${UNKNOWN_CMOD_COMMAND}\nesac\n`,
+    `#!/bin/sh\n${FAKE_CMOD_SESSIONS}\ncase "$*" in\n  "secrets get anyhost token") printf '%s' '${token}' ;;\n  "options get anyhost --json") [ -n "$CLAUDE_CODE_EXECPATH" ] || { echo 'cmod options: claude is not on PATH. Install it, then run the command again.' >&2; exit 1; }; printf '%s' '${JSON.stringify({ person })}' ;;\n  "device --json") printf '%s' '${JSON.stringify(device)}' ;;\n  ${UNKNOWN_CMOD_COMMAND}\nesac\n`,
   )
   mkdirSync(join(env.XDG_STATE_HOME, 'anyhost'), { recursive: true })
   writeFileSync(join(env.XDG_STATE_HOME, 'anyhost', 'relay.json'), JSON.stringify({ url: relay.url }))
@@ -316,18 +361,23 @@ export const ranAnHourAgo = (machine: { readonly env: Record<string, string> }):
 export const LAPTOP: Device = { id: 'device-laptop', name: 'anyhost-b', os: 'linux', arch: 'arm64' }
 export const WORKER: Device = { id: 'device-worker', name: 'anyhost-a', os: 'linux', arch: 'arm64' }
 export const logOf = (folder: string, name: string): string[] => readFileSync(join(folder, name), { encoding: 'utf8', flag: 'a+' }).split('\n').filter((line) => line !== '')
-export const runsOn = (folder: string): { readonly at: number; readonly cwd: string; readonly session: string; readonly command: string }[] =>
+type Run = { readonly at: number; readonly cwd: string; readonly session: string; readonly command: string }
+const startsOn = (folder: string): Run[] =>
   logOf(folder, 'hc.log').map((line) => {
     const [at = '', cwd = '', session = '', ...command] = line.split(' ')
-    return { at: Number(at), cwd, session, command: command.join(' ').replace(/^\S*environment\.json \S* ?/, '') }
+    return { at: Number(at), cwd, session, command: command.join(' ') }
   })
+const isTab = ({ command }: Run): boolean => command.includes(' sessions attach ')
+export const runsOn = (folder: string): Run[] => startsOn(folder).filter((run) => !isTab(run))
+export const tabsOn = (folder: string): Run[] => startsOn(folder).filter(isTab)
 export const startedOn = (machine: { readonly folder: string }): string => runsOn(machine.folder)[0]?.session ?? ''
 export const copiesOn = (folder: string): { readonly pid: number; readonly isRunning: boolean }[] =>
   logOf(folder, 'copies').map((line) => ({ pid: Number(line), isRunning: Bun.spawnSync(['kill', '-0', line]).exitCode === 0 }))
-export const terminalOn = (machine: { readonly folder: string }, address: string, session = SESSION): Subprocess => {
-  const program = spawnForTest(['sleep', '600'])
+export const terminalOn = (machine: { readonly folder: string }, address: string, session = SESSION, program: Subprocess = spawnForTest(['sleep', '600']), labels: Record<string, string> = { 'anyhost.session': session }): Subprocess => {
   mkdirSync(join(machine.folder, 'terminals'), { recursive: true })
   writeFileSync(join(machine.folder, 'terminals', address), `${session} ${program.pid}\n`)
+  const data = { address, argv: [], state: 'live', pid: program.pid, labels, foreground: { argv: [], pid: program.pid } }
+  appendFileSync(join(machine.folder, 'events.jsonl'), `${JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'created', terminal: address, seq: 0, data } })}\n`)
   return program
 }
 
@@ -392,12 +442,6 @@ export const keepsWriting = (laptop: { readonly cwd: string; readonly transcript
 }
 export const DESKTOP: Device = { id: 'device-desktop', name: 'anyhost-c', os: 'linux', arch: 'arm64' }
 export const listedConnected = async (asking: Relay, id: string): Promise<boolean | undefined> => (await machinesOf(asking)).find((machine) => machine.id === id)?.connected
-export const configOf = (machine: { readonly env: Record<string, string> }): string => join(machine.env['CLAUDE_CONFIG_DIR'] ?? '', '.claude.json')
-export const trustedIn = (machine: { readonly env: Record<string, string> }): string[] => {
-  const { projects = {} } = JSON.parse(readFileSync(configOf(machine), { encoding: 'utf8', flag: 'a+' }) || '{}') as { projects?: Record<string, { hasTrustDialogAccepted?: boolean }> }
-  return Object.entries(projects).filter(([, project]) => project.hasTrustDialogAccepted === true).map(([folder]) => folder)
-}
-export const trust = (machine: { readonly env: Record<string, string> }, folder: string): void => writeFileSync(configOf(machine), JSON.stringify({ projects: { [realpathSync(folder)]: { hasTrustDialogAccepted: true } } }))
 export function tripOn(laptop: { readonly env: Record<string, string> }): string {
   const origin = join(temporaryFolder(), 'trip.git')
   const checkout = join(laptop.env['HOME'] ?? '', 'trip')
@@ -458,6 +502,7 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
   const events = new Map<string, string>()
   const heard: Heard[] = []
   const provided: string[] = []
+  const shown: string[] = []
   const listening: { readonly id: string; readonly name: string; readonly event: string }[] = []
   const here = { id: machine.env['ANYHOST_DEVICE_ID'], name: machine.env['ANYHOST_DEVICE_NAME'] }
   const terminal = { mod: 'cmod', program: 'cmod', device: here }
@@ -498,7 +543,8 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
     if (message.method === '$/on') heard.push({ event: events.get(String(params['id'])) ?? '', payload: params['payload'] })
     if (message.method === '$/provide') provided.push(String(params['interface']))
     if (message.method === '$/listen') listening.push({ id: String(params['id']), name: String(params['interface']), event: String(params['event']) })
-    const answer = message.method === '$/provide' || message.method === '$/listen' ? {} : message.method === '$/providers' ? (params['interface'] === 'cmod/Terminal' ? terminals : []) : undefined
+    if (message.method === 'cmod/UI.show') shown.push(String((message.params as readonly unknown[])[0]))
+    const answer = message.method === 'cmod/UI.show' ? null : message.method === '$/provide' || message.method === '$/listen' ? {} : message.method === '$/providers' ? (params['interface'] === 'cmod/Terminal' ? terminals : []) : undefined
     if (message.method !== undefined && message.id !== undefined) send(answer === undefined ? { jsonrpc: '2.0', id: message.id, error: { code: -32601, message: `The stand-in for cmod serve answers no ${message.method}.` } } : { jsonrpc: '2.0', id: message.id, result: answer })
     if (message.method === undefined && message.id !== undefined) answers.get(message.id)?.(message)
     changed()
@@ -531,6 +577,7 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
   }
   return {
     heard,
+    shown,
     once,
     provides: (name: string): Promise<void> => once(() => provided.includes(name)),
     listens: (name: string, event: string): Promise<void> => once(() => listening.some((each) => each.name === name && each.event === event)),
