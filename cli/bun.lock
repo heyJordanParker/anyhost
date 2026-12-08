@@ -16,7 +16,7 @@
   "packages": {
     "@babel/runtime": ["@babel/runtime@7.29.15", "", {}, "sha512-304gsbbGVmQc+cNGHzwHBlqepYdWLKj3VXCQBGt/EGcV7PUPfKI7kAUNW1FZEOCwlQiLvQjg1JEaAlRQ616h+Q=="],
 
-    "@cmodjs/core": ["@cmodjs/core@16.0.0", "", { "dependencies": { "bun-types": "^1.4.2", "json-schema-to-ts": "^3.1.1" } }, "sha512-9fmDN+w+yC7l57gglMxJnzKFzczhIC9Plj2k1+R36wTuUH01xC7U1W1O23BI6M/J2VBjBHr8b0Xb3GzbLRBENw=="],
+    "@cmodjs/core": ["@cmodjs/core@16.2.0", "", { "dependencies": { "bun-types": "^1.4.2", "json-schema-to-ts": "^3.1.1" } }, "sha512-eHjM4eI7f3V+7zji64oiB5JDNQ5K7x3j5eJ2/WrThxSJ4bl5RTBfL7/S3Qo3FFSUhukqYMUgdJt2hsHRmScx4w=="],
 
     "@types/bun": ["@types/bun@1.4.4", "", { "dependencies": { "bun-types": "1.4.4" } }, "sha512-9wkRDXUXK124pEnAutE6n/l18j+i9GC5IAHK8TmX/2nlySETmky0OU6yL5U8pW1AoKh++AN9auDCr647BfurjQ=="],
 
