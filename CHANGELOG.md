@@ -2,6 +2,18 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.12.3] - 2026-12-09
+
+### Fixed
+- A session an agent starts with `anyhost new` lists under that agent, as one it starts with `start_agent` does. It used to list as a session of your own, on whichever machine it ran.
+- A worktree you deleted leaves the sidebar's projects within a minute. It used to stay listed under its old branch name, and Remove failed because its folder was gone.
+- `anyhost doctor` reports a machine the relay refuses while anyhost tries again, instead of calling it healthy between tries.
+
+## [0.12.2] - 2026-12-09
+
+### Fixed
+- Sleep puts every session to sleep again. A session that started before 0.12.0 ran in a process cmod did not open, so cmod refused to release it, and Sleep did nothing. anyhost now ends such a session's Claude Code once its turn ends, and the session wakes on a click or a message.
+
 ## [0.12.1] - 2026-12-09
 
 ### Fixed
