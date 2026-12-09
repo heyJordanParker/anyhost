@@ -1,13 +1,13 @@
-import { mkdir, stat } from 'node:fs/promises'
+import { readdirSync, rmSync } from 'node:fs'
+import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { setTimeout as sleep } from 'node:timers/promises'
 import type { AgentStatus, Delivered, DeviceRef, Message, Offline, Routed } from '../../relay/protocol.ts'
-import { WAIT_HOLD_MS, type Activity, type Shown } from './activity.ts'
+import { statusOf, WAIT_HOLD_MS, type Shown } from './activity.ts'
 import { captureAgainFrom, chainOf, changedFiles, checkoutOf, checkoutOfEntry, framesOf, holdHere, journalOf, journalPrefix, parentHere, recordSummaryFrom, sealJournal, startCode, stopJournal, uploadedSizeOf, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim, type Placement } from './claims.ts'
-import { pauseCopy, pausedSessions, recordedSessions, resumeCopy, run, statusOf, statusOfRecord, stopCopy, whenSessions, type OnRecordsChange, type RunningSession } from './claude.ts'
-import { cmod, cmodPath, devicesOf, otherMachine, runningInCmod } from './device.ts'
+import { run } from './claude.ts'
+import { cmod, cmodPath, devicesOf, endSession, otherMachine, stateFolder, waitFor, type Running } from './device.ts'
 import { openTerminal, placeTerminal, pressKeys, readTerminal, sendTo, spaceOf, terminalAt } from './hc.ts'
 import { showTerminal, type Place } from './herdr.ts'
 import type { Relay } from './relay.ts'
@@ -16,6 +16,7 @@ import { agentsOf, listSessions } from './sessions.ts'
 import { filesOf, lastFolderOf, lastMessageIn, messagesOf, transcriptOf, transcriptTailOf, type Tool } from './transcript.ts'
 
 const RUNNING_MS = 60_000
+const RUNS = ['starting', 'ready', 'running', 'waiting'] as const
 const IDLE_SETTLES_MS = 2000
 const CONNECTED_MS = 10_000
 const TELL_MS = Number(process.env['ANYHOST_TELL_MS'] ?? 25_000)
@@ -34,9 +35,10 @@ export type MoveHere = {
   readonly checkouts: string
   readonly queue: (session: string, tool: Tool, path: string) => void
   readonly flush: (session: string, signal: AbortSignal, onRelay: (isConnected: boolean) => void) => Promise<void>
-  readonly onRecordsChange: OnRecordsChange
+  readonly running: () => Promise<readonly Running[]>
+  readonly shown: () => Shown
+  readonly onRunningChange: (heard: () => void) => () => void
   readonly opening: Map<string, Promise<string>>
-  readonly activity: Activity
   readonly onStatusElsewhere: (machine: string, session: string, status: AgentStatus) => void
   readonly runnerNow: (session: string, waitMs?: number) => Promise<string | undefined>
   readonly tabOf: (session: string, open: () => Promise<string>) => Promise<string>
@@ -124,18 +126,40 @@ async function continueHere(capture: Capture, session: string, tool: Tool, here:
   for (const path of captureAgainFrom(capture, session, tool, at, end, here.problems)) here.queue(session, tool, path)
 }
 
-const isIdleIn = (sessions: readonly RunningSession[], session: string): boolean => !sessions.some((entry) => entry.sessionId === session && statusOfRecord(entry.status) !== 'idle')
+const runningOf = async (here: MoveHere, session: string): Promise<Running | undefined> => (await here.running()).find(({ id }) => id === session)
 
-async function untilSettledIdle(capture: Capture, session: string, here: MoveHere, signal?: AbortSignal): Promise<void> {
-  const isIdle = (sessions: readonly RunningSession[]): boolean => isIdleIn(sessions, session)
-  for (;;) {
-    await whenSessions(capture.roots.claudeHome, (sessions) => (isIdle(sessions) ? true : undefined), Infinity, here.onRecordsChange, signal)
-    await sleep(IDLE_SETTLES_MS, undefined, signal === undefined ? {} : { signal })
-    if (isIdle(await recordedSessions(capture.roots.claudeHome))) return
+const untilSettledIdle = async (session: string, signal?: AbortSignal): Promise<void> => void (await waitFor(session, ['ready', 'stopped', 'error', 'ended'], { heldMs: IDLE_SETTLES_MS, ...(signal === undefined ? {} : { signal }) }))
+
+const pausedFolder = (): string => join(stateFolder(), 'paused')
+const pausedFile = (session: string): string => join(pausedFolder(), `${session}.json`)
+const unpause = (session: string): void => rmSync(pausedFile(session), { force: true })
+
+export const pausedSessions = (): string[] => {
+  try {
+    return readdirSync(pausedFolder())
+      .filter((name) => name.endsWith('.json'))
+      .map((name) => name.slice(0, -'.json'.length))
+  } catch {
+    return []
   }
 }
 
-const recordOf = async (capture: Capture, session: string): Promise<RunningSession | undefined> => (await recordedSessions(capture.roots.claudeHome)).find((entry) => entry.sessionId === session)
+async function stopHere(here: MoveHere, session: string, message = ''): Promise<void> {
+  unpause(session)
+  if ((await runningOf(here, session)) !== undefined) await endSession(session, message)
+}
+
+async function pauseHere(here: MoveHere, session: string): Promise<boolean> {
+  const running = await runningOf(here, session)
+  if (running === undefined) return true
+  await mkdir(pausedFolder(), { recursive: true })
+  await writeFile(pausedFile(session), '')
+  await cmod(['sessions', running.process.isOwned ? 'release' : 'end', session])
+  await waitFor(session, ['ended', 'running', 'waiting'])
+  if ((await runningOf(here, session)) === undefined) return true
+  unpause(session)
+  return false
+}
 
 export async function move(capture: Capture, asked: string, machine: string, here: MoveHere): Promise<Moving> {
   const { relay, db, device } = capture
@@ -165,7 +189,8 @@ export async function keepHere(capture: Capture, session: string, here: MoveHere
 }
 
 async function resumedHere(capture: Capture, session: string, here: MoveHere, line: string): Promise<string> {
-  if (!pausedSessions().includes(session) || (await resumeCopy(capture.roots.claudeHome, session)) > 0) return line
+  if (!pausedSessions().includes(session)) return line
+  unpause(session)
   return await openHere(capture, session, here).then(
     () => line,
     (error: unknown) => `${line} anyhost could not open it here again: ${messageOf(error)}`,
@@ -178,31 +203,30 @@ const sayOn = (moving: Moving | undefined, step: MoveStep, line: string): void =
 }
 
 async function drainTo(capture: Capture, session: string, target: DeviceRef, here: MoveHere): Promise<Moving> {
-  const running = here.moves.get(session)
-  if (running !== undefined && !isFinal(running)) return running
-  const { relay, roots } = capture
+  const draining = here.moves.get(session)
+  if (draining !== undefined && !isFinal(draining)) return draining
+  const { relay } = capture
   const id = session.slice(0, 8)
   const moving: Moving = { session, to: target.name, wanted: target.id, step: 'waiting', line: '', keeping: new AbortController(), handedAt: 0 }
   here.moves.set(session, moving)
   const say = (step: MoveStep, line: string): void => sayOn(moving, step, line)
   const { signal } = moving.keeping
   const tool = journalOf(capture.db, session)?.tool ?? 'claude'
-  const isBusy = ((await recordOf(capture, session))?.status ?? 'idle') !== 'idle'
+  const running = await runningOf(here, session)
+  const isBusy = running !== undefined && statusOf(running) !== 'idle'
   if (isBusy) say('waiting', `Waiting for ${id} to finish its turn.`)
   else say('uploading', `Uploading ${id}.`)
   void (async () => {
     if (isBusy) {
-      await untilSettledIdle(capture, session, here, signal)
+      await untilSettledIdle(session, signal)
       say('uploading', `Uploading ${id}.`)
     }
     const uploading = (isConnected: boolean): void => say('uploading', isConnected ? `Uploading ${id}.` : `Uploading ${id} once the relay at ${relay.url} connects.`)
     await upload(capture, session, tool, here, signal, uploading)
     for (;;) {
-      await untilSettledIdle(capture, session, here, signal)
+      await untilSettledIdle(session, signal)
       signal.throwIfAborted()
-      await pauseCopy(roots.claudeHome, session)
-      if (isIdleIn(await recordedSessions(roots.claudeHome), session)) break
-      await resumeCopy(roots.claudeHome, session)
+      if (await pauseHere(here, session)) break
     }
     await upload(capture, session, tool, here, signal, uploading)
     signal.throwIfAborted()
@@ -217,7 +241,7 @@ async function drainTo(capture: Capture, session: string, target: DeviceRef, her
     const holder = error instanceof HeldElsewhere ? error.holder.name : (journalOf(capture.db, session)?.holder ?? '')
     if (holder !== '') {
       await want(relay, session, '', { if: target.id }).catch((failure: unknown) => console.error(`${stamp()} anyhost could not drop the move of ${session}: ${messageOf(failure)}`))
-      await stopCopy(capture, session).catch((failure: unknown) => console.error(`${stamp()} anyhost could not stop the paused copy of ${session}: ${messageOf(failure)}`))
+      await stopHere(here, session).catch((failure: unknown) => console.error(`${stamp()} anyhost could not stop the paused copy of ${session}: ${messageOf(failure)}`))
       return say('failed', `${holder} took ${id} over during the move, so it continues there.`)
     }
     holdHere(capture.db, session)
@@ -264,7 +288,7 @@ async function reconcile(capture: Capture, session: string, here: MoveHere): Pro
   if (moving !== undefined && !isFinal(moving) && moving.step !== 'moving') return
   const to = moving?.to ?? 'The other machine'
   if (!isHere(placement.device) && placement.wanted === '') {
-    await stopCopy(capture, session)
+    await stopHere(here, session)
     const took = moving === undefined || moving.handedAt === 0 ? '' : ` in ${((Date.now() - moving.handedAt) / 1000).toFixed(1)} s`
     here.onStatusElsewhere(placement.device, session, 'idle')
     return sayOn(moving, 'moved', `${(await devicesOf(relay)).get(placement.device)?.name ?? placement.device} restored ${id}${took} and runs it.`)
@@ -293,10 +317,10 @@ async function reconcile(capture: Capture, session: string, here: MoveHere): Pro
 }
 
 async function placeWanted(capture: Capture, session: string, placement: Placement, here: MoveHere): Promise<void> {
-  const { relay, device, roots } = capture
+  const { relay, device } = capture
   const spec = specOf(placement)
   try {
-    if (placement.device !== device.id || (await statusOf(roots.claudeHome, session)) === undefined) {
+    if (placement.device !== device.id || (await runningOf(here, session)) === undefined) {
       if (spec?.kind === 'start') await startSession(capture, session, spec, here)
       else await takeSession(capture, session, here)
     }
@@ -313,20 +337,20 @@ async function takeSession(capture: Capture, session: string, here: MoveHere): P
   let isOpened = false
   try {
     console.error(`${stamp()} ${device.name} takes ${session} over.`)
-    await stopCopy(capture, session)
+    await stopHere(here, session)
     const { session: listed, cwd } = await restore(capture, session, { take: true, if: { gone: true }, checkouts: here.checkouts, isMove: true })
     isOpened = true
     await runHere(capture, listed.id, here)
     console.error(`${stamp()} ${device.name} runs ${listed.id} in a terminal of herdr-core in ${cwd}.`)
   } catch (error) {
-    if (isOpened) await stopCopy(capture, session).catch((failure: unknown) => console.error(`${stamp()} ${device.name} could not stop the copy it started of ${session}: ${messageOf(failure)}`))
+    if (isOpened) await stopHere(here, session).catch((failure: unknown) => console.error(`${stamp()} ${device.name} could not stop the copy it started of ${session}: ${messageOf(failure)}`))
     throw error
   }
 }
 
 export async function startNew(capture: Capture, machine: string, cwd: string, prompt: string, here: MoveHere, task?: Task, session: string = crypto.randomUUID()): Promise<string> {
   const { relay, device, holders } = capture
-  if (machine === '' || machine === device.name) return await startIn(capture, cwd, prompt, here, task, session)
+  if (machine === '' || machine === device.name) return await startIn(capture, cwd, prompt, task, session)
   const target = await otherMachine(relay, device, machine, 'Run claude here.')
   if (!target.connected) throw new Error(`${machine} is offline, so no session starts there.`)
   const { repo, folder: inside } = await checkoutOf(cwd)
@@ -362,7 +386,7 @@ export async function startNew(capture: Capture, machine: string, cwd: string, p
 
 async function startSession(capture: Capture, session: string, spec: StartSpec, here: MoveHere): Promise<void> {
   const { relay, roots, device } = capture
-  if ((await statusOf(roots.claudeHome, session)) !== undefined) return
+  if ((await runningOf(here, session)) !== undefined) return
   const writer = (await devicesOf(relay)).get(spec.from.id)?.roots
   if (writer === undefined) throw new Error(`the relay knows no machine ${spec.from.name}`)
   const place = spec.repo === '' ? { repo: '', repoFolder: '', cwd: spec.folder } : { repo: spec.repo, repoFolder: spec.folder, cwd: '' }
@@ -370,15 +394,14 @@ async function startSession(capture: Capture, session: string, spec: StartSpec, 
   await cloneMissing(place, cwd, roots.home, spec.branch)
   await mkdir(cwd, { recursive: true })
   await takeClaim(relay, session, { take: false })
-  await startIn(capture, cwd, spec.prompt, here, spec.task, session)
+  await startIn(capture, cwd, spec.prompt, spec.task, session)
   console.error(`${stamp()} ${device.name} started ${session} in ${cwd} for ${spec.from.name}.`)
 }
 
-async function startIn(capture: Capture, cwd: string, prompt: string, here: MoveHere, task: Task | undefined, session: string): Promise<string> {
-  const { relay, roots, device } = capture
+async function startIn(capture: Capture, cwd: string, prompt: string, task: Task | undefined, session: string): Promise<string> {
+  const { relay, device } = capture
   await cmod(['sessions', 'start', ...(prompt === '' ? [] : [prompt]), ...(task?.title === undefined || task.title === '' ? [] : ['--title', task.title]), ...(task?.parent === undefined || task.parent === '' ? [] : ['--parent', task.parent]), ...(task?.model === undefined ? [] : ['--model', task.model]), ...(task?.effort === undefined ? [] : ['--effort', task.effort]), '--cwd', cwd, '--id', session])
-  const running = await whenSessions(roots.claudeHome, (sessions) => sessions.find((entry) => entry.sessionId === session), RUNNING_MS, here.onRecordsChange)
-  if (running === undefined) throw new Error(`Claude Code listed the new session ${session.slice(0, 8)} running on ${device.name} no ${RUNNING_MS / 1000} s after cmod started it.`)
+  if (!(await waitFor(session, RUNS, { timeoutMs: RUNNING_MS }))) throw new Error(`cmod listed the new session ${session.slice(0, 8)} running on ${device.name} no ${RUNNING_MS / 1000} s after it started it.`)
   await takeClaim(relay, session, { take: false })
   return session
 }
@@ -444,7 +467,7 @@ class RunsOutside extends Error {
 async function runnerHere(capture: Capture, session: string, here: MoveHere): Promise<string | undefined> {
   const address = await here.runnerNow(session)
   if (address !== undefined) return address
-  if ((await statusOf(capture.roots.claudeHome, session)) === undefined) return undefined
+  if ((await runningOf(here, session)) === undefined) return undefined
   throw new RunsOutside(capture, session)
 }
 
@@ -472,29 +495,28 @@ async function lastRunHere(capture: Capture, session: string): Promise<LastRun> 
 async function placeInTerminal(capture: Capture, session: string, here: MoveHere, movesCopy: boolean): Promise<string> {
   const ran = await here.runnerNow(session)
   if (ran !== undefined) return ran
-  const status = await statusOf(capture.roots.claudeHome, session)
-  if (status !== undefined && !movesCopy) throw new RunsOutside(capture, session)
-  await placeHere(capture, session, here, status)
+  const running = await runningOf(here, session)
+  if (running !== undefined && !movesCopy) throw new RunsOutside(capture, session)
+  await placeHere(capture, session, here, running !== undefined)
   return await runHere(capture, session, here)
 }
 
 async function runHere(capture: Capture, session: string, here: MoveHere): Promise<string> {
-  const { device, roots } = capture
+  const { device } = capture
   await cmod(['sessions', 'open', session])
-  const running = await whenSessions(roots.claudeHome, (sessions) => sessions.find((entry) => entry.sessionId === session), RUNNING_MS, here.onRecordsChange)
-  if (running === undefined) throw new Error(`Claude Code listed the session ${session.slice(0, 8)} running on ${device.name} no ${RUNNING_MS / 1000} s after cmod opened it.`)
+  if (!(await waitFor(session, RUNS, { timeoutMs: RUNNING_MS }))) throw new Error(`cmod listed the session ${session.slice(0, 8)} running on ${device.name} no ${RUNNING_MS / 1000} s after it opened it.`)
   const runner = await here.runnerNow(session, RUNNING_MS)
   if (runner === undefined) throw new RunsOutside(capture, session)
   return runner
 }
 
-async function placeHere(capture: Capture, session: string, here: MoveHere, status: AgentStatus | undefined): Promise<void> {
+async function placeHere(capture: Capture, session: string, here: MoveHere, isRunning: boolean): Promise<void> {
   const { db } = capture
   const id = session.slice(0, 8)
   if ((journalOf(db, session)?.tool ?? 'claude') !== 'claude') throw new Error(`anyhost runs Claude Code sessions in herdr-core, and ${id} is a Codex session.`)
-  if (status !== undefined) {
-    await untilSettledIdle(capture, session, here)
-    await stopCopy(capture, session)
+  if (isRunning) {
+    await untilSettledIdle(session)
+    await stopHere(here, session)
   }
   const run = await lastRunHere(capture, session)
   const holder = capture.holders.known().get(session)
@@ -546,7 +568,7 @@ function expectLanded(isLanded: () => Promise<boolean>, here: MoveHere): Promise
         if (landed) end(() => resolve(true))
       }, failed)
     }
-    const stopHearing = here.onRecordsChange(check)
+    const stopHearing = here.onRunningChange(check)
     const limit = setTimeout(() => void isLanded().then((landed) => end(() => resolve(landed)), failed), TOLD_LANDS_MS)
     check()
   })
@@ -583,22 +605,22 @@ async function tellHere(capture: Capture, session: string, told: Tell, here: Mov
   const id = session.slice(0, 8)
   const holder = journalOf(db, session)?.holder ?? ''
   if (holder !== '') throw new Error(`${id} continues on ${holder}.`)
-  if ((told.messages ?? 0) > 0) return { status: (await activityOf(capture, here.activity, session)) ?? 'idle', screen: '', messages: await messagesHere(capture, session, told.messages ?? 0, told.skip ?? 0) }
+  if ((told.messages ?? 0) > 0) return { status: await activityOf(here, session), screen: '', messages: await messagesHere(capture, session, told.messages ?? 0, told.skip ?? 0) }
   if (told.sleep === true) {
     if ((journalOf(db, session)?.tool ?? 'claude') !== 'claude') throw new Error(`anyhost puts Claude Code sessions to sleep, and ${id} is a Codex session.`)
     const running = await runnerHere(capture, session, here)
     if (running !== undefined)
-      void untilSettledIdle(capture, session, here)
-        .then(async () => cmod(['sessions', (await runningInCmod()).find(({ id }) => id === session)?.process?.isOwned === false ? 'end' : 'release', session]))
+      void untilSettledIdle(session)
+        .then(async () => cmod(['sessions', (await runningOf(here, session))?.process.isOwned === false ? 'end' : 'release', session]))
         .catch((error: unknown) => console.error(`${stamp()} anyhost could not put ${id} to sleep: ${reasonOf(error)}`))
-    return { status: (await activityOf(capture, here.activity, session)) ?? 'idle', screen: running === undefined ? '' : await readTerminal(running, 0) }
+    return { status: await activityOf(here, session), screen: running === undefined ? '' : await readTerminal(running, 0) }
   }
   const isRead = told.text === '' && told.keys.length === 0
   const address = isRead ? await runnerHere(capture, session, here) : await terminalOf(capture, session, here, { movesCopy: false })
   if (address === undefined) throw new Error(`${id} runs in no terminal of herdr-core on ${device.name}. Tell it something to start it again.`)
   if (told.keys.length > 0) await pressKeys(address, told.keys)
   if (told.text !== '') await deliver(capture, session, address, tagged(told, sender), here)
-  return { status: (await activityOf(capture, here.activity, session)) ?? 'idle', screen: await readTerminal(address, told.lines), terminal: address }
+  return { status: await activityOf(here, session), screen: await readTerminal(address, told.lines), terminal: address }
 }
 
 export async function tell(capture: Capture, asked: string, told: Tell, here: MoveHere): Promise<Told> {
@@ -645,14 +667,12 @@ export async function showAgent(capture: Capture, asked: string, place: Place, h
   return { session, machine: isHere ? capture.device.name : holder.name, terminal }
 }
 
-export function noteWaiting(capture: Capture, here: MoveHere, held: () => void): () => void {
-  let waiting: ReadonlyMap<string, number> | undefined
-  let isAsked = false
-  let reading = Promise.resolve()
-  const waitsNow = async (): Promise<Map<string, number>> =>
-    new Map((await recordedSessions(capture.roots.claudeHome)).filter((record) => record.status === 'waiting' && record.isFrozen !== true).map(({ sessionId, statusSince = 0 }) => [sessionId, statusSince]))
-  const noteIfStillWaiting = async (session: string, since: number): Promise<void> => {
-    if ((await waitsNow()).get(session) !== since) return
+const waitsIn = (running: readonly Running[]): Map<string, string> => new Map(running.flatMap(({ id, process }): [string, string][] => (process.status === 'waiting' ? [[id, process.statusSince ?? process.startedAt]] : [])))
+
+export function noteWaiting(capture: Capture, here: MoveHere, held: () => void): (running: readonly Running[]) => void {
+  let waiting: ReadonlyMap<string, string> | undefined
+  const noteIfStillWaiting = async (session: string, since: string): Promise<void> => {
+    if (waitsIn(await here.running()).get(session) !== since) return
     held()
     const transcript = transcriptOf(capture.roots.claudeHome, session)
     if (transcript !== undefined) await recordSummaryFrom(capture, session, 'claude', [transcript])
@@ -662,21 +682,13 @@ export function noteWaiting(capture: Capture, here: MoveHere, held: () => void):
     const note = `${id} waits for an answer on ${capture.device.name}. read_agent ${id} shows its question, and press_keys ${id} answers it.`
     await tell(capture, parent, { text: note, keys: [], lines: 0, sender: session }, here)
   }
-  const read = async (): Promise<void> => {
-    isAsked = false
-    const now = await waitsNow()
+  return (running) => {
+    const now = waitsIn(running)
     const fresh = waiting === undefined ? [] : [...now].filter(([session, since]) => waiting?.get(session) !== since)
     waiting = now
     for (const [session, since] of fresh)
       setTimeout(() => void noteIfStillWaiting(session, since).catch((error: unknown) => console.error(`${stamp()} anyhost could not tell the parent of ${session.slice(0, 8)} that it waits for an answer: ${messageOf(error)}`)), WAIT_HOLD_MS)
   }
-  const readAgain = (): void => {
-    if (isAsked) return
-    isAsked = true
-    reading = reading.then(read).catch((error: unknown) => console.error(`${stamp()} anyhost could not read which sessions wait at a permission prompt: ${messageOf(error)}`))
-  }
-  readAgain()
-  return readAgain
 }
 
 export const receiveTell = async (capture: Capture, asked: Extract<Delivered, { readonly t: 'tell' }>, here: MoveHere): Promise<void> =>
@@ -689,13 +701,13 @@ export const receiveTell = async (capture: Capture, asked: Extract<Delivered, { 
     ),
   )
 
-export const statusesHere = async (capture: Capture, activity: Activity): Promise<Shown> =>
-  activity.shownOf(await recordedSessions(capture.roots.claudeHome), (session) => newestTranscript(capture, session))
-
-export const activityOf = async (capture: Capture, activity: Activity, session: string): Promise<AgentStatus | undefined> => activity.of((await recordedSessions(capture.roots.claudeHome)).find((record) => record.sessionId === session))
+const activityOf = async (here: MoveHere, session: string): Promise<AgentStatus> => {
+  const running = await runningOf(here, session)
+  return running === undefined ? 'idle' : statusOf(running)
+}
 
 export const receiveList = async (capture: Capture, asked: Extract<Delivered, { readonly t: 'list' }>, here: MoveHere): Promise<void> =>
-  replyTo(capture.relay, asked, { t: 'listed', id: asked.id, to: asked.from.id, ...(await statusesHere(capture, here.activity)) })
+  replyTo(capture.relay, asked, { t: 'listed', id: asked.id, to: asked.from.id, ...here.shown() })
 
 export async function statusesElsewhere(capture: Capture): Promise<Map<string, Shown>> {
   const { relay, device } = capture
@@ -763,12 +775,12 @@ async function forkHere(capture: Capture, source: string, message: string, here:
 
 export async function receiveReleased(capture: Capture, session: string, holder: string, here: MoveHere): Promise<void> {
   if (!isFinal(here.moves.get(session)) || pausedSessions().includes(session)) return
-  const { device, roots } = capture
-  await whenSessions(roots.claudeHome, (sessions) => (sessions.find((entry) => entry.sessionId === session)?.status === 'busy' ? undefined : true), Infinity, here.onRecordsChange)
+  const { device } = capture
+  await waitFor(session, ['ready', 'waiting', 'stopped', 'error', 'ended'])
   const held = (await claimsOf(capture.relay, session)).get(session)?.id
   if (held === undefined || held === device.id) return
   const kept = await keepUnsentTurns(capture, session)
-  await stopCopy(capture, session, `${holder} runs this session now.${kept === undefined ? '' : ` Your last turn is kept in ${kept}.`}`).then(
+  await stopHere(here, session, `${holder} runs this session now.${kept === undefined ? '' : ` Your last turn is kept in ${kept}.`}`).then(
     () => console.error(`${stamp()} ${holder} took ${session} over, so ${device.name} stopped its copy here.`),
     (error: unknown) => console.error(`${stamp()} ${holder} took ${session} over, and ${device.name} could not stop its copy: ${messageOf(error)}`),
   )

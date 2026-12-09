@@ -4,12 +4,9 @@ import { join as joinPath, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import plugin from '../../.claude-plugin/plugin.json'
 import type * as Protocol from '../../relay/protocol.ts'
-import { Database } from 'bun:sqlite'
 import { openCapture, type Capture } from './capture.ts'
-import { copySets, movedToKept } from './copies.ts'
-import { forgetClaudeMarkers } from './claude.ts'
 import { connectCloudflare, join, type Connecting, type Progress } from './connect.ts'
-import { cmodDevice, deviceFromEnvironment, devicesOf, forgetRelayLogin, inviteMachine, machinesOf, otherMachine, personOptions, relayToken, relayUrl, removeMachine, rootsHere, stateFolder } from './device.ts'
+import { callerSession, cmodDevice, deviceFromEnvironment, devicesOf, forgetRelayLogin, inviteMachine, machinesOf, otherMachine, personOptions, relayToken, relayUrl, removeMachine, rootsHere, stateFolder } from './device.ts'
 import { doctor } from './doctor.ts'
 import { installHerdr, uninstallHerdr } from './herdr.ts'
 import type { Moving, Told } from './move.ts'
@@ -71,7 +68,6 @@ const USAGE = `anyhost ${plugin.version} keeps every Claude Code and Codex sessi
   anyhost machines --invite          print the command that joins one more machine
   anyhost machines --remove <name>   remove a machine; its sessions stay listed and resumable
   anyhost doctor                     check this machine's relay, the machine and the program
-  anyhost copies                     list, changing nothing, the copies of a session Claude Code made under a new id here, and the marks
                                      the one-time cleanup moves to the newest copy
   anyhost shown <window> [terminal...]
                                      say which terminals a Herdr window shows, as the Herdr pane does, so their sessions stay awake and read
@@ -197,7 +193,7 @@ const TERMINAL: Progress = {
   enableR2: async () => void (await answer('Press Enter once R2 is on.')),
 }
 
-async function main(argv: string[], caller: string): Promise<number> {
+async function main(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
@@ -360,7 +356,7 @@ async function main(argv: string[], caller: string): Promise<number> {
   if (command === 'move' && rest.length === 2 && rest[0] !== undefined && rest[1] !== undefined) return await moveThroughProgram(rest[0], rest[1])
   if (command === 'new' && (rest.length === 2 || rest.length === 3) && rest[0] !== undefined && rest[1] !== undefined) {
     const [machine, folder, prompt = ''] = rest
-    const session = await startThroughProgram(machine, folder, prompt, caller)
+    const session = await startThroughProgram(machine, folder, prompt, await callerSession())
     console.log(values.json === true ? JSON.stringify({ session, machine }) : `${machine} started ${session.slice(0, 8)} in a terminal of herdr-core there.`)
     return 0
   }
@@ -397,21 +393,6 @@ async function main(argv: string[], caller: string): Promise<number> {
     return 0
   }
   if (command === 'doctor') return await doctor()
-  if (command === 'copies' && rest.length === 0) {
-    const db = new Database(joinPath(stateFolder(), 'anyhost.db'), { readonly: true })
-    const device = await cmodDevice()
-    const relay = connectRelay({ url: relayUrl, token: relayToken, forget: forgetRelayLogin, device, roots: rootsHere(), isPatient: false })
-    try {
-      const sets = await copySets(db, rootsHere())
-      const shared = await sharedOf(relay)
-      const described = sets.map((set) => ({ ...set, members: set.members.map((member) => ({ ...member, pinned: shared.pinned[member.session] !== undefined, fate: member.session === set.kept ? 'kept' : set.archived.includes(member.session) ? 'archived' : 'left' })) }))
-      console.log(JSON.stringify({ sets: described, moves: movedToKept(shared, sets, new Date().toISOString()).moves }, null, 2))
-    } finally {
-      relay.close()
-      db.close()
-    }
-    return 0
-  }
   if (command === 'purges' && rest.length === 0) {
     const listed = await askProgram<Agents & { readonly asleep: readonly string[] }>('/agents')
     if (listed === undefined) throw noProgram()
@@ -451,10 +432,8 @@ async function main(argv: string[], caller: string): Promise<number> {
   return command === undefined || values.help === true ? 0 : 2
 }
 
-const caller = process.env['CLAUDE_CODE_SESSION_ID'] ?? ''
 try {
-  forgetClaudeMarkers()
-  process.exitCode = await main(process.argv.slice(2), caller)
+  process.exitCode = await main(process.argv.slice(2))
 } catch (error) {
   const isBusy = error instanceof Error && 'code' in error && error.code === 'SQLITE_BUSY'
   console.error(isBusy ? `The anyhost program is not answering at ${serveSocket()}, so this command read ${resolve(stateFolder(), 'anyhost.db')} itself, and the program kept it busy for over 5 s. anyhost doctor says why the program does not answer.` : error instanceof Error ? error.message : String(error))

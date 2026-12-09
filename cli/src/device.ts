@@ -42,15 +42,57 @@ export async function cmod(args: readonly string[], stdin?: string): Promise<str
   return output
 }
 
-type RunningInCmod = {
-  readonly id: string
-  readonly release?: { readonly idleAfterMs?: number | 'never' }
-  readonly process?: CmodInterfaces['cmod/Sessions']['methods']['open'] extends (...args: never[]) => infer P ? Awaited<P> : never
+type Listed = ReturnType<CmodInterfaces['cmod/Sessions']['methods']['sessions']>[number]
+type SessionProcess = Awaited<ReturnType<CmodInterfaces['cmod/Sessions']['methods']['open']>>
+type Listing = Pick<Listed, 'id' | 'release' | 'device'> & { readonly process?: SessionProcess }
+export type Running = Pick<Listing, 'id' | 'release'> & { readonly process: SessionProcess }
+type WaitCondition = SessionProcess['status'] | 'ended'
+
+export const runningHere = async (device: string): Promise<Running[]> =>
+  (JSON.parse(await cmod(['sessions', 'list', '--running', '--every-project', '--json'])) as Listing[]).flatMap(({ device: on, process, ...listed }) => (on?.id === device && process !== undefined ? [{ ...listed, process }] : []))
+
+export function runningReader(device: string): () => Promise<readonly Running[]> {
+  let reading: Promise<unknown> = Promise.resolve()
+  let queued: Promise<Running[]> | undefined
+  return () => {
+    queued ??= reading
+      .catch(() => undefined)
+      .then(() => {
+        queued = undefined
+        return runningHere(device)
+      })
+    reading = queued
+    return queued
+  }
 }
 
-export const runningInCmod = async (): Promise<readonly RunningInCmod[]> => JSON.parse(await cmod(['sessions', 'list', '--running', '--every-project', '--json'])) as RunningInCmod[]
+const seconds = (ms: number): string => `${Math.max(1, Math.ceil(ms / 1000))}s`
 
-type EndedInCmod = Pick<ReturnType<CmodInterfaces['cmod/Sessions']['methods']['sessions']>[number], 'id' | 'end'>
+export async function waitFor(session: string, condition: readonly WaitCondition[], { heldMs = 0, timeoutMs = Infinity, signal }: { readonly heldMs?: number; readonly timeoutMs?: number; readonly signal?: AbortSignal } = {}): Promise<boolean> {
+  signal?.throwIfAborted()
+  const args = ['sessions', 'wait', session, '--condition', condition.join(','), ...(heldMs > 0 ? ['--held', seconds(heldMs)] : []), ...(Number.isFinite(timeoutMs) ? ['--timeout', seconds(timeoutMs)] : [])]
+  const child = Bun.spawn([await cmodPath(), ...args], { env: process.env, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' })
+  const stop = (): void => child.kill()
+  signal?.addEventListener('abort', stop, { once: true })
+  try {
+    const [error, code] = await Promise.all([new Response(child.stderr).text(), child.exited])
+    signal?.throwIfAborted()
+    if (code > 1) throw new Error(error.trim().split('\n')[0] || `cmod sessions wait exited with ${code}.`)
+    return code === 0
+  } finally {
+    signal?.removeEventListener('abort', stop)
+  }
+}
+
+export async function callerSession(): Promise<string> {
+  const child = Bun.spawn([await cmodPath(), 'sessions', 'current', '--json'], { env: process.env, stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' })
+  const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
+  return code === 0 ? (JSON.parse(output) as { readonly id: string }).id : ''
+}
+
+export const endSession =async (session: string, message = ''): Promise<void> => void (await cmod(['sessions', 'end', session, ...(message === '' ? [] : ['--message', message])]))
+
+type EndedInCmod = Pick<Listed, 'id' | 'end'>
 
 export const endedInCmod = async (): Promise<readonly EndedInCmod[]> => JSON.parse(await cmod(['sessions', 'list', '--every-project', '--since', '1h', '--json'])) as EndedInCmod[]
 

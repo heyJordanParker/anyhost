@@ -3,7 +3,7 @@ import type { Metadata } from '@cmodjs/core/records.js'
 import { expect } from 'bun:test'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
-import { Activity } from '../src/activity.ts'
+import { NOTHING_SHOWN } from '../src/activity.ts'
 import { compressHot, forgetUnstarted, FRAME_BYTES, journalOf, openCapture, openDatabase, ownIndex, QUIET_MS, recordFolder, recordSummary, recordSummaryFrom, relistSessions, seal, sealQuiet, uploadSessions, writeIndex, type Capture } from '../src/capture.ts'
 import { followHolders, HeldElsewhere, takeClaim } from '../src/claims.ts'
 import type { Relay } from '../src/relay.ts'
@@ -14,7 +14,6 @@ import type { AgentStatus } from '../../relay/protocol.ts'
 import { organize, pin, settle, sharedIn, sharedOf, snooze, stateOf, type Organize, type Shared } from '../src/shared.ts'
 import { copyT3Marks } from '../src/t3.ts'
 import { test, whenTestEnds } from './test.ts'
-import { statusesHere } from '../src/move.ts'
 import { eventLoopDuring, failTest, memoryRelay, noCode, until, type MemoryRelay } from './memory.ts'
 import { captureOn, metadataLine, SESSION, temporaryFolder, uploadFiles } from './program.ts'
 
@@ -292,7 +291,7 @@ test('the list of 50 sessions with 50 live terminals never holds the thread for 
   await relay.objects.put(`sessions/${mac.id}/index.json`, new TextEncoder().encode(JSON.stringify(sessions.map((id) => ({ ...entry, id })))))
   const terminals = new Map(sessions.map((session, at) => [session, `t${at}`]))
 
-  const loop = await eventLoopDuring(async () => await agentsOf(capture, await statusesHere(capture, new Activity()), terminals))
+  const loop = await eventLoopDuring(async () => await agentsOf(capture, NOTHING_SHOWN, terminals))
 
   expect(loop.value.agents.map(({ terminal }) => terminal).sort()).toEqual(sessions.map((_, at) => `t${at}`).sort())
   expect(loop.longestStallMs).toBeLessThan(100)
@@ -364,16 +363,16 @@ test('no parent is ever a subagent: an agent that becomes a subagent hands its o
   expect(await parentsIn(capture)).toEqual([idOf(5), idOf(5), idOf(5), idOf(5), ''])
 })
 
-test('a fork cmod started as a task of the agent that asked for it lists as an agent of its own when it copies an agent, a fork of itself included', async () => {
-  const { capture } = await listedWith([recent, { ...recent, parent: idOf(1), source: idOf(1) }, { ...recent, parent: idOf(1), source: idOf(4) }, recent, recent], {})
-
-  expect(await parentsIn(capture)).toEqual(['', '', '', '', ''])
-})
-
-test('a fork cmod started as a task of the agent that asked for it lists under the parent of the subagent it copies, beside it', async () => {
-  const { capture } = await listedWith([recent, { ...recent, parent: idOf(1) }, { ...recent, parent: idOf(4), source: idOf(2) }, recent, { ...recent, parent: idOf(2), source: idOf(2) }], {})
+test('a fork an agent starts lists under the agent at the top of it, whichever session it copies', async () => {
+  const { capture } = await listedWith([recent, { ...recent, parent: idOf(1), source: idOf(1) }, { ...recent, parent: idOf(1), source: idOf(4) }, recent, { ...recent, parent: idOf(2), source: idOf(4) }], {})
 
   expect(await parentsIn(capture)).toEqual(['', idOf(1), idOf(1), '', idOf(1)])
+})
+
+test("a fork you make lists beside the session it copies: an agent's at the top, and a subagent's under that subagent's agent", async () => {
+  const { capture } = await listedWith([recent, { ...recent, parent: idOf(1) }, { ...recent, source: idOf(1) }, { ...recent, source: idOf(2) }, recent], {})
+
+  expect(await parentsIn(capture)).toEqual(['', idOf(1), '', idOf(1), ''])
 })
 
 test("a settle mark holds through the session's own work until you prompt it or it starts waiting for you, and an unsettle mark puts the session back in the Inbox, whose settle timer starts again from then", async () => {

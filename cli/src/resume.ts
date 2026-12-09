@@ -6,9 +6,8 @@ import { basename, dirname, join } from 'node:path'
 import type * as Protocol from '../../relay/protocol.ts'
 import { basesOf, checkoutOf, checkoutOfEntry, continueJournal, isCodePart, journalOf, linesOf, recordForkStarts, recordSource, recordSummary, sha256, stopJournal, tailOf, workingFolderOf, writeIndex, type Capture, type FileState, type IndexedSession, type RecordHeader } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim } from './claims.ts'
-import { statusOf } from './claude.ts'
 import { cloneRemote } from './code.ts'
-import { cmod, cmodPath, dataFolders, devicesOf, type MachineRoots } from './device.ts'
+import { cmod, cmodPath, dataFolders, devicesOf, runningHere, type MachineRoots } from './device.ts'
 import { relocate, rewritesContent, type Roots } from './relocate.ts'
 import { downloadJournal, indexesOf, listSessions, titleOfPrompt, type ListedSession, type Replayed, type ReplayedFile } from './sessions.ts'
 import { codexState, filesUnder, FORK_VERSION, forkedTranscript, historyOf, lastMessageIn, linesFiles, ownerOf, type Tool } from './transcript.ts'
@@ -253,7 +252,7 @@ export async function openSession(tool: Tool, id: string, cwd: string): Promise<
 }
 
 export async function resumeHere(capture: Capture, id: string, options: { take: boolean; checkouts: string }): Promise<{ tool: Tool; cwd: string }> {
-  if ((await statusOf(capture.roots.claudeHome, id)) !== undefined) throw new Error(`${id.slice(0, 8)} runs on ${capture.device.name} already. The Herdr app shows its terminal.`)
+  if ((await runningHere(capture.device.id)).some((running) => running.id === id)) throw new Error(`${id.slice(0, 8)} runs on ${capture.device.name} already. The Herdr app shows its terminal.`)
   const journal = journalOf(capture.db, id)
   const cwd = workingFolderOf(capture.db, id)
   if (journal !== undefined && journal.holder === '' && cwd !== '' && (await claimsOf(capture.relay, id)).get(id)?.id === capture.device.id) return { tool: journal.tool, cwd }

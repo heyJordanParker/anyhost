@@ -2,67 +2,16 @@ import { expect } from 'bun:test'
 import { test } from './test.ts'
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { statusOf } from '../src/claude.ts'
 import { changesSince, listingOf, type Agent } from '../src/sessions.ts'
 import { patchedSessions, programsUnder, subagentTerminals } from '../../herdr/anyhost/lists.js'
 import { memoryRelay, until } from './memory.ts'
-import { anyhostOn, hookOn, isUploaded, LAPTOP, machineFor, OTHER_SESSION, postTo, runningOn, serveOn, SESSION, spawnForTest, temporaryFolder, WORKER, workerOn } from './program.ts'
-
-test('a session whose record says busy after its turn ended, as while its background agents run, lists its main agent idle with background work, and statusOf reads working', async () => {
-  const relay = await memoryRelay()
-  const laptop = await runningOn(relay)
-  const claudeHome = laptop.env['CLAUDE_CONFIG_DIR'] ?? ''
-  writeFileSync(join(claudeHome, 'sessions', `${laptop.claude.pid}.json`), JSON.stringify({ pid: laptop.claude.pid, sessionId: SESSION, kind: 'interactive', cwd: laptop.cwd, status: 'busy', statusUpdatedAt: Date.now() - 60_000 }))
-  const listed = async (): Promise<{ status: string; background: boolean } | undefined> =>
-    ((await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as { agents: { id: string; status: string; background: boolean }[] }).agents.find(({ id }) => id === SESSION)
-  await until(async () => (await listed()) !== undefined, 'the session listed')
-  await hookOn(laptop.socket, 'turnStart', laptop.cwd)
-  const inTurn = await listed()
-
-  await hookOn(laptop.socket, 'turnEnd', laptop.cwd)
-
-  expect([inTurn?.status, inTurn?.background]).toEqual(['working', false])
-  expect(await listed()).toMatchObject({ status: 'idle', background: true })
-  expect(await statusOf(claudeHome, SESSION)).toBe('working')
-}, 60_000)
-
-test('a session whose record Claude Code left with bytes after its JSON, as when two of its writes cross, still lists running, follows its turns, and never lists the stale busy as background work', async () => {
-  const relay = await memoryRelay()
-  const laptop = await runningOn(relay)
-  const claudeHome = laptop.env['CLAUDE_CONFIG_DIR'] ?? ''
-  writeFileSync(join(claudeHome, 'sessions', `${laptop.claude.pid}.json`), `${JSON.stringify({ pid: laptop.claude.pid, sessionId: SESSION, kind: 'interactive', cwd: laptop.cwd, status: 'busy', statusUpdatedAt: Date.now() - 60_000 })}}`)
-  const listed = async (): Promise<{ status: string; background: boolean } | undefined> => {
-    const agent = ((await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as { agents: { id: string; status: string; background: boolean }[] }).agents.find(({ id }) => id === SESSION)
-    return agent === undefined ? undefined : { status: agent.status, background: agent.background }
-  }
-
-  await hookOn(laptop.socket, 'turnStart', laptop.cwd)
-  const turning = await listed()
-  await hookOn(laptop.socket, 'turnEnd', laptop.cwd)
-
-  expect([turning, await listed()]).toEqual([{ status: 'working', background: false }, { status: 'idle', background: false }])
-  expect(await statusOf(claudeHome, SESSION)).toBe('working')
-}, 60_000)
-
-test('a record that says shell, as while a background command or Monitor runs after the turn, reads working, and one Claude Code handed to the background reads idle', async () => {
-  const claudeHome = join(temporaryFolder(), '.claude')
-  mkdirSync(join(claudeHome, 'sessions'), { recursive: true })
-  const recorded = (session: string, record: Record<string, unknown>): void => {
-    const copy = spawnForTest(['sleep', '600'])
-    writeFileSync(join(claudeHome, 'sessions', `${copy.pid}.json`), JSON.stringify({ pid: copy.pid, sessionId: session, kind: 'interactive', cwd: '/', ...record }))
-  }
-  const handedOff = 'b0000000-0000-4000-8000-000000000000'
-  recorded(SESSION, { status: 'shell', statusUpdatedAt: Date.now() })
-  recorded(handedOff, { status: 'busy', statusUpdatedAt: Date.now(), parkedJobId: 'a1b2c3d4' })
-
-  expect([await statusOf(claudeHome, SESSION), await statusOf(claudeHome, handedOff)]).toEqual(['working', 'idle'])
-})
+import { anyhostOn, hookOn, isUploaded, LAPTOP, machineFor, OTHER_SESSION, postTo, runningOn, serveOn, SESSION, spawnForTest, WORKER, workerOn } from './program.ts'
 
 test("one anyhost list carries this machine, every machine, and the status another machine reports for its session once that machine answered, so the sidebar reads all three in one call", async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
   const worker = await workerOn(relay)
-  laptop.status('busy')
+  await laptop.status('busy')
 
   type Listed = { here: string; machines: { id: string; connected: boolean; herdr: string | null }[]; agents: { id: string; status: string }[] }
   const listed = async (): Promise<Listed> => JSON.parse((await anyhostOn(worker.env, ['list', '--json', '--brief'])).out) as Listed

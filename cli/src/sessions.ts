@@ -127,7 +127,7 @@ export function parentsOf(sessions: readonly Pick<IndexedSession, 'id' | 'parent
   }
   return new Map(
     sessions.map(({ id, parent, source }) => {
-      const asked = source === '' || source === id ? parent : (started.get(source) ?? '')
+      const asked = parent !== '' || source === '' || source === id ? parent : (started.get(source) ?? '')
       const top = asked === '' ? '' : topOf(asked)
       return [id, top === id ? '' : top]
     }),
