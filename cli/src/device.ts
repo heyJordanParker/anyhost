@@ -50,6 +50,10 @@ type RunningInCmod = {
 
 export const runningInCmod = async (): Promise<readonly RunningInCmod[]> => JSON.parse(await cmod(['sessions', 'list', '--running', '--every-project', '--json'])) as RunningInCmod[]
 
+type EndedInCmod = Pick<ReturnType<CmodInterfaces['cmod/Sessions']['methods']['sessions']>[number], 'id' | 'end'>
+
+export const endedInCmod = async (): Promise<readonly EndedInCmod[]> => JSON.parse(await cmod(['sessions', 'list', '--every-project', '--since', '1h', '--json'])) as EndedInCmod[]
+
 export const cmodDevice = async (): Promise<Device> => JSON.parse(await cmod(['device', '--json'])) as Device
 
 const lastWriteOf = async (path: string): Promise<string> => await stat(path).then(({ mtimeMs, size }) => `${path} ${mtimeMs} ${size}`, () => path)

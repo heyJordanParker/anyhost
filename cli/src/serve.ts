@@ -12,7 +12,7 @@ import { cleanUpCopiesOnce } from './copies.ts'
 import { changedFiles, countedRelay, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordSource, recordSummaryFrom, relistSessions, openDatabase, QUIET_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Changed, type Fleet, type Problems } from './capture.ts'
 import { markersIn, pausedSessions, recordedSessions, stopCopy, type OnRecordsChange } from './claude.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
-import { cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningInCmod, stateFolder, type DataFolder, type Device } from './device.ts'
+import { cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningInCmod, endedInCmod, stateFolder, type DataFolder, type Device } from './device.ts'
 import { closeTerminal, coreEnvironment, followTerminals, hcPath, isKeptShell, isTab, shownAt, label, machinesReached, sendTo, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SPACE_LABEL, type Terminal, type TerminalChange } from './hc.ts'
 import { PLACES, type Place } from './herdr.ts'
 import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machines.ts'
@@ -648,11 +648,28 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     isReleasing = true
     void settle('release policies', () => setReleasePolicies()).finally(() => (isReleasing = false))
   }
+  const archiveQuits = async (): Promise<void> => {
+    const { archived } = sharedIn(relay.cached([SHARED_KEY])[0])
+    for (const { id, end } of await endedInCmod()) {
+      if (end?.reason !== 'quit' || (archived[id]?.at ?? '') >= end.at) continue
+      await unlabelShellsOf(id)
+      await archiveSession(id, true)
+      if (transcriptOf(capture.roots.claudeHome, id) === undefined) forgetUnstarted(capture.db, id)
+      sessionsChanged()
+    }
+  }
+  let isArchivingQuits = false
+  const archiveQuitsNow = (): void => {
+    if (isArchivingQuits) return
+    isArchivingQuits = true
+    void settle('quit sessions', () => archiveQuits()).finally(() => (isArchivingQuits = false))
+  }
   const recordsChanged = (): void => {
     activityChanged()
     noteChildren()
     labelNow()
     releasePoliciesNow()
+    archiveQuitsNow()
     sessionsChanged()
     for (const read of recordsHeard) read()
   }
@@ -1138,6 +1155,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     if (queue.uploadEvery === 0) queue.drain()
     await settle('index', () => writeIndex(capture))
     await settle('release policies', () => setReleasePolicies())
+    archiveQuitsNow()
     await settle('purges', () => purgesNext())
     await settle('t3', () => copyT3Marks(relay, capture.db))
     noteChildren()
@@ -1454,13 +1472,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           if (await recordSummaryFrom(capture, session, 'claude', [transcript])) void settle('index', () => writeIndex(capture))
           sessionsChanged()
         }
-        if (event === 'quit' || (event === 'interrupted' && (await runnerTerminals()).has(session)))
-          void settle('closed', async () => {
-            await unlabelShellsOf(session)
-            await archiveSession(session, true)
-            if (transcript === undefined) forgetUnstarted(capture.db, session)
-            sessionsChanged()
-          })
+        if (event === 'ended') archiveQuitsNow()
         const isMoved = await recordFolder(capture.db, session, folder, at)
         if ((event === 'renamed' && recordName(capture.db, session, title)) || isMoved) {
           void settle('index', () => writeIndex(capture))

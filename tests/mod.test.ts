@@ -76,7 +76,7 @@ test('a cloned machine shows why anyhost captures nothing, once a session', asyn
   expect(tested.shown.toasts.filter(({ type }) => type === 'error')).toEqual([{ type: 'error', message: 'anyhost captures nothing on this machine', description: 'This machine, anyhost-c, has the id of anyhost-a.' }])
 })
 
-test("a session's start, end, quit, turn start and end, permission prompt, folder change and /rename each tell the program the event, the session and its folder, at once", async () => {
+test("a session's start, end, exit, turn start and end, permission prompt, folder change and /rename each tell the program the event, the session and its folder, at once", async () => {
   const tested = testMod(anyhost, { files: instance })
   const posted: string[] = []
   tested.fakes.process.spawn = () => held()
@@ -97,7 +97,7 @@ test("a session's start, end, quit, turn start and end, permission prompt, folde
   await tested.settle()
 
   const bodies = posted.map((body) => JSON.parse(body) as { session: string; folder: string; event: string; at: string })
-  expect(bodies.map(({ event }) => event)).toEqual(['started', 'turnStart', 'turnEnd', 'moved', 'asked', 'renamed', 'ended', 'quit'])
+  expect(bodies.map(({ event }) => event)).toEqual(['started', 'turnStart', 'turnEnd', 'moved', 'asked', 'renamed', 'ended', 'ended'])
   expect(bodies.every(({ session, folder, at }) => session === 'test-session' && folder === '/test/plugins/anyhost' && !Number.isNaN(Date.parse(at)))).toBe(true)
 })
 

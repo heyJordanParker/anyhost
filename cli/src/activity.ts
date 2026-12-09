@@ -4,8 +4,8 @@ import { statusOfRecord, type RunningSession } from './claude.ts'
 import { lastTurnOf, type Turn } from './transcript.ts'
 
 const HEARD: Partial<Record<HookEvent, AgentStatus>> = { turnStart: 'working', asked: 'waiting', turnEnd: 'idle' }
-const OPENS: Partial<Record<HookEvent, boolean>> = { turnStart: true, turnEnd: false, ended: false, quit: false, interrupted: false }
-const RECORD_DECIDES = new Set<HookEvent>(['started', 'ended', 'quit', 'interrupted'])
+const OPENS: Partial<Record<HookEvent, boolean>> = { turnStart: true, turnEnd: false, ended: false }
+const RECORD_DECIDES = new Set<HookEvent>(['started', 'ended'])
 const BACKGROUND = new Set(['busy', 'shell'])
 const OUT_OF_TURN = new Set(['idle', 'shell'])
 export const WAIT_HOLD_MS = Number(process.env['ANYHOST_WAIT_HOLD_MS'] ?? 10_000)

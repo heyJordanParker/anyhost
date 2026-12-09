@@ -325,15 +325,26 @@ test("closing a session's tab archives the session once, and an agent that crash
   expect((await sharedIn(relay)).archived?.[ENDED]).toBeUndefined()
 }, 60_000)
 
-test("quitting a session inside Claude Code archives it, as closing its tab does, and a session end that is no quit, as a /clear's, archives nothing", async () => {
+test("a session cmod says the person quit archives, as closing its tab does, and a session cmod ended, released or put to sleep archives nothing", async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
+  const at = new Date().toISOString()
+  const endOf = (reason: string) => ({ reason, at, exitCode: 0, signal: null })
+  writeFileSync(
+    join(laptop.folder, 'cmod.ended'),
+    JSON.stringify([
+      { id: SESSION, end: endOf('quit') },
+      { id: OTHER_SESSION, end: endOf('end') },
+      { id: THIRD_SESSION, end: endOf('release') },
+      { id: FOURTH_SESSION, end: endOf('idle') },
+    ]),
+  )
 
-  await hookOn(laptop.socket, 'ended', laptop.cwd, OTHER_SESSION)
-  await hookOn(laptop.socket, 'quit', laptop.cwd)
+  for (const session of [OTHER_SESSION, THIRD_SESSION, FOURTH_SESSION, SESSION]) await hookOn(laptop.socket, 'ended', laptop.cwd, session)
   await until(async () => (await sharedIn(relay)).archived?.[SESSION]?.archived === true, 'the quit session archiving', 15_000)
 
-  expect((await sharedIn(relay)).archived?.[OTHER_SESSION]).toBeUndefined()
+  const archived = (await sharedIn(relay)).archived ?? {}
+  expect([OTHER_SESSION, THIRD_SESSION, FOURTH_SESSION].map((session) => archived[session])).toEqual([undefined, undefined, undefined])
 }, 60_000)
 
 test('a Codex started in a terminal is labelled with the session of the rollout it writes, so closing its tab archives it', async () => {

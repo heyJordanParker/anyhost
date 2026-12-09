@@ -97,6 +97,10 @@ if [ "$1 $2 $4" = "sessions update --release" ]; then
   echo "$3 $5" >> "$faked/cmod.releases"
   exit 0
 fi
+if [ "$1 $2" = "sessions list" ] && [ "\${*#*--running}" = "$*" ]; then
+  cat "$faked/cmod.ended" 2>/dev/null || echo '[]'
+  exit 0
+fi
 if [ "$1 $2" = "sessions list" ]; then
   exec perl -MJSON::PP -e 'my %released; if (open my $in, "<", $ARGV[0]) { while (<$in>) { chomp; my ($id, $policy) = split / /, $_, 2; $released{$id} = decode_json($policy) } } my @running; for my $path (glob("$ENV{CLAUDE_CONFIG_DIR}/sessions/*.json")) { open my $in, "<", $path or next; my $text = do { local $/; <$in> }; my ($id) = $text =~ /"sessionId":"([^"]+)"/ or next; my ($pid) = $path =~ /(\\d+)\\.json$/; next unless kill 0, $pid; push @running, { id => $id, release => { idleAfterMs => 120000, %{ $released{$id} // {} } }, process => { pid => $pid + 0, isOwned => (-e "$ARGV[1]" && do { open my $marks, "<", $ARGV[1]; grep { /^$id$/ } <$marks> }) ? JSON::PP::false : JSON::PP::true } } } print encode_json(\\@running)' "$faked/cmod.releases" "$faked/cmod.unowned"
 fi
