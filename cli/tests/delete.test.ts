@@ -13,6 +13,7 @@ test('deleting an agent stops it and lists it as Deleted, while its files and it
   const journal = await relay.keys(`journals/${SESSION}/`)
 
   const deleted = await postTo(laptop.socket, '/agents/delete', { session: SESSION.slice(0, 8) })
+  await laptop.claude.exited
   const whileDeleted = { transcript: existsSync(laptop.transcript), stopped: laptop.claude.signalCode, journal: await relay.keys(`journals/${SESSION}/`), listed: await listed() }
   const opened = await postTo(laptop.socket, '/agents/open', { session: SESSION.slice(0, 8) })
   const restored = await listed()
@@ -58,6 +59,7 @@ test('deleting a subagent stops it and asks to purge it, while deleting its pare
   const parentDeleted = await postTo(laptop.socket, '/agents/delete', { session: SESSION })
   const afterParent = await statesOf()
   const childDeleted = await postTo(laptop.socket, '/agents/delete', { session: OTHER_SESSION })
+  await subagent.exited
 
   expect([parentDeleted.status, childDeleted.status]).toEqual([200, 200])
   expect(afterParent[0]).toBe('deleted')
