@@ -573,18 +573,15 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   let shownHere: Shown = NOTHING_SHOWN
   const shownNow = (): Shown => (shownHere = shownOf(runningNow, shownHere))
   const runningHeard = new Set<() => void>()
-  let runningRead: Promise<unknown> = Promise.resolve()
-  const readRunningNow = (): Promise<readonly Running[]> => {
-    const read = readRunning().then((found) => {
+  let changeRead: Promise<void> = Promise.resolve()
+  const readRunningNow = (): Promise<readonly Running[]> =>
+    readRunning().then((found) => {
       runningNow = found
       runningChanged()
       return found
     })
-    runningRead = read
-    return read
-  }
   const shownRead = async (): Promise<Shown> => {
-    await runningRead.catch(() => undefined)
+    await changeRead
     return shownNow()
   }
   const onRunningChange = (heard: () => void): (() => void) => {
@@ -605,7 +602,9 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       pollingRunning = undefined
     }
   }
-  const refreshRunning = (): void => void readRunningNow().catch(readFailed('the sessions cmod runs here'))
+  const refreshRunning = (): void => {
+    changeRead = readRunningNow().then(() => undefined, readFailed('the sessions cmod runs here'))
+  }
   followRunning()
   const othersStatuses = new Map<string, { readonly shown: Shown; readonly at: number }>()
   const moves = new Map<string, Moving>()
