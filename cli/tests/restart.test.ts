@@ -2,9 +2,9 @@ import { expect } from 'bun:test'
 import { test } from './test.ts'
 import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { commandOf, isPaused, processes } from '../src/claude.ts'
+import { commandOf, processes } from '../src/claude.ts'
 import { memoryRelay, until } from './memory.ts'
-import { childrenOf, claimOn, copiesOn, LAPTOP, postTo, runningOn, runsOn, serveOn, SESSION, spawnForTest, stepsOf, WORKER, workerOn } from './program.ts'
+import { childrenOf, claimOn, copiesOn, LAPTOP, logOf, postTo, runningOn, runsOn, serveOn, SESSION, spawnForTest, stepsOf, WORKER, workerOn } from './program.ts'
 
 test("a move to a worker whose program restarts before its Claude Code ran the session runs it there at the program's next start, and reaches moved", async () => {
   const relay = await memoryRelay()
@@ -30,11 +30,10 @@ test("a move to a worker whose program restarts before its Claude Code ran the s
   expect((await relay.claims()).get(SESSION)).toBe(WORKER.id)
   expect(await relay.wanted()).toEqual(new Map())
   expect(runsOn(worker.folder).filter((run) => run.session === SESSION)).toHaveLength(2)
-  await laptop.claude.exited
-  expect(laptop.claude.signalCode).toBe('SIGTERM')
+  expect(logOf(laptop.folder, 'cmod.log').filter((line) => line.startsWith('sessions release'))).toEqual([`sessions release ${SESSION}`])
 }, 90_000)
 
-test('Keep it here while the worker that took the session is down takes it back, and the worker stops the copy it opened once it starts again and that turn ends', async () => {
+test('Keep it here while the worker that took the session is down takes it back and opens it here again, and the worker ends the copy it opened once it starts again and that turn ends', async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
   const worker = await workerOn(relay, (folder) => writeFileSync(join(folder, 'hang'), '60'))
@@ -47,7 +46,7 @@ test('Keep it here while the worker that took the session is down takes it back,
   const record = (status: string): void =>
     writeFileSync(join(workerHome, '.claude', 'sessions', `${job.pid}.json`), JSON.stringify({ pid: job.pid, sessionId: SESSION, kind: 'interactive', cwd: join(workerHome, 'work'), status }))
   record('busy')
-  const stops = (): string[] => (job.signalCode === 'SIGTERM' ? ['stopped'] : [])
+  const stops = (): string[] => (job.signalCode !== null ? ['stopped'] : [])
 
   await until(async () => (await claimOn(laptop.socket)).move?.line.includes(' and restores it. ') === true, 'the move saying the worker took the session', 30_000)
   await until(() => !relay.isConnected(WORKER.id), "the worker's socket closing")
@@ -64,7 +63,7 @@ test('Keep it here while the worker that took the session is down takes it back,
   expect(last.line).toBe(`${WORKER.name} did not answer, so the session keeps running here.`)
   expect(stopsInTurn).toEqual([])
   expect(stops()).toHaveLength(1)
-  expect(isPaused(laptop.claude.pid)).toBe(false)
+  expect(runsOn(laptop.folder).map(({ session }) => session)).toEqual([SESSION])
 }, 90_000)
 
 test('a worker whose program restarts after its Claude Code ran the moved session, before it marked the move done, marks it done at its next start and never stops or restores the copy', async () => {
@@ -91,7 +90,7 @@ test('a worker whose program restarts after its Claude Code ran the moved sessio
   expect(copiesOn(worker.folder)).toEqual([{ pid: copy?.pid ?? 0, isRunning: true }])
 }, 90_000)
 
-test("a move the worker cannot take while the laptop's program restarts brings the session back to the Claude Code the move paused", async () => {
+test("a move the worker cannot take while the laptop's program restarts opens the session here again through cmod", async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
   const worker = await workerOn(relay, (folder) => {
@@ -106,11 +105,10 @@ test("a move the worker cannot take while the laptop's program restarts brings t
   const restarted = await serveOn(laptop.env)
   await until(() => worker.logged().includes(`${WORKER.name} could not place ${SESSION} here`), 'the worker failing the move', 30_000)
   await until(async () => (await relay.claims()).get(SESSION) === LAPTOP.id, 'the laptop taking the session back', 30_000)
-  await until(() => !isPaused(laptop.claude.pid), 'the laptop running its paused copy again', 30_000)
+  await until(() => runsOn(laptop.folder).some((run) => run.session === SESSION), 'the laptop opening the session again', 30_000)
 
   await until(() => restarted.logged().includes('could not take the session: '), 'the laptop saying why the session stays')
-  expect(laptop.claude.exitCode ?? laptop.claude.signalCode).toBeNull()
-  expect(runsOn(laptop.folder)).toEqual([])
+  expect(runsOn(laptop.folder).map(({ session }) => session)).toEqual([SESSION])
   expect((await claimOn(laptop.socket)).machine).toBeUndefined()
   await until(async () => (await relay.wanted()).size === 0, 'the laptop dropping the move')
 }, 90_000)

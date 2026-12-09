@@ -102,8 +102,12 @@ case "$1 $2 $3" in
     cat "$faked/cmod.ended" 2>/dev/null || echo '[]'
     exit 0 ;;
 esac
-if [ "$1 $2" = "sessions list" ]; then
-  exec perl -MJSON::PP -e 'my %released; if (open my $in, "<", $ARGV[0]) { while (<$in>) { chomp; my ($id, $policy) = split / /, $_, 2; $released{$id} = decode_json($policy) } } my @running; for my $path (glob("$ENV{CLAUDE_CONFIG_DIR}/sessions/*.json")) { open my $in, "<", $path or next; my $text = do { local $/; <$in> }; my ($id) = $text =~ /"sessionId":"([^"]+)"/ or next; my ($pid) = $path =~ /(\\d+)\\.json$/; next unless kill 0, $pid; push @running, { id => $id, release => { idleAfterMs => 120000, %{ $released{$id} // {} } }, process => { pid => $pid + 0, isOwned => (-e "$ARGV[1]" && do { open my $marks, "<", $ARGV[1]; grep { /^$id$/ } <$marks> }) ? JSON::PP::false : JSON::PP::true } } } print encode_json(\\@running)' "$faked/cmod.releases" "$faked/cmod.unowned"
+if [ "$1 $2" = "sessions list" ]; then exec perl "$faked/bin/cmod-sessions.pl" "$faked" list; fi
+if [ "$1 $2" = "sessions wait" ]; then shift 2; exec perl "$faked/bin/cmod-sessions.pl" "$faked" wait "$@"; fi
+if [ "$1 $2 $3" = "sessions current --json" ]; then
+  if [ -z "$CLAUDE_CODE_SESSION_ID" ]; then echo 'cmod sessions: this command runs in no Claude Code session.' >&2; exit 1; fi
+  printf '{"id":"%s"}' "$CLAUDE_CODE_SESSION_ID"
+  exit 0
 fi
 if [ "$1 $2" = "sessions release" ] && grep -qx "$3" "$faked/cmod.unowned" 2>/dev/null; then echo "cmod sessions: Session $3 runs in a process cmod did not open, so cmod does not release it. cmod sessions end $3 ends it" >&2; exit 1; fi
 if [ "$1 $2" = "sessions start" ] || [ "$1 $2" = "sessions open" ] || [ "$1 $2" = "sessions release" ] || [ "$1 $2" = "sessions end" ]; then
@@ -113,9 +117,10 @@ if [ "$1 $2" = "sessions start" ] || [ "$1 $2" = "sessions open" ] || [ "$1 $2" 
   if [ "$verb" = release ] || [ "$verb" = end ]; then
     for record in "$CLAUDE_CONFIG_DIR"/sessions/*.json; do
       grep -q "\\"sessionId\\":\\"$1\\"" "$record" 2>/dev/null || continue
-      kill -9 "$(basename "$record" .json)" 2>/dev/null
+      kill "$(basename "$record" .json)" 2>/dev/null
       rm -f "$record"
     done
+    if [ "$2" = --message ]; then echo "$1 $3" >> "$faked/endings.log"; fi
     exit 0
   fi
   if [ "$verb" = open ]; then
@@ -145,6 +150,50 @@ if [ "$1 $2" = "sessions start" ] || [ "$1 $2" = "sessions open" ] || [ "$1 $2" 
   fi
   exec hc run --bg --json --no-parent --label "cmod.session=$session" --cwd "$cwd" -- claude$rest --session-id "$session" \${prompt:+"$prompt"} > /dev/null
 fi`
+const CMOD_SESSIONS_PL = String.raw`use strict;
+use warnings;
+use JSON::PP;
+use POSIX qw(strftime);
+use Time::HiRes qw(time sleep);
+my ($faked, $verb, $session, %option) = @ARGV;
+my %status_of = (busy => 'running', idle => 'ready', shell => 'ready', waiting => 'waiting');
+sub iso { my ($ms) = @_; strftime('%Y-%m-%dT%H:%M:%S', gmtime(int($ms / 1000))) . sprintf('.%03dZ', $ms % 1000) }
+sub lines_of { my ($path) = @_; open my $in, '<', $path or return (); chomp(my @lines = <$in>); return @lines }
+sub running {
+  my %released = map { my ($id, $policy) = split / /, $_, 2; ($id => decode_json($policy)) } lines_of("$faked/cmod.releases");
+  my %unowned = map { ($_ => 1) } lines_of("$faked/cmod.unowned");
+  my @running;
+  for my $path (glob("$ENV{CLAUDE_CONFIG_DIR}/sessions/*.json")) {
+    my ($pid) = $path =~ /(\d+)\.json$/;
+    next unless kill 0, $pid;
+    open my $in, '<', $path or next;
+    my $record = eval { decode_json(do { local $/; <$in> }) } or next;
+    my $id = $record->{sessionId} or next;
+    my $state = defined $record->{parkedJobId} ? 'idle' : ($record->{status} // 'idle');
+    my $since = iso($record->{statusUpdatedAt} // (stat $path)[9] * 1000);
+    push @running, {
+      id => $id,
+      device => { id => $ENV{ANYHOST_DEVICE_ID} },
+      release => { idleAfterMs => 120000, %{ $released{$id} // {} } },
+      process => { id => "process-$pid", pid => $pid + 0, startedAt => $since, status => $status_of{$state} // 'running', statusSince => $since, hasBackgroundWork => $state eq 'shell' ? JSON::PP::true : JSON::PP::false, runner => { kind => 'detached' }, isOwned => $unowned{$id} ? JSON::PP::false : JSON::PP::true },
+    };
+  }
+  return @running;
+}
+if ($verb eq 'list') { print encode_json([running()]); exit 0 }
+my $seconds = sub { my ($text) = @_; return undef unless defined $text; $text =~ /^(\d+)s$/ or die "cmod sessions wait: $text is no duration.\n"; return $1 };
+my %wanted = map { ($_ => 1) } split /,/, ($option{'--condition'} // 'ended');
+my ($held, $timeout) = ($seconds->($option{'--held'}) // 0, $seconds->($option{'--timeout'}));
+my ($started, $parent, $matched) = (time, getppid);
+while (getppid == $parent) {
+  my ($found) = grep { $_->{id} eq $session } running();
+  my $state = defined $found ? $found->{process}{status} : 'ended';
+  if ($wanted{$state}) { $matched //= time; exit 0 if $state eq 'ended' || time - $matched >= $held } else { undef $matched }
+  exit 1 if $state eq 'ended' || (defined $timeout && time - $started >= $timeout);
+  sleep 0.05;
+}
+exit 1;
+`
 export const PASS_MS = '2000'
 export const SESSION = '11111111-2222-3333-4444-555555555555'
 export const roots = (home: string): MachineRoots => ({ home, claudeHome: join(home, '.claude'), claudeTmp: join(home, 'tmp'), codexHome: join(home, '.codex') })
@@ -301,6 +350,7 @@ export async function machineFor(relay: MemoryRelay, device: Device, person: Rec
   mkdirSync(join(home, '.claude', 'sessions'), { recursive: true })
   mkdirSync(join(home, '.claude', 'projects'), { recursive: true })
   script(join(folder, 'bin', 'hc'), fakeHc(folder))
+  script(join(folder, 'bin', 'cmod-sessions.pl'), CMOD_SESSIONS_PL)
   const env = {
     PATH: `${join(folder, 'bin')}:${process.env['PATH'] ?? ''}`,
     HOME: home,
@@ -438,8 +488,13 @@ export async function runningOn(relay: MemoryRelay, device = LAPTOP, person: Rec
   mkdirSync(dirname(transcript), { recursive: true })
   writeFileSync(transcript, `{"type":"user","cwd":"${cwd}","sessionId":"${SESSION}","message":{"role":"user","content":"Plan the trip"}}\n`)
   const claude = spawnForTest(argv)
-  const status = (value: string): void => writeFileSync(join(home, '.claude', 'sessions', `${claude.pid}.json`), JSON.stringify({ pid: claude.pid, sessionId: SESSION, kind: 'interactive', cwd, status: value, statusUpdatedAt: Date.now() }))
-  status('idle')
+  const HOOKS: Readonly<Record<string, string>> = { busy: 'turnStart', waiting: 'asked', idle: 'turnEnd', shell: 'turnEnd' }
+  const record = (value: string, at = Date.now()): void => writeFileSync(join(home, '.claude', 'sessions', `${claude.pid}.json`), JSON.stringify({ pid: claude.pid, sessionId: SESSION, kind: 'interactive', cwd, status: value, statusUpdatedAt: at }))
+  const status = async (value: string, at = Date.now()): Promise<void> => {
+    record(value, at)
+    await hookOn(laptop.socket, HOOKS[value] ?? 'turnEnd', cwd)
+  }
+  record('idle')
   await hookOn(laptop.socket, 'started', cwd)
   await until(async () => (await relay.claims()).get(SESSION) === device.id, 'the machine claiming the session', 15_000)
   await until(() => isIndexed(relay, device, SESSION), "the machine's index listing the session", 15_000)

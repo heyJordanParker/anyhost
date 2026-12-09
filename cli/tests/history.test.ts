@@ -3,7 +3,7 @@ import { test, whenTestEnds } from './test.ts'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import zlib from 'node:zlib'
-import { Activity } from '../src/activity.ts'
+import { NOTHING_SHOWN } from '../src/activity.ts'
 import { chunkKey, compressHot, decompress, encodeRecord, hotKey, indexForkStarts, journalOf, openCapture, openDatabase, piecesOf, QUIET_MS, relistSessions, REWRITE_OPS_PER_DAY, rewriteJournal, rewriteNext, rewriteProgress, seal, sealJournal, sealQuiet, sha256, writeIndex, type Capture, type IndexedSession, type RecordHeader } from '../src/capture.ts'
 import type { Device, MachineRoots } from '../src/device.ts'
 import { forkAgent, type MoveHere } from '../src/move.ts'
@@ -26,8 +26,9 @@ function moverOf(capture: Capture): MoveHere {
     problems: failTest,
     checkouts: '',
     opening: new Map(),
-    activity: new Activity(),
-    onRecordsChange: () => () => undefined,
+    running: async () => [],
+    shown: () => NOTHING_SHOWN,
+    onRunningChange: () => () => undefined,
     onStatusElsewhere: () => undefined,
     runnerNow: async () => undefined,
     tabOf: (...[, open]) => open(),

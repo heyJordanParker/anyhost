@@ -6,7 +6,6 @@ import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { Readable } from 'node:stream'
 import { commandOf, currentFolderOf, openFilesOf, processes, startOf } from '../src/claude.ts'
-import type { Status } from '../src/serve.ts'
 import { shellsOf } from '../src/hc.ts'
 import { familyOf } from '../src/transcript.ts'
 import { memoryRelay, until } from './memory.ts'
@@ -28,42 +27,6 @@ const claudeIn = (machine: Machine, address: string, session: string, status: st
 }
 
 const hasEnded = (copy: Subprocess): boolean => copy.exitCode !== null || copy.signalCode !== null
-
-test("a program started from inside a Claude Code session runs herdr-core without that session's markers, so no terminal it reaches saves no transcript", async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-
-  await serveOn({ ...laptop.env, CLAUDECODE: '1', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_CODE_SESSION_ID: OTHER_SESSION })
-  await until(() => ['events', 'machine'].every((command) => logOf(laptop.folder, 'calls.log').some((line) => line.startsWith(command))), 'the program following herdr-core and reading its machines', 15_000)
-
-  expect(logOf(laptop.folder, 'marked.log')).toEqual([])
-}, 60_000)
-
-test("a program started with a Claude Code session's markers keeps the Claude Code path cmod gives it, so it reads the person's options", async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP, { uploadEvery: 0 })
-
-  await serveOn({ ...laptop.env, CLAUDECODE: '1', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_CODE_SESSION_ID: OTHER_SESSION })
-  await until(async () => ((await (await fetch('http://localhost/status', { unix: laptop.socket })).json()) as Status).uploadEvery === 0, "the person's uploadEvery in /status", 15_000)
-}, 60_000)
-
-test("a herdr-core that gives its terminals a Claude Code session's markers shows in /status, and the line goes once a core without them follows", async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  const coreEnvironment = join(laptop.folder, 'core.env')
-  const status = async (): Promise<Status> => (await (await fetch('http://localhost/status', { unix: laptop.socket })).json()) as Status
-  writeFileSync(coreEnvironment, 'HOME=/home/laptop\0CLAUDE_CODE_CHILD_SESSION=1\0CLAUDECODE=1\0PATH=/usr/bin\0')
-
-  await serveOn(laptop.env)
-  coreSays(laptop.folder, { terminals: [] })
-  await until(async () => (await status()).coreProblem !== undefined, 'the marked core in /status', 15_000)
-  const marked = (await status()).coreProblem
-  writeFileSync(coreEnvironment, 'HOME=/home/laptop\0PATH=/usr/bin\0')
-  coreSays(laptop.folder, { terminals: [] })
-  await until(async () => (await status()).coreProblem === undefined, 'the clean core in /status', 15_000)
-
-  expect(marked).toContain('CLAUDECODE, CLAUDE_CODE_CHILD_SESSION')
-}, 60_000)
 
 const transcriptIn = (machine: Machine, session = SESSION): string => {
   const cwd = join(machine.env['HOME'] ?? '', 'work')

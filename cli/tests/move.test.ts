@@ -3,20 +3,16 @@ import { test } from './test.ts'
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { hotKey } from '../src/capture.ts'
-import { isPaused } from '../src/claude.ts'
 import { memoryRelay, statusOn, until } from './memory.ts'
-import { childrenOf, claimOn, hookOn, keepsWriting, LAPTOP, logOf, postTo, roots, runningOn, runsOn, script, serveOn, SESSION, spawnForTest, stepsOf, textOfFrame, WORKER, workerOn } from './program.ts'
-import { EXIT_MS } from './times.ts'
+import { childrenOf, claimOn, hookOn, keepsWriting, LAPTOP, logOf, postTo, roots, runningOn, runsOn, script, serveOn, SESSION, stepsOf, textOfFrame, WORKER, workerOn } from './program.ts'
 
-const OTHER = '99999999-2222-3333-4444-555555555555'
-
-test("a move waits for the turn to end, pauses the laptop's Claude Code, uploads and seals the session, the worker restores it and opens it through cmod, which resumes it as the same agent, and only then the laptop ends its copy", async () => {
+test("a move waits for the turn to end, releases the laptop's copy through cmod, uploads and seals the session, and the worker restores it and opens it through cmod, which resumes it as the same agent", async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
   const worker = await workerOn(relay)
-  let isPausedAsWorkerRan = false
-  void until(() => runsOn(worker.folder).length > 0, 'the worker running the session', 60_000).then(() => (isPausedAsWorkerRan = isPaused(laptop.claude.pid)))
-  laptop.status('busy')
+  let isEndedAsWorkerRan = false
+  void until(() => runsOn(worker.folder).length > 0, 'the worker running the session', 60_000).then(() => (isEndedAsWorkerRan = laptop.claude.exitCode !== null || laptop.claude.signalCode !== null))
+  await laptop.status('busy')
 
   const asked = await postTo(laptop.socket, '/move', { session: SESSION.slice(0, 8), machine: WORKER.name })
   expect(asked.status).toBe(200)
@@ -24,7 +20,7 @@ test("a move waits for the turn to end, pauses the laptop's Claude Code, uploads
   await Bun.sleep(500)
   const waiting = (await claimOn(laptop.socket)).move
   expect(waiting).toEqual({ to: WORKER.name, step: 'waiting', line: `Waiting for ${SESSION.slice(0, 8)} to finish its turn.` })
-  laptop.status('idle')
+  await laptop.status('idle')
   const { steps, last } = await stepsOf(laptop.socket, undefined, [waiting?.step ?? ''])
 
   expect(steps).toEqual(['waiting', 'uploading', 'moving', 'moved'])
@@ -40,35 +36,33 @@ test("a move waits for the turn to end, pauses the laptop's Claude Code, uploads
   expect(started).toMatchObject({ session: SESSION, command: `claude --resume ${SESSION}` })
   expect(logOf(worker.folder, 'cmod.log').filter((line) => line.startsWith('sessions open'))).toEqual([`sessions open ${SESSION}`])
   expect(realpathSync(started?.cwd ?? '')).toBe(realpathSync(workerCwd))
-  expect(isPausedAsWorkerRan).toBe(true)
-  await laptop.claude.exited
-  expect(laptop.claude.signalCode).toBe('SIGTERM')
+  expect(isEndedAsWorkerRan).toBe(true)
+  expect(logOf(laptop.folder, 'cmod.log').filter((line) => line.startsWith('sessions release') || line.startsWith('sessions end'))).toEqual([`sessions release ${SESSION}`])
   expect(await claimOn(laptop.socket)).toMatchObject({ machine: WORKER.name, move: { step: 'moved' } })
 }, 60_000)
 
-test('a move waits out the turn that starts as one ends, as a background command\'s note starts one, and stops the copy only once idle held for 2 s', async () => {
+test('a move waits out the turn that starts as one ends, as a background command\'s note starts one, and releases the copy only once idle held for 2 s', async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
   await workerOn(relay)
-  laptop.status('busy')
+  await laptop.status('busy')
   await postTo(laptop.socket, '/move', { session: SESSION, machine: WORKER.name })
   await stepsOf(laptop.socket, new Set(['waiting']))
 
-  laptop.status('idle')
+  await laptop.status('idle')
   await Bun.sleep(500)
-  laptop.status('busy')
+  await laptop.status('busy')
   await Bun.sleep(3000)
   const isRunning = laptop.claude.exitCode === null && laptop.claude.signalCode === null
-  laptop.status('idle')
+  await laptop.status('idle')
   const { last } = await stepsOf(laptop.socket)
 
   expect(isRunning).toBe(true)
   expect(last.step).toBe('moved')
-  await laptop.claude.exited
-  expect(laptop.claude.signalCode).toBe('SIGTERM')
+  expect(logOf(laptop.folder, 'cmod.log').filter((line) => line.startsWith('sessions release'))).toEqual([`sessions release ${SESSION}`])
 }, 60_000)
 
-test('a move of a session whose record still says busy after its turn ended, as while its background agents run, waits until the record says idle', async () => {
+test('a move of a session cmod reports running after its turn ended, as while its background agents run, waits until cmod reports it ready', async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
   await workerOn(relay)
@@ -80,14 +74,14 @@ test('a move of a session whose record still says busy after its turn ended, as 
   await stepsOf(laptop.socket, new Set(['waiting']))
   await Bun.sleep(3000)
   const whileBusy = (await claimOn(laptop.socket)).move?.step
-  laptop.status('idle')
+  await laptop.status('idle')
   const { last } = await stepsOf(laptop.socket)
 
   expect(whileBusy).toBe('waiting')
   expect(last.step).toBe('moved')
 }, 60_000)
 
-test("a move of a session Claude Code handed to the background, whose record still says busy, moves at once", async () => {
+test("a move of a session cmod reports ready moves at once, though the harness's own record says busy", async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
   await workerOn(relay)
@@ -120,7 +114,7 @@ test('a move of a session whose first frame R2 lost uploads its files whole agai
   expect(readFileSync(join(workerCwd, 'notes.txt'), 'utf8')).toBe('the plan for the trip\n')
 }, 60_000)
 
-test('a move to a machine that is offline keeps the session here, with its claim, running on in the Claude Code the move paused', async () => {
+test('a move to a machine that is offline keeps the session here, with its claim, running on', async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
   await relay.join(WORKER, roots('/home/worker'))
@@ -132,12 +126,11 @@ test('a move to a machine that is offline keeps the session here, with its claim
   expect(await relay.wanted()).toEqual(new Map())
   expect((await relay.claims()).get(SESSION)).toBe(LAPTOP.id)
   expect((await claimOn(laptop.socket)).machine).toBeUndefined()
-  expect(isPaused(laptop.claude.pid)).toBe(false)
   expect(laptop.claude.exitCode ?? laptop.claude.signalCode).toBeNull()
   expect(runsOn(laptop.folder)).toEqual([])
 }, 60_000)
 
-test('a move the worker cannot take takes the claim back, the paused Claude Code runs on, and the laptop captures the session again', async () => {
+test('a move the worker cannot take takes the claim back, opens the session here again through cmod, and the laptop captures it again', async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
   const worker = await workerOn(relay, (folder) => writeFileSync(join(folder, 'fail'), 'Claude Code is not logged in.'))
@@ -151,15 +144,13 @@ test('a move the worker cannot take takes the claim back, the paused Claude Code
   expect((await relay.claims()).get(SESSION)).toBe(LAPTOP.id)
   expect((await claimOn(laptop.socket)).machine).toBeUndefined()
   await until(async () => (await claimOn(worker.socket)).machine === LAPTOP.name, 'the worker hearing it lost the session')
-  expect(isPaused(laptop.claude.pid)).toBe(false)
-  expect(laptop.claude.exitCode ?? laptop.claude.signalCode).toBeNull()
-  expect(runsOn(laptop.folder)).toEqual([])
+  expect(runsOn(laptop.folder).map(({ session, command }) => ({ session, command }))).toEqual([{ session: SESSION, command: `claude --resume ${SESSION}` }])
   const frames = relay.puts.filter(({ key }) => key.startsWith(`journals/${SESSION}/hot/`)).length
   writeFileSync(laptop.transcript, `{"type":"user","cwd":"${laptop.cwd}","sessionId":"${SESSION}","message":{"role":"user","content":"And the hotel"}}\n`, { flag: 'a' })
   await until(() => relay.puts.filter(({ key }) => key.startsWith(`journals/${SESSION}/hot/`)).length > frames, 'the next line uploading', 15_000)
 }, 60_000)
 
-test('a move waiting for the turn to end goes on to uploading once the record says idle, though the watcher drops every change', async () => {
+test('a move waiting for the turn to end goes on to uploading once cmod reports it ready, though the watcher drops every change', async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
   await workerOn(relay)
@@ -168,11 +159,11 @@ test('a move waiting for the turn to end goes on to uploading once the record sa
   await serveOn({ ...laptop.env, ANYHOST_WATCHER_DROPS: '1' })
   await until(async () => (await statusOn(laptop.socket)).relay.state === 'connected', 'the laptop connecting again')
   await Bun.sleep(3000)
-  laptop.status('busy')
+  await laptop.status('busy')
   await postTo(laptop.socket, '/move', { session: SESSION, machine: WORKER.name })
   await stepsOf(laptop.socket, new Set(['waiting']))
 
-  laptop.status('idle')
+  await laptop.status('idle')
   const idleAt = Date.now()
   const { steps } = await stepsOf(laptop.socket, new Set(['uploading', 'failed']), ['waiting'])
   expect(steps).toEqual(['waiting', 'uploading'])
@@ -248,47 +239,24 @@ test('a move of a session that keeps writing while its code cannot be read ends 
   expect((await relay.claims()).get(SESSION)).toBe(LAPTOP.id)
 }, 60_000)
 
-test('a program that restarts while a move paused its copy resumes that copy once the relay welcomes it, as this machine still holds the session, and leaves a copy the person suspended suspended', async () => {
+test('a program that restarts while a move released its copy opens that session here again through cmod once the relay welcomes it, as this machine still holds the session', async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
-  const suspended = spawnForTest(['sleep', '600'])
-  writeFileSync(join(laptop.env['HOME'] ?? '', '.claude', 'sessions', `${suspended.pid}.json`), JSON.stringify({ pid: suspended.pid, sessionId: OTHER, kind: 'interactive', cwd: laptop.cwd, status: 'idle' }))
-  suspended.kill('SIGSTOP')
   laptop.child.kill('SIGTERM')
   await laptop.child.exited
   const paused = join(laptop.env['XDG_STATE_HOME'] ?? '', 'anyhost', 'paused')
   mkdirSync(paused, { recursive: true })
-  writeFileSync(join(paused, `${SESSION}.json`), JSON.stringify([laptop.claude.pid]))
-  laptop.claude.kill('SIGSTOP')
+  writeFileSync(join(paused, `${SESSION}.json`), '')
+  laptop.claude.kill('SIGKILL')
+  await laptop.claude.exited
 
   await serveOn(laptop.env)
 
-  await until(() => !isPaused(laptop.claude.pid), 'the program resuming the paused copy', 15_000)
-  expect(laptop.claude.exitCode ?? laptop.claude.signalCode).toBeNull()
-  expect(isPaused(suspended.pid)).toBe(true)
+  await until(() => runsOn(laptop.folder).some((run) => run.session === SESSION), 'the program opening the released session again', 15_000)
+  expect(logOf(laptop.folder, 'cmod.log').filter((line) => line.startsWith('sessions open'))).toEqual([`sessions open ${SESSION}`])
 }, 60_000)
 
 const IGNORES_SIGTERM = ['bash', '-c', "trap '' TERM; while true; do sleep 1; done"]
-
-test('a moved copy here that ignores its SIGTERM ends with SIGKILL EXIT_MS later, and the move reaches moved, with no problem in /status', async () => {
-  const relay = await memoryRelay()
-  const laptop = await runningOn(relay, LAPTOP, {}, IGNORES_SIGTERM)
-  await workerOn(relay)
-
-  const askedAt = Date.now()
-  await postTo(laptop.socket, '/move', { session: SESSION, machine: WORKER.name })
-  const { steps } = await stepsOf(laptop.socket, new Set(['moving', 'failed']))
-  const { last } = await stepsOf(laptop.socket, undefined, steps)
-
-  expect(last.step).toBe('moved')
-  expect(steps).toEqual(['uploading', 'moving'])
-  expect(Date.now() - askedAt).toBeGreaterThanOrEqual(EXIT_MS)
-  await laptop.claude.exited
-  expect(laptop.claude.signalCode).toBe('SIGKILL')
-  expect((await relay.claims()).get(SESSION)).toBe(WORKER.id)
-  const { problems } = await statusOn(laptop.socket)
-  expect(problems.filter((problem) => problem.includes(`move ${SESSION}`))).toEqual([])
-}, 60_000)
 
 let stubborn: readonly number[] = []
 
