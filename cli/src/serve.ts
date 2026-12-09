@@ -13,7 +13,7 @@ import { changedFiles, countedRelay, forgetUnstarted, indexForkStarts, recordNam
 import { markersIn, pausedSessions, recordedSessions, stopCopy, type OnRecordsChange } from './claude.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
 import { cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningInCmod, stateFolder, type DataFolder, type Device } from './device.ts'
-import { closeTerminal, coreEnvironment, followTerminals, hcPath, isKeptShell, shownAt, label, machinesReached, sendTo, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SPACE_LABEL, type Terminal, type TerminalChange } from './hc.ts'
+import { closeTerminal, coreEnvironment, followTerminals, hcPath, isKeptShell, isTab, shownAt, label, machinesReached, sendTo, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SPACE_LABEL, type Terminal, type TerminalChange } from './hc.ts'
 import { PLACES, type Place } from './herdr.ts'
 import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machines.ts'
 import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiveFork, receiveList, receiveReleased, receiveTell, openHere, showAgent, startNew, statusesElsewhere, statusesHere, tell, type MoveHere, type Moving, type Task } from './move.ts'
@@ -87,7 +87,6 @@ const STOP_MS = Number(process.env['ANYHOST_STOP_MS'] ?? 24 * 60 * 60_000)
 const RESTING: ReadonlySet<AgentState> = new Set(['snoozed', 'settled', 'archived'])
 const GONE: ReadonlySet<AgentState> = new Set(['deleted', 'purged'])
 const ATTACH_IN_PLACE_MS = 60_000
-const ASLEEP_BEFORE_CMOD = 'anyhost.asleep'
 const CMOD_SESSION_LABEL = 'cmod.session'
 const UPDATE_FIRST_MS = 60_000
 const UPDATE_MOST_MS = 60 * 60_000
@@ -742,7 +741,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     const now = Date.now()
     for (const [address, terminal] of terminals) {
       const session = sessionIn(address)
-      if (!isHere(address) || session === '' || terminal.state !== 'live' || !(isKeptShell(terminal) || (terminal.labels[ASLEEP_BEFORE_CMOD] ?? '') !== '')) continue
+      if (!isHere(address) || session === '' || terminal.state !== 'live' || !isKeptShell(terminal)) continue
       if (now - (attachedIn.get(address) ?? 0) < ATTACH_IN_PLACE_MS) continue
       attachedIn.set(address, now)
       const journal = journalOf(capture.db, session)
@@ -751,11 +750,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         continue
       }
       await sendTo(address, journal?.tool === 'codex' ? `exec codex resume ${session}` : `exec '${await cmodPath()}' sessions attach ${session}`)
-      if ((terminal.labels[ASLEEP_BEFORE_CMOD] ?? '') !== '') await label(address, ASLEEP_BEFORE_CMOD, '')
     }
   }
   const attachNow = (): void => void settle('attached', attachInPlace)
-  const isClosedByPerson = (terminal: Terminal | undefined): boolean => terminal !== undefined && (terminal.reason === 'killed' || (terminal.reason === 'exited' && terminal.exitCode === 0))
+  const isClosedByPerson = (terminal: Terminal | undefined): boolean => terminal !== undefined && isTab(terminal) && (terminal.reason === 'killed' || (terminal.reason === 'exited' && terminal.exitCode === 0))
   const archiveClosed = (change: TerminalChange): void => {
     const session = sessionIn(change.address)
     if ((change.type !== 'finished' && change.type !== 'lost') || !isHere(change.address) || session === '' || !isClosedByPerson(terminals.get(change.address))) return

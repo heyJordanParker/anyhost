@@ -217,18 +217,6 @@ test("after a herdr-core restart gives a Codex session's kept terminal a shell, 
   expect(logOf(laptop.folder, 'calls.log').filter((line) => line.startsWith('kill'))).toEqual([])
 }, 60_000)
 
-test("a tab an older anyhost put to sleep attaches to its session through cmod once, and loses the older anyhost's asleep label", async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  transcriptIn(laptop)
-  const sent = sendsOn(laptop)
-  coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t0', ['perl'], { 'anyhost.session': SESSION, 'herdr.space': 'sp1', 'anyhost.asleep': '1000' })] })
-  await serveOn(laptop.env)
-
-  expect((await sent.next()).value).toBe(`t0 exec '${cmodOn(laptop)}' sessions attach ${SESSION}`)
-  await until(() => logOf(laptop.folder, 'labels.log').includes('t0 anyhost.asleep='), 'the program taking the asleep label off', 15_000)
-}, 60_000)
-
 test("a show cmod makes to a place other than peek or hide brings back an archived session, also after cmod serve starts again, and anyhost listens to cmod's terminals once", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
@@ -293,16 +281,18 @@ test("quitting a Claude Code typed into a shell gives back only that shell, and 
   expect(shellsOf(running, SESSION)).toEqual(['t1'])
 })
 
-test("closing a session's pane or quitting its agent archives the session once, and an agent that crashes, a terminal the program closes, a herdr-core stop and a computer shutdown archive nothing", async () => {
+test("closing a session's tab archives the session once, and an agent that crashes or ends in a tab it runs in, a terminal the program closes, a herdr-core stop and a computer shutdown archive nothing", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   const STOPPED = '55555555-6666-7777-8888-999999999999'
   const SHUT_DOWN = '66666666-7777-8888-9999-000000000000'
+  const ENDED = '77777777-8888-9999-0000-111111111111'
   coreSays(laptop.folder, {
     seq: 1,
     terminals: [
-      terminalIn('t0', CLAUDE, { 'anyhost.session': SESSION }),
-      terminalIn('t1', CLAUDE, { 'anyhost.session': OTHER_SESSION }),
+      terminalIn('t0', ['cmod', 'sessions', 'attach', SESSION], { 'anyhost.session': SESSION }),
+      terminalIn('t1', SHELL, { 'anyhost.session': OTHER_SESSION }, CLAUDE),
+      terminalIn('t6', CLAUDE, { 'anyhost.session': ENDED }),
       terminalIn('t2', CLAUDE, { 'anyhost.session': THIRD_SESSION }),
       terminalIn('t3', CLAUDE, { 'anyhost.session': FOURTH_SESSION }),
       terminalIn('t4', CLAUDE, { 'anyhost.session': STOPPED }),
@@ -320,6 +310,7 @@ test("closing a session's pane or quitting its agent archives the session once, 
     coreEvent('labels', 't2', { labels: { 'anyhost.session': '' } }),
     coreEvent('finished', 't2', { exit_code: 0, finished_ms: Date.now(), reason: 'killed', signal: null }),
     coreEvent('finished', 't1', { exit_code: 0, finished_ms: Date.now(), reason: 'exited', signal: null }),
+    coreEvent('finished', 't6', { exit_code: 0, finished_ms: Date.now(), reason: 'killed', signal: null }),
     coreEvent('finished', 't0', { exit_code: 0, finished_ms: Date.now(), reason: 'killed', signal: null }),
   )
   await until(async () => (await sharedIn(relay)).archived?.[SESSION]?.archived === true && (await sharedIn(relay)).archived?.[OTHER_SESSION]?.archived === true, 'the closed and quit sessions archiving', 15_000)
@@ -331,6 +322,7 @@ test("closing a session's pane or quitting its agent archives the session once, 
   expect((await sharedIn(relay)).archived?.[FOURTH_SESSION]).toBeUndefined()
   expect((await sharedIn(relay)).archived?.[STOPPED]).toBeUndefined()
   expect((await sharedIn(relay)).archived?.[SHUT_DOWN]).toBeUndefined()
+  expect((await sharedIn(relay)).archived?.[ENDED]).toBeUndefined()
 }, 60_000)
 
 test("quitting a session inside Claude Code archives it, as closing its tab does, and a session end that is no quit, as a /clear's, archives nothing", async () => {
