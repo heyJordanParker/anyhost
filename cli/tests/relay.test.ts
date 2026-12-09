@@ -114,6 +114,21 @@ test('a service older than the anyhost this machine last connected with keeps ru
   expect(doctor.out).toContain(`✘ The anyhost program at ${socket} captures nothing: ${refusal}\n  Do what the line says. The program connects again within a minute.\n`)
 }, 30_000)
 
+test('a refused machine reads refused while it tries again, so doctor never reads it as healthy between tries', async () => {
+  const relay = await memoryRelay()
+  const { token } = await machineFor(relay, HOST)
+  await fetch(`${relay.url}/v1/objects/newer`, { headers: { authorization: `Bearer ${token}`, 'x-anyhost-version': '99.0.0' } })
+  let tries = 0
+  const again = Promise.withResolvers<string>()
+  const service = connect({ url: () => relay.url, token: async () => ((tries += 1) === 1 ? token : await again.promise), device: HOST, roots: roots('/home/ada'), isPatient: true })
+
+  await until(() => tries === 2, 'the service trying again after the refusal')
+  const between = service.state.is
+  again.resolve(token)
+
+  expect(between).toBe('refused')
+}, 30_000)
+
 test('a machine that never joined waits for a join in the service, and connects at once when one comes', async () => {
   const relay = await memoryRelay()
   let login: { url: string; token: string } | undefined

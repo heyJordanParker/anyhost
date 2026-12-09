@@ -7,6 +7,7 @@ import { preferenceChange, withPreference } from "./preferences.js";
 
 const REFRESH_MS = 30_000;
 const FOLLOW_MS = 1000;
+const BRANCH_MS = 60_000;
 const FINISHED_KEPT_MS = 60_000;
 const TICK_MS = 30_000;
 const LONG_MS = 600_000;
@@ -607,7 +608,7 @@ const stepSplit = () => {
   if (split.side === "left" || split.side === "up") run("pane.swap", { pane: placed[0].pane, target: split.target });
 };
 const firstWorktreeOf = (key, machine = null) => {
-  const first = (shared(PULSE)?.projects.find((p) => p.key === key)?.worktrees ?? []).find((w) => w.id !== null && !w.isGone && (machine === null || w.machine === machine));
+  const first = (shared(PULSE)?.projects.find((p) => p.key === key)?.worktrees ?? []).find((w) => w.id !== null && (machine === null || w.machine === machine));
   return first ? { machine: first.machine, folder: first.folder } : null;
 };
 const isFiltered = (f) => f.project !== null || f.worktree !== null || f.machine !== null || f.tags.length > 0 || f.states.length > 0 || f.include.length > 0;
@@ -1982,10 +1983,11 @@ export default class Anyhost extends View {
       byFolder.set(at, w);
     }
     return [...byFolder.values()]
+      .filter((w) => this.branchOf(w.machine, w.folder)?.isGone !== true)
       .map((w) => {
         const read = this.branchOf(w.machine, w.folder);
         const on = this.onOf(w.machine);
-        return { machine: w.machine, folder: w.folder, key: p.key, id: on === null ? null : placedSpace(on, spaceOf(p.key, w.folder)), branch: read?.branch ?? w.folder.split("/").pop(), isMain: read?.isMain ?? false, isGone: read?.isGone ?? false, ...this.countsOf(w.rows), newest: w.newest };
+        return { machine: w.machine, folder: w.folder, key: p.key, id: on === null ? null : placedSpace(on, spaceOf(p.key, w.folder)), branch: read?.branch ?? w.folder.split("/").pop(), isMain: read?.isMain ?? false, ...this.countsOf(w.rows), newest: w.newest };
       })
       .sort((a, b) => placeIn(order, worktreeIdOf(a)) - placeIn(order, worktreeIdOf(b)) || (b.machine === here) - (a.machine === here) || b.isMain - a.isMain || b.newest - a.newest);
   }
@@ -2607,10 +2609,10 @@ export default class Anyhost extends View {
   readBranches(cx, model) {
     if (this.branchesReading) return;
     const isLooking = window()?.active === true;
-    const worktrees = new Map(model.rows.filter((r) => !r.deleted && r.type === "inbox" && r.projectKey !== NONE && this.onOf(r.machine) !== null).map((r) => [`${r.machine}\0${r.checkout}`, { machine: r.machine, folder: r.checkout }]));
+    const worktrees = new Map(model.rows.filter((r) => LISTED_SECTIONS.has(r.section) && hasWorktrees(r.projectKey) && this.onOf(r.machine) !== null).map((r) => [`${r.machine}\0${r.checkout}`, { machine: r.machine, folder: r.checkout }]));
     const isBack = isLooking && !this.wasLooking;
     this.wasLooking = isLooking;
-    const due = [...worktrees].filter(([at]) => !this.branches.has(at) || isBack);
+    const due = [...worktrees].filter(([at]) => isBack || !((this.branches.get(at)?.at ?? 0) > Date.now() - BRANCH_MS));
     if (due.length === 0) return;
     this.branchesReading = true;
     cx.spawn(async (cx) => {
@@ -4030,7 +4032,7 @@ export default class Anyhost extends View {
     const hovered = this.hovered === rowId;
     const isSelected = sameWorktree(filter.worktree, worktree);
     const elsewhere = worktree.machine === pulse.here ? null : pulse.all.machines.find((m) => m.name === worktree.machine)?.place ?? worktree.machine;
-    const canStart = worktree.id !== null && !worktree.isGone;
+    const canStart = worktree.id !== null;
     return this.item(`ah-${rowId}`)
       .h(UI.height.control)
       .pl(UI.space.sm + UI.icon.lead + UI.space.sm)
@@ -4038,7 +4040,7 @@ export default class Anyhost extends View {
       .map((el) => this.surface(el, t, { isSelected, isDragged: isGhost }))
       .relative()
       .when(this.isCursorOn(id), (el) => el.child(this.ring(t)))
-      .when(!this.pressed?.isMoving, (el) => el.tooltip(worktree.isGone ? `${worktree.folder} is gone` : worktree.folder))
+      .when(!this.pressed?.isMoving, (el) => el.tooltip(worktree.folder))
       .on_hover((on, cx) => {
         if (on) this.hovered = rowId;
         else if (this.hovered === rowId) this.hovered = null;
@@ -4056,7 +4058,7 @@ export default class Anyhost extends View {
       })
       .on_mouse_down("right", () => this.projectMenu(project, pulse, worktree))
       .child(svg(`${ICON}/git-branch.svg`).size(UI.icon.small).flex_none().text_color(isSelected ? t.foreground : t.dim))
-      .child(div().flex_shrink(1).min_w(0).truncate().text_size(UI.text.body).text_color(isSelected ? t.foreground : worktree.isGone ? t.dim : t.muted).child(worktree.branch))
+      .child(div().flex_shrink(1).min_w(0).truncate().text_size(UI.text.body).text_color(isSelected ? t.foreground : t.muted).child(worktree.branch))
       .when(elsewhere !== null, (el) => el.child(div().flex_shrink(1).min_w(0).truncate().text_size(UI.text.caption).text_color(t.dim).child(elsewhere)))
       .child(div().flex_1())
       .child(shared(DRAG_TAB) && hovered ? this.moveHere(t) : hovered && canStart ? this.iconButton(t, `ah-pen-${rowId}`, "square-pen", `New session in ${worktree.branch}`, () => this.startIn(project, worktree), UI.height.inline) : this.counts(t, worktree));

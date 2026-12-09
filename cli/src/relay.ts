@@ -276,7 +276,7 @@ export function connectRelay(options: RelayOptions): Relay {
 
   const open = async (): Promise<void> => {
     const attempt = (opens += 1)
-    state = { is: 'connecting' }
+    if (state.is !== 'refused' && state.is !== 'outdated') state = { is: 'connecting' }
     await forgetting
     let token: string | undefined
     try {
