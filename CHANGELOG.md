@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.12.4] - 2026-12-09
+
+### Fixed
+- A session that sleeps stays in your list where it was. Since 0.12.0, a session could be archived the moment it slept, because its tab closing or its Claude Code ending looked like you quitting it. Only quitting it yourself, with /exit or by closing its tab, archives it now.
+
 ## [0.12.3] - 2026-12-09
 
 ### Fixed
