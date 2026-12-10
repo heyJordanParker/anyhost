@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.13.1] - 2026-12-10
+
+### Fixed
+- An agent whose turn ended lists by its own work again, though its background tasks, such as a cron or a loop, still run. Its tasks show as Tasks running on its row, and it no longer sits in Working while it waits for you.
+
 ## [0.13.0] - 2026-12-09
 
 ### Changed
