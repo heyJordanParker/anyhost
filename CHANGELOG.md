@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.14.0] - 2026-12-10
+
+### Added
+- Your relay hosts cmod's Board, so every session on every machine reads and writes one Board. anyhost updates your relay the next time it connects.
+- A post in a Board thread labeled `wake=<session>` wakes that session with a note, on whichever machine holds it.
+
 ## [0.13.4] - 2026-12-10
 
 ### Changed
