@@ -2,6 +2,13 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.13.2] - 2026-12-10
+
+### Fixed
+- An agent's subagents list once each. The terminal cmod runs a subagent in no longer shows as a second, unnamed "Claude Code" row under the agent.
+- A program an agent starts, such as a dev server, opens in the side panel like a subagent, instead of in a popup.
+- A subagent lists under its agent from the moment it starts, instead of showing in your inbox for a moment first.
+
 ## [0.13.1] - 2026-12-10
 
 ### Fixed
