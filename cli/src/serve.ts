@@ -18,7 +18,7 @@ import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machin
 import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiveFork, receiveList, receiveReleased, receiveTell, openHere, showAgent, startNew, statusesElsewhere, tell, type MoveHere, type Moving, type Task } from './move.ts'
 import { connectRelay, isRowsLimit, ROWS_LIMIT, waitAfter, type Login, type Read, type Relay, type RelayState, type Written } from './relay.ts'
 import { readSession } from './resume.ts'
-import { HOOK_EVENTS, MAX_KEYS, type DeviceRef, type Routed } from '../../relay/protocol.ts'
+import { BOARD_PATH, HOOK_EVENTS, MAX_KEYS, RELAY_VERSION, type DeviceRef, type Routed } from '../../relay/protocol.ts'
 import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listingOf, listSessions, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
 import { hasCopyHere, markOldDeletesOnce, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
 import { anyhostEntryOf, archive, askPurge, markDeleted, tagsOf, taggedMetadata, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, LEFT_SCREEN_MS, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
@@ -1609,6 +1609,23 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       })
       relay.on('presence', (presence) => devices.tell('Change', { device: presence.device.id }))
       relay.on('cmod', ({ from, message }) => devices.tell('Message', { device: from.id, message }))
+      let isHostingBoard = false
+      const hostBoard = (): void => {
+        if (isHostingBoard || relay.state.is !== 'connected' || relay.state.welcome.relay < RELAY_VERSION) return
+        isHostingBoard = true
+        provide('cmod/BoardHost', {
+          host: async () => {
+            const login = await relayLogin()
+            if (login === undefined) throw new Error(`${device.name} has left its relay, so it hosts no Board.`)
+            return { url: `${login.url}${BOARD_PATH}`, token: login.token }
+          },
+        })
+      }
+      relay.on('welcome', hostBoard)
+      hostBoard()
+      relay.on('wake', ({ session, text }) =>
+        void connection.call('cmod/Sessions', 'send', [session, { type: 'note', text }]).catch((error: unknown) => console.error(`${new Date().toISOString()} The Board woke ${session}, and cmod refused its note: ${error instanceof Error ? error.message : String(error)}`)),
+      )
       showToCmod = (session) => connection.call('cmod/UI', 'show', [session, 'anyhost', [], { isVisible: true }])
       provide('cmod/Repository', {
         list: async (prefix) => (await relay.list(`${REPOSITORY}${prefix}`)).map(({ key, size, etag = '' }) => ({ name: key.slice(REPOSITORY.length), size, etag })),

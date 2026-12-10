@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
+import { board as boardOf, type Backend } from '@vercel/board'
+import { conformance } from '@vercel/board/conformance'
 import { bundleRelay } from './build.ts'
 import {
   ANSWER,
@@ -12,6 +14,7 @@ import {
   CLOSE_REMOVED,
   CLOSE_UNKNOWN_TOKEN,
   COMPATIBILITY_DATE,
+  COMPATIBILITY_FLAGS,
   INVITE_MS,
   MAX_MESSAGE_BYTES,
   MAX_OPS,
@@ -35,6 +38,9 @@ const hex = (size: number): string => Buffer.from(crypto.getRandomValues(new Uin
 const bytesOf = (size: number, fill = 7): Uint8Array => new Uint8Array(size).fill(fill)
 
 const LIVE = 3000
+const BOARD_TIMER = 1000
+const HTTP_BACKEND = './node_modules/@vercel/board/dist/server-Dopjgh9D.mjs'
+const { c: http } = (await import(HTTP_BACKEND)) as { readonly c: (url: string, options: { readonly fetch: typeof fetch }) => Backend }
 
 const startRelay = async ({ objects, setupCode }: { readonly objects: Readonly<Record<string, string>>; readonly setupCode: string }) => {
   const folder = mkdtempSync(join(tmpdir(), 'anyhost-relay-'))
@@ -43,9 +49,10 @@ const startRelay = async ({ objects, setupCode }: { readonly objects: Readonly<R
     convertV4MiniflareOptions({
       modules: [{ type: 'ESModule', path: 'relay.js', contents }],
       compatibilityDate: COMPATIBILITY_DATE,
+      compatibilityFlags: COMPATIBILITY_FLAGS,
       durableObjects: { POOL: { className: 'Pool', useSQLite: true } },
       r2Buckets: { BUCKET },
-      bindings: { BUCKET_NAME: BUCKET, SETUP_CODE_SHA256: sha256(code), LIVE_MS: String(LIVE) },
+      bindings: { BUCKET_NAME: BUCKET, SETUP_CODE_SHA256: sha256(code), LIVE_MS: String(LIVE), BOARD_TIMER_MS: String(BOARD_TIMER) },
       resourcePersistencePath: folder,
     })
   let miniflare = new Miniflare(options(setupCode))
@@ -68,7 +75,7 @@ const startRelay = async ({ objects, setupCode }: { readonly objects: Readonly<R
 }
 
 async function startSplit(code: string, poolCode: string): Promise<Miniflare> {
-  const shared = { modules: [{ type: 'ESModule' as const, path: 'relay.js', contents: await bundleRelay() }], compatibilityDate: COMPATIBILITY_DATE, r2Buckets: { BUCKET } }
+  const shared = { modules: [{ type: 'ESModule' as const, path: 'relay.js', contents: await bundleRelay() }], compatibilityDate: COMPATIBILITY_DATE, compatibilityFlags: COMPATIBILITY_FLAGS, r2Buckets: { BUCKET } }
   return new Miniflare(
     convertV4MiniflareOptions({
       workers: [
@@ -1025,5 +1032,62 @@ describe('presence', () => {
     expect(heard).toEqual([])
     expect((devices!['devices'] as Json[]).find((device) => device['id'] === busy.device.id)).toMatchObject({ connected: false })
     expect(await observer.socket.message('offline')).toEqual({ t: 'offline', id: 'job-test', to: busy.device.id })
+  })
+})
+
+describe('the Board', () => {
+  const boardFor = (token: string, headers: Record<string, string> = {}) => {
+    const sent = (input: string, init?: RequestInit): Promise<Response> => {
+      const request = new Request(input, init)
+      request.headers.set('authorization', `Bearer ${token}`)
+      for (const [name, value] of Object.entries(headers)) request.headers.set(name, value)
+      return fetch(request)
+    }
+    return boardOf({ backend: http(url('/v1/board'), { fetch: sent as typeof fetch }) })
+  }
+
+  test("the Pool serves Vercel Board's HTTP protocol to a joined machine, and passes Board's conformance suite", async () => {
+    const report = await conformance(boardFor(mac.token).as(null), { withHeaders: (headers) => boardFor(mac.token, headers).as(null) })
+    expect(report.checks.filter((check) => check.status === 'failed')).toEqual([])
+    expect(report.checks.filter((check) => check.status === 'skipped').map(({ group, name }) => `${group} | ${name}`)).toEqual([
+      'grants | lets everyone narrow what something else lets in, and lets no one in itself',
+      'grants | caps a person by their team role, so a viewer reads but neither posts nor manages',
+      'grants | names an app by its slug or client ID, keeps it by client ID, and every app as a group',
+      'grants | lets a member grant on a pattern after a lock under it',
+      'grants | lets a project on another team in, in its environments',
+    ])
+  }, 300_000)
+
+  test('/v1/usage answers a joined machine the calls, rows read and rows written of each kind of request, and refuses an unknown token', async () => {
+    await boardFor(mac.token).as(null).post('usage', 'counted')
+    const usage = await json(await fetch(url('/v1/usage'), { headers: { authorization: `Bearer ${mac.token}` } }))
+    const counted = { ...Object.assign({}, ...Object.values(usage['days'] as Record<string, Json>)), ...(usage['unflushed'] as Json) } as Record<string, Json>
+    expect(usage['status']).toBe(200)
+    const posts = counted['board POST /messages']!
+    expect([posts['count'] > 0, posts['read'] > 0, posts['written'] > 0]).toEqual([true, true, true])
+    expect((await fetch(url('/v1/usage'), { headers: { authorization: `Bearer ${hex(32)}` } })).status).toBe(401)
+  })
+
+  test('the Board refuses a request with an unknown token with 401', async () => {
+    const response = await fetch(url('/v1/board/me'), { headers: { authorization: `Bearer ${hex(32)}` } })
+    expect(response.status).toBe(401)
+  })
+
+  test('a reply in a thread labeled wake=<session> wakes that session on the machine that holds it with the event, and so does a scheduled reply past the Pool\'s timer limit, which goes out from the alarm', async () => {
+    const session = crypto.randomUUID()
+    expect(await mac.socket.results({ op: 'claim', session, take: false })).toEqual([{ status: 200, told: true }])
+    const root = await boardFor(mac.token).as(`session/${session}`).post('wakes', { text: 'wake me on a reply', labels: { wake: session } })
+    const other = await joinNew(mac, 'board-replier')
+    const replier = boardFor(other.token).as('replier')
+    await replier.reply(root.id, 'here is your reply')
+    const eventOf = (woken: Json): Json => JSON.parse(String(woken['text']).replace(/^<board-event>/, '').replace(/<\/board-event>$/, '')) as Json
+
+    const woken = await mac.socket.message('wake')
+    expect(woken).toMatchObject({ t: 'wake', session })
+    expect(eventOf(woken)).toMatchObject({ type: 'message.posted', message: { text: 'here is your reply' } })
+    expect(mac.socket.heard('wake')).toEqual([])
+
+    await replier.schedule({ re: root.id }, { text: 'from the alarm', in: `${(BOARD_TIMER * 3) / 1000}s` })
+    expect(eventOf(await mac.socket.message('wake'))).toMatchObject({ type: 'message.posted', message: { text: 'from the alarm' } })
   })
 })

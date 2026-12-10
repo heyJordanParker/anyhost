@@ -29,6 +29,7 @@ import {
   type Results,
   type Roots,
   type Routed,
+  type Wake,
   type Welcome,
 } from '../../relay/protocol.ts'
 
@@ -56,7 +57,7 @@ export type RelayState =
   | { readonly is: 'connected'; readonly welcome: Welcome }
   | { readonly is: 'unjoined' | 'offline' | 'refused' | 'outdated'; readonly message: string }
 export type Written = { readonly key: string; readonly etag: string }
-type Events = { readonly welcome: Welcome; readonly claimed: Claimed; readonly offline: Offline; readonly presence: Presence; readonly claiming: Claiming; readonly written: Written } & {
+type Events = { readonly welcome: Welcome; readonly claimed: Claimed; readonly offline: Offline; readonly presence: Presence; readonly claiming: Claiming; readonly written: Written; readonly wake: Wake } & {
   readonly [T in Delivered['t']]: Extract<Delivered, { readonly t: T }>
 }
 

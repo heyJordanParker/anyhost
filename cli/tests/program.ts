@@ -588,6 +588,7 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
   const heard: Heard[] = []
   const provided: string[] = []
   const shown: string[] = []
+  const sent: unknown[] = []
   const listening: { readonly id: string; readonly name: string; readonly event: string }[] = []
   const here = { id: machine.env['ANYHOST_DEVICE_ID'], name: machine.env['ANYHOST_DEVICE_NAME'] }
   const terminal = { mod: 'cmod', program: 'cmod', device: here }
@@ -629,7 +630,8 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
     if (message.method === '$/provide') provided.push(String(params['interface']))
     if (message.method === '$/listen') listening.push({ id: String(params['id']), name: String(params['interface']), event: String(params['event']) })
     if (message.method === 'cmod/UI.show') shown.push(String((message.params as readonly unknown[])[0]))
-    const answer = message.method === 'cmod/UI.show' ? null : message.method === '$/provide' || message.method === '$/listen' ? {} : message.method === '$/providers' ? (params['interface'] === 'cmod/Terminal' ? terminals : []) : undefined
+    if (message.method === 'cmod/Sessions.send') sent.push(message.params)
+    const answer = message.method === 'cmod/UI.show' ? null : message.method === 'cmod/Sessions.send' ? { state: 'queued' } : message.method === '$/provide' || message.method === '$/listen' ? {} : message.method === '$/providers' ? (params['interface'] === 'cmod/Terminal' ? terminals : []) : undefined
     if (message.method !== undefined && message.id !== undefined) send(answer === undefined ? { jsonrpc: '2.0', id: message.id, error: { code: -32601, message: `The stand-in for cmod serve answers no ${message.method}.` } } : { jsonrpc: '2.0', id: message.id, result: answer })
     if (message.method === undefined && message.id !== undefined) answers.get(message.id)?.(message)
     changed()
@@ -663,6 +665,7 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
   return {
     heard,
     shown,
+    sent,
     once,
     provides: (name: string): Promise<void> => once(() => provided.includes(name)),
     listens: (name: string, event: string): Promise<void> => once(() => listening.some((each) => each.name === name && each.event === event)),

@@ -1,7 +1,7 @@
 import type { ServerWebSocket } from 'bun'
 import { Miniflare, convertV4MiniflareOptions } from '../../relay/node_modules/miniflare'
 import { bundleRelay } from '../../relay/build.ts'
-import { ANSWER, COMPATIBILITY_DATE, REQUEST, decodeMessage, encodeMessage, type Answer, type Op, type Request, type Result } from '../../relay/protocol.ts'
+import { ANSWER, COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, REQUEST, decodeMessage, encodeMessage, type Answer, type Op, type Request, type Result } from '../../relay/protocol.ts'
 import type { Code, Problems } from '../src/capture.ts'
 import type { Device, MachineRoots } from '../src/device.ts'
 import { connectRelay, type Relay } from '../src/relay.ts'
@@ -128,6 +128,7 @@ export async function memoryRelay(bucket = MEMORY): Promise<MemoryRelay> {
       name: WORKER,
       modules: [{ type: 'ESModule', path: 'relay.js', contents: await (relayCode ??= bundleRelay()) }],
       compatibilityDate: COMPATIBILITY_DATE,
+    compatibilityFlags: COMPATIBILITY_FLAGS,
       durableObjects: { POOL: { className: 'Pool', useSQLite: true } },
       r2Buckets: { BUCKET: bucket },
       bindings: { BUCKET_NAME: bucket, LIVE_MS: String(LIVE_MS) },

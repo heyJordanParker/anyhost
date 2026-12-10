@@ -1,6 +1,10 @@
 import { DurableObject, RpcTarget } from 'cloudflare:workers'
+import { hostBoard, nextTimerAt, runDueTimers } from './board.ts'
+import { bindFiles } from './files.ts'
+import { bindSqlite } from './sqlite.ts'
 import {
   ANSWER,
+  BOARD_PATH,
   CLOSE_DEVICE_LIVE,
   CLOSE_OLDER_PROGRAM,
   CLOSE_REMOVED,
@@ -34,6 +38,7 @@ import {
   type TakeCondition,
   type Result,
   type Roots,
+  type Wake,
   type Welcome,
 } from './protocol.ts'
 
@@ -43,6 +48,7 @@ export type Env = {
   readonly BUCKET_NAME: string
   readonly SETUP_CODE_SHA256?: string
   readonly LIVE_MS?: string
+  readonly BOARD_TIMER_MS?: string
 }
 
 export type Reply = { readonly status: number; readonly body: object }
@@ -71,7 +77,9 @@ create table if not exists invites (code_sha256 text primary key, made_by text, 
 create table if not exists claims (session text primary key, device text not null, changed integer not null default 0,
   wanted text not null default '', spec text not null default '', error text not null default '', borrowed integer not null default 0);
 drop table if exists waiting;
-create table if not exists meta (key text primary key, value text not null);`
+create table if not exists meta (key text primary key, value text not null);
+create table if not exists wakes (id integer primary key, device text not null, session text not null, text text not null);
+create table if not exists usage (day text primary key, counts text not null);`
 
 const CHANGES = `
 create index if not exists claims_by_changed on claims (changed);
@@ -79,6 +87,10 @@ insert into meta (key, value) select 'changed', coalesce(max(changed), 0) from c
 
 const IMPORT_READS = 50
 const HEAVY_ROWS = 100
+const USAGE_FLUSH_MS = 60_000
+const USAGE_DAYS = 31
+const BOARD_TIMER = 'board_timer_at'
+const BOARD_TIMER_MS = 60_000
 const INVITE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 
 const encoder = new TextEncoder()
@@ -157,12 +169,14 @@ export async function conditionalPut(bucket: R2Bucket, key: string, body: Readab
 }
 
 type Sql = { exec<T extends Record<string, SqlStorageValue>>(query: string, ...bindings: unknown[]): { toArray(): T[] } }
+type Counted = { count: number; read: number; written: number }
 
-function loggedSql(sql: SqlStorage): Sql {
+function loggedSql(sql: SqlStorage, count: (read: number, written: number) => void): Sql {
   return {
     exec<T extends Record<string, SqlStorageValue>>(query: string, ...bindings: unknown[]) {
       const cursor = sql.exec<T>(query, ...bindings)
       const rows = cursor.toArray()
+      count(cursor.rowsRead, cursor.rowsWritten)
       if (cursor.rowsRead > HEAVY_ROWS) console.warn(`The relay read ${cursor.rowsRead} rows for ${query.trim().slice(0, 160)}`)
       return { toArray: () => rows }
     },
@@ -188,13 +202,109 @@ export class Pool extends DurableObject<Env> {
   readonly #heardAt = new WeakMap<WebSocket, number>()
   readonly #ended = new WeakSet<WebSocket>()
   readonly #liveMs: number
+  readonly #usage = new Map<string, Counted>()
+  #flushedAt = Date.now()
+  #label = 'start'
+  #board: ReturnType<typeof hostBoard> | undefined
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     this.#liveMs = Number(env.LIVE_MS ?? LIVE_MS)
-    this.#sql = loggedSql(ctx.storage.sql)
+    const count = (read: number, written: number): void => {
+      const counted = this.#countOf(this.#label)
+      counted.read += read
+      counted.written += written
+    }
+    this.#sql = loggedSql(ctx.storage.sql, count)
+    bindSqlite({ sql: ctx.storage.sql, abort: (reason) => ctx.abort(reason) as never, count })
+    bindFiles(env.BUCKET)
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'))
     void ctx.blockConcurrencyWhile(() => this.#start())
+  }
+
+  #countOf(label: string): Counted {
+    const counted = this.#usage.get(label) ?? { count: 0, read: 0, written: 0 }
+    this.#usage.set(label, counted)
+    return counted
+  }
+
+  #counted(label: string): void {
+    this.#flushUsage()
+    this.#label = label
+    this.#countOf(label).count += 1
+  }
+
+  #flushUsage(): void {
+    if (this.#usage.size === 0 || Date.now() - this.#flushedAt < USAGE_FLUSH_MS) return
+    const day = iso(Date.now()).slice(0, 10)
+    const unflushed = [...this.#usage]
+    this.#usage.clear()
+    this.#flushedAt = Date.now()
+    this.#label = 'usage'
+    const kept = jsonOf(this.#sql.exec<{ counts: string }>('select counts from usage where day = ?', day).toArray()[0]?.counts ?? null)
+    const counts: Record<string, Counted> = isRecord(kept) ? (kept as Record<string, Counted>) : {}
+    for (const [label, { count, read, written }] of unflushed) {
+      const was = counts[label] ?? { count: 0, read: 0, written: 0 }
+      counts[label] = { count: was.count + count, read: was.read + read, written: was.written + written }
+    }
+    this.#sql.exec('insert into usage (day, counts) values (?, ?) on conflict (day) do update set counts = excluded.counts', day, JSON.stringify(counts))
+    this.#sql.exec('delete from usage where day < ?', iso(Date.now() - USAGE_DAYS * 86_400_000).slice(0, 10))
+  }
+
+  async usage(token: string): Promise<Reply> {
+    this.#counted('usage')
+    if (this.#tokenDevice(await sha256(token)) === undefined) return refuse(401, 'unknown_token', 'The relay knows no machine with this token. Join it with a link from Add a machine.')
+    const rows = this.#sql.exec<{ day: string; counts: string }>('select day, counts from usage order by day').toArray()
+    return { status: 200, body: { days: Object.fromEntries(rows.map(({ day, counts }) => [day, jsonOf(counts)])), unflushed: Object.fromEntries(this.#usage) } }
+  }
+
+  #tokenDevice(tokenSha256: string): DeviceRef | undefined {
+    const row = this.#sql.exec<{ id: string; name: string }>('select id, name from devices where token_sha256 = ? and removed_at is null', tokenSha256).toArray()[0]
+    return row === undefined ? undefined : { id: row.id, name: row.name }
+  }
+
+  #hostedBoard(url?: string): ReturnType<typeof hostBoard> {
+    this.#board ??= hostBoard({
+      url,
+      deviceOf: async (authorization) => {
+        if (authorization === null) return undefined
+        return this.#tokenDevice(await sha256(tokenOf(authorization))) ?? reply(refuse(401, 'unknown_token', 'The relay knows no machine with this token. Join it with a link from Add a machine.'))
+      },
+      wake: (session, text) => this.#wake(session, text),
+      armAt: (at) => void this.#armBoardTimer(at),
+      longTimerMs: Number(this.env.BOARD_TIMER_MS ?? BOARD_TIMER_MS),
+    })
+    return this.#board
+  }
+
+  async #armBoardTimer(at: number): Promise<void> {
+    const kept = Number(this.#sql.exec<{ value: string }>('select value from meta where key = ?', BOARD_TIMER).toArray()[0]?.value ?? Infinity)
+    if (at < kept) this.#sql.exec('insert into meta (key, value) values (?, ?) on conflict (key) do update set value = excluded.value', BOARD_TIMER, String(at))
+    const alarm = await this.ctx.storage.getAlarm()
+    if (alarm === null || at < alarm) await this.ctx.storage.setAlarm(at)
+  }
+
+  async #serveBoard(request: Request): Promise<Response> {
+    const route = new URL(request.url).pathname.slice(BOARD_PATH.length).split('/')[1] ?? ''
+    this.#counted(`board ${request.method} /${route}`)
+    return await this.#hostedBoard(`${new URL(request.url).origin}${BOARD_PATH}`).board.fetch(request)
+  }
+
+  #wake(session: string, text: string): void {
+    const message = JSON.stringify({ t: 'wake', session, text } satisfies Wake)
+    const holder = this.#holderOf(session)
+    if (holder === undefined) {
+      const [live] = this.#liveDevices()
+      if (live === undefined || !this.#deliver(live.id, message)) console.warn(`The relay woke no machine for ${session}: no machine holds it, and none is connected.`)
+      return
+    }
+    if (!this.#deliver(holder.id, message)) this.#sql.exec('insert into wakes (device, session, text) values (?, ?, ?)', holder.id, session, text)
+  }
+
+  #deliverWakes(device: string, socket: WebSocket): void {
+    const rows = this.#sql.exec<{ id: number; session: string; text: string }>('select id, session, text from wakes where device = ? order by id', device).toArray()
+    for (const { session, text } of rows) socket.send(JSON.stringify({ t: 'wake', session, text } satisfies Wake))
+    if (rows.length > 0) this.#sql.exec('delete from wakes where device = ?', device)
   }
 
   async #start(): Promise<void> {
@@ -354,12 +464,23 @@ export class Pool extends DurableObject<Env> {
   }
 
   async #watchLinks(): Promise<void> {
-    if (this.#liveDevices().length > 1 && (await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + this.#liveMs)
+    const alarm = await this.ctx.storage.getAlarm()
+    if (this.#liveDevices().length > 1 && (alarm === null || alarm > Date.now() + this.#liveMs)) await this.ctx.storage.setAlarm(Date.now() + this.#liveMs)
   }
 
   override async alarm(): Promise<void> {
+    this.#counted('alarm')
     this.#closeSilent(this.ctx.getWebSockets())
-    if (this.#liveDevices().length > 1) await this.ctx.storage.setAlarm(Date.now() + this.#liveMs)
+    const boardAt = Number(this.#sql.exec<{ value: string }>('select value from meta where key = ?', BOARD_TIMER).toArray()[0]?.value ?? Infinity)
+    if (boardAt <= Date.now()) {
+      this.#sql.exec('delete from meta where key = ?', BOARD_TIMER)
+      await this.#hostedBoard().open()
+      runDueTimers(Date.now())
+    }
+    const next = Math.min(nextTimerAt() ?? Infinity, this.#liveDevices().length > 1 ? Date.now() + this.#liveMs : Infinity)
+    if (next === Infinity) return
+    if (next === nextTimerAt()) await this.#armBoardTimer(next)
+    else await this.ctx.storage.setAlarm(next)
   }
 
   #deliver(device: string, message: string | Uint8Array, sockets = this.ctx.getWebSockets(device).filter(isLink)): boolean {
@@ -376,6 +497,7 @@ export class Pool extends DurableObject<Env> {
   }
 
   async join(body: unknown, setupCodeSha256: string | undefined): Promise<Reply> {
+    this.#counted('join')
     const device = isRecord(body) ? joiningOf(body['device']) : undefined
     const code = isRecord(body) ? body['invite'] : undefined
     if (device === undefined || !isText(code)) return refuse(400, 'invalid', 'A join names the invite and the device with its id, name, os, arch and roots.')
@@ -420,6 +542,7 @@ export class Pool extends DurableObject<Env> {
   }
 
   async authorize(token: string, version: string | null, holder?: string): Promise<{ refused: Reply } | { device: DeviceRef; write?: Write }> {
+    this.#counted('authorize')
     const row = this.#deviceOf(await sha256(token), version)
     if (row === undefined) return { refused: refuse(401, 'unknown_token', 'The relay knows no machine with this token. Join it with a link from Add a machine.') }
     if ('olderProgram' in row) return { refused: refuse(426, 'older_program', row.olderProgram) }
@@ -432,6 +555,8 @@ export class Pool extends DurableObject<Env> {
   }
 
   override async fetch(request: Request): Promise<Response> {
+    if (new URL(request.url).pathname.startsWith(BOARD_PATH)) return await this.#serveBoard(request)
+    this.#counted('connect')
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket]
     const opened = new Response(null, { status: 101, webSocket: client })
     const closeWith = (code: number, reason: string): Response => {
@@ -457,6 +582,7 @@ export class Pool extends DurableObject<Env> {
     server.send(JSON.stringify(welcome))
     if (!isLink(server)) return opened
     for (const device of this.#liveDevices()) if (device.id !== row.id) server.send(JSON.stringify({ t: 'presence', device, connected: true } satisfies Presence))
+    this.#deliverWakes(row.id, server)
     this.#tellPresence(welcome.device, true)
     await this.#watchLinks()
     return opened
@@ -464,6 +590,7 @@ export class Pool extends DurableObject<Env> {
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (ws.readyState !== WebSocket.OPEN) return
+    this.#counted('message')
     this.#heardAt.set(ws, Date.now())
     if (typeof message === 'string') return this.#control(ws, message)
     const bytes = new Uint8Array(message)
@@ -472,6 +599,7 @@ export class Pool extends DurableObject<Env> {
   }
 
   override async webSocketClose(ws: WebSocket): Promise<void> {
+    this.#counted('close')
     this.#sql.exec('update devices set seen_at = ? where id = ?', Date.now(), deviceOf(ws).id)
     if (this.#ended.has(ws)) return
     this.#ended.add(ws)
@@ -494,7 +622,7 @@ export class Pool extends DurableObject<Env> {
     const own = ws.deserializeAttachment() as Attachment
     const from = { id: own.device, name: own.name }
     const { t, to } = message
-    if (t === 'welcome' || t === 'claimed' || t === 'offline' || t === 'invalid' || t === 'presence') return invalid(`Only the relay sends ${t}.`)
+    if (t === 'welcome' || t === 'claimed' || t === 'offline' || t === 'invalid' || t === 'presence' || t === 'wake') return invalid(`Only the relay sends ${t}.`)
     if (!isText(to)) return invalid(`A ${t} message names the machine it goes to in to.`)
     if (!this.#deliver(to, JSON.stringify({ ...message, from }))) ws.send(JSON.stringify({ t: 'offline', ...('id' in message ? { id: message['id'] } : {}), to }))
   }
@@ -558,6 +686,8 @@ export class Pool extends DurableObject<Env> {
     const invalid = (message: string): Result => ({ status: 400, error: 'invalid', message })
     if (!isRecord(value) || !isText(value['op'])) return invalid('An op names what it does in op.')
     const op = value as Op
+    this.#label = `op ${op.op}`
+    this.#countOf(this.#label).count += 1
     const device = { id: own.device, name: own.name }
     switch (op.op) {
       case 'get': {
