@@ -4,6 +4,7 @@ The relay is the one hub all of a person's machines share, in their own Cloudfla
 
 # Facts
 
+- A change to the Worker or the Pool raises `RELAY_VERSION` in `protocol.ts`, because a machine redeploys the relay only when the relay it reaches is older (`needsUpload` in `connect.ts`).
 - The Pool serves Vercel Board's HTTP protocol at `BOARD_PATH` with Board's own `local()` engine on the Pool's SQLite. `build.ts` swaps `node:sqlite` and `node:fs/promises` for `sqlite.ts` and `files.ts`, and `bindSqlite` also answers `process.getBuiltinModule('node:sqlite')`.
 - Durable Object SQL refuses `BEGIN`, `COMMIT` and `ROLLBACK`, and keeps a turn's writes when it throws. So `sqlite.ts` tracks Board's transactions, and a rollback after a write restarts the Pool with `ctx.abort`.
 - A pending timer keeps a Durable Object billed for its duration. So a Board timer longer than `BOARD_TIMER_MS` waits on the Pool's alarm (`holdLongTimers` in `board.ts`).
