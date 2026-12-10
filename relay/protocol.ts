@@ -112,9 +112,9 @@ export type Routed =
   | { readonly t: 'forked'; readonly id: string; readonly to: string; readonly session: string }
   | { readonly t: 'forked'; readonly id: string; readonly to: string; readonly error: string }
   | { readonly t: 'list'; readonly id: string; readonly to: string }
-  | { readonly t: 'listed'; readonly id: string; readonly to: string; readonly statuses: Readonly<Record<string, AgentStatus>>; readonly since?: Readonly<Record<string, number>>; readonly background?: readonly string[] }
+  | { readonly t: 'listed'; readonly id: string; readonly to: string; readonly statuses: Readonly<Record<string, AgentStatus>>; readonly since?: Readonly<Record<string, number>>; readonly background?: readonly string[]; readonly parents?: Readonly<Record<string, string>> }
   | { readonly t: 'stored'; readonly to: string; readonly key: string; readonly etag: string }
-  | { readonly t: 'statuses'; readonly to: string; readonly statuses: Readonly<Record<string, AgentStatus>>; readonly since?: Readonly<Record<string, number>>; readonly background?: readonly string[] }
+  | { readonly t: 'statuses'; readonly to: string; readonly statuses: Readonly<Record<string, AgentStatus>>; readonly since?: Readonly<Record<string, number>>; readonly background?: readonly string[]; readonly parents?: Readonly<Record<string, string>> }
   | { readonly t: 'cmod'; readonly to: string; readonly message: unknown }
 export type AgentStatus = 'working' | 'idle' | 'waiting'
 export const HOOK_EVENTS = ['started', 'turnStart', 'asked', 'turnEnd', 'ended', 'moved', 'renamed'] as const

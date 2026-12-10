@@ -44,8 +44,8 @@ export async function cmod(args: readonly string[], stdin?: string): Promise<str
 
 type Listed = ReturnType<CmodInterfaces['cmod/Sessions']['methods']['sessions']>[number]
 type SessionProcess = Awaited<ReturnType<CmodInterfaces['cmod/Sessions']['methods']['open']>>
-type Listing = Pick<Listed, 'id' | 'release' | 'device'> & { readonly process?: SessionProcess }
-export type Running = Pick<Listing, 'id' | 'release'> & { readonly process: SessionProcess }
+type Listing = Pick<Listed, 'id' | 'release' | 'device' | 'parent'> & { readonly process?: SessionProcess }
+export type Running = Pick<Listing, 'id' | 'release' | 'parent'> & { readonly process: SessionProcess }
 type WaitCondition = SessionProcess['status'] | 'ended'
 
 export const runningHere = async (device: string): Promise<Running[]> =>

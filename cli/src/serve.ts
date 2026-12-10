@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { provide, providers, type Usage } from '@cmodjs/core/mod.js'
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
-import { NOTHING_SHOWN, shownOf, type Shown } from './activity.ts'
+import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './activity.ts'
 import { changedFiles, countedRelay, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordSource, recordSummaryFrom, relistSessions, openDatabase, QUIET_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Changed, type Fleet, type Problems } from './capture.ts'
 import { pausedSessions } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
@@ -18,8 +18,8 @@ import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machin
 import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiveFork, receiveList, receiveReleased, receiveTell, openHere, showAgent, startNew, statusesElsewhere, tell, type MoveHere, type Moving, type Task } from './move.ts'
 import { connectRelay, isRowsLimit, ROWS_LIMIT, waitAfter, type Login, type Read, type Relay, type RelayState, type Written } from './relay.ts'
 import { readSession } from './resume.ts'
-import { HOOK_EVENTS, MAX_KEYS, type AgentStatus, type DeviceRef, type Routed } from '../../relay/protocol.ts'
-import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listingOf, listSessions, type Agent, type Agents, type Listing, type ListRead } from './sessions.ts'
+import { HOOK_EVENTS, MAX_KEYS, type DeviceRef, type Routed } from '../../relay/protocol.ts'
+import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listingOf, listSessions, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
 import { hasCopyHere, markOldDeletesOnce, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
 import { anyhostEntryOf, archive, askPurge, markDeleted, tagsOf, taggedMetadata, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, LEFT_SCREEN_MS, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
 import { copyT3Marks } from './t3.ts'
@@ -626,9 +626,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     onRunningChange,
     opening: new Map(),
     onStatusElsewhere: (machine, session, status) => {
-      const { statuses, since, background } = othersStatuses.get(machine)?.shown ?? { statuses: {}, since: {}, background: [] }
+      const kept = othersStatuses.get(machine)?.shown ?? NOTHING_SHOWN
+      const { statuses, since, background } = kept
       if (statuses[session] === status || (status === 'working' && background.includes(session))) return
-      othersStatuses.set(machine, { shown: { statuses: { ...statuses, [session]: status }, since: Object.fromEntries(Object.entries(since).filter(([id]) => id !== session)), background: background.filter((id) => id !== session) }, at: Date.now() })
+      othersStatuses.set(machine, { shown: { ...kept, statuses: { ...statuses, [session]: status }, since: Object.fromEntries(Object.entries(since).filter(([id]) => id !== session)), background: background.filter((id) => id !== session) }, at: Date.now() })
       sessionsChanged()
     },
     runnerNow: async (session, waitMs = 0) => {
@@ -731,6 +732,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     for (const [address, terminal] of terminals) if (isHere(address) && terminal.state === 'live' && sessionIn(address) !== '') found.set(sessionIn(address), address)
     return found
   }
+  const terminalsHere = (): Terminals => ({ tabs: sessionTerminals(), runners: new Map(runningNow.flatMap(({ id, process }) => (process.runner.kind === 'terminal' ? [[id, process.runner.terminal] as const] : []))) })
   const runsOf = async (): Promise<[address: string, session: string, terminal: Terminal][]> => {
     const sessionOfPid = new Map(runningNow.map(({ id, process }) => [process.pid, id]))
     return [...terminals].flatMap(([address, terminal]): [string, string, Terminal][] => {
@@ -1133,7 +1135,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   const listedAgents = async (): Promise<readonly Agent[]> => {
     const { devices } = await machinesForList()
-    return (await agentsOf(capture, await shownRead(), sessionTerminals(), shownSessionsAt(), await listOf(new Map(devices.map((each) => [each.id, each]))))).agents
+    return (await agentsOf(capture, await shownRead(), terminalsHere(), shownSessionsAt(), await listOf(new Map(devices.map((each) => [each.id, each]))))).agents
   }
   const backup = async (): Promise<void> => {
     await watchFolders()
@@ -1236,8 +1238,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   )
   const statusesElsewhereNow = async (): Promise<Shown> => {
     await statusesOfOthers()
-    const shown = [...othersStatuses.values()].map((kept) => kept.shown)
-    return { statuses: Object.assign({}, ...shown.map(({ statuses }) => statuses)) as Record<string, AgentStatus>, since: Object.assign({}, ...shown.map(({ since }) => since)) as Record<string, number>, background: shown.flatMap(({ background }) => background) }
+    return shownTogether([...othersStatuses.values()].map((kept) => kept.shown))
   }
   let listKeys: readonly string[] = []
   let listReadAt = 0
@@ -1306,15 +1307,15 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     if (listedEtags.get(key) === etag || !listKeys.includes(key)) return
     readList(listKeys).catch(readFailed('the session lists'))
   })
-  relay.on('statuses', ({ from, statuses, since, background }) => {
-    othersStatuses.set(from.id, { shown: { statuses: { ...statuses }, since: { ...since }, background: [...(background ?? [])] }, at: Date.now() })
+  relay.on('statuses', (told) => {
+    othersStatuses.set(told.from.id, { shown: shownFrom(told), at: Date.now() })
     sessionsChanged()
   })
   const failed = (status: number, error: unknown): Response => Response.json({ message: error instanceof Error ? error.message : String(error) }, { status })
   const agentsEverywhere = async (): Promise<Agents & { readonly asleep: readonly string[]; readonly machines: Awaited<ReturnType<typeof machinesForList>>['machines'] }> => {
     const [elsewhere, here, { devices, machines }] = await Promise.all([statusesElsewhereNow(), shownRead(), machinesForList()])
     const known = new Map(devices.map((machine) => [machine.id, machine]))
-    return { ...(await agentsOf(capture, { statuses: { ...elsewhere.statuses, ...here.statuses }, since: { ...elsewhere.since, ...here.since }, background: [...elsewhere.background, ...here.background] }, sessionTerminals(), shownSessionsAt(), await listOf(known))), asleep: await asleepSessions(), machines }
+    return { ...(await agentsOf(capture, shownTogether([elsewhere, here]), terminalsHere(), shownSessionsAt(), await listOf(known))), asleep: await asleepSessions(), machines }
   }
   const listings = new Map<string, { readonly agents: Listing; readonly rest: number | bigint }>()
   const listNow = async (after?: string): Promise<object> => {

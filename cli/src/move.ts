@@ -3,7 +3,7 @@ import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { AgentStatus, Delivered, DeviceRef, Message, Offline, Routed } from '../../relay/protocol.ts'
-import { statusOf, WAIT_HOLD_MS, type Shown } from './activity.ts'
+import { shownFrom, statusOf, WAIT_HOLD_MS, type Shown } from './activity.ts'
 import { captureAgainFrom, chainOf, changedFiles, checkoutOf, checkoutOfEntry, framesOf, holdHere, journalOf, journalPrefix, parentHere, recordSummaryFrom, sealJournal, startCode, stopJournal, uploadedSizeOf, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim, type Placement } from './claims.ts'
 import { run } from './claude.ts'
@@ -715,7 +715,7 @@ export async function statusesElsewhere(capture: Capture): Promise<Map<string, S
   const answers = await Promise.all(
     others.map((machine) =>
       ask(relay, { t: 'list', id: crypto.randomUUID(), to: machine.id }, AbortSignal.timeout(LIST_MS)).then(
-        (answer) => (answer.t === 'listed' ? [[machine.id, { statuses: { ...answer.statuses }, since: { ...answer.since }, background: [...(answer.background ?? [])] }] as const] : []),
+        (answer) => (answer.t === 'listed' ? [[machine.id, shownFrom(answer)] as const] : []),
         () => [],
       ),
     ),

@@ -796,7 +796,7 @@ const closePresented = () => {
 const presentTerminal = (r, address, shape) => {
   const presented = presentedOf();
   if (presented && presented.shape !== shape) closePresented();
-  const shown = { key: r.key, title: r.title, row: { ...targetOf(r), address }, address };
+  const shown = { key: r.key, title: r.title, row: { ...targetOf(r), address, isProgram: r.isProgram === true }, address };
   if (shape === "panel") return setShared(PRESENTED, { ...shown, shape });
   const placed = shape === "full" ? { width: 1, height: 1, at: { x: 0, y: 0 } } : { width: POPUP_SHARE, height: POPUP_SHARE };
   setShared(PRESENTED, { ...shown, shape, overlay: openOverlay({ kind: "window", key: `anyhost-${shape}`, ...placed, layout: presentedLayout(shown, shape) }) });
@@ -1880,8 +1880,9 @@ export default class Anyhost extends View {
       Object.assign(r, this.stateOf(r, byAddress.get(r.address), live.shown, now));
     }
     const rowByKey = new Map(rows.map((r) => [r.key, r]));
+    const kidsOf = programsUnder(live.all, new Set(cards.map((c) => c.session.runner).filter(Boolean)));
     for (const r of rows.filter((r) => r.address && !r.isOffline && r.state !== "blocked")) {
-      const kid = live.all.find((x) => x.parent === r.address && !x.labels?.[SESSION_LABEL] && statusOf.get(x.address)?.status === "blocked");
+      const kid = (kidsOf.get(r.address) ?? []).find((x) => statusOf.get(x.address)?.status === "blocked");
       if (kid) Object.assign(r, { state: "blocked", label: `Subagent: ${ASKS[kid.report?.kind] ?? "Needs you"}`, since: kid.status_ms ?? r.since });
     }
     for (const r of rows) {
@@ -1925,7 +1926,6 @@ export default class Anyhost extends View {
     for (const section of ["active", "working", "snoozed", "settled"]) sections[section].sort((a, b) => a.isAsleep - b.isAsleep || byStateSince(a, b));
     sections.deleted.sort(byRecent);
     sections.background.sort(byRecent);
-    const kidsOf = programsUnder(live.all);
     let pulse = null;
     const model = { rows, byKey: rowByKey, childrenOf, worktrees, sections, now, kidsOf, statusOf };
     Object.defineProperty(model, "pulse", { get: () => (pulse ??= this.pulseOf(rows)) });
@@ -3313,7 +3313,7 @@ export default class Anyhost extends View {
           id: `ah-kid-${k.address}`,
           kid: { title: k.name || k.template || k.program?.name || k.address, program: k.program, state: model.statusOf.get(k.address)?.status ?? "idle" },
           height: UI.height.row,
-          open: () => run(model.statusOf.has(k.address) ? "pane.focus" : "terminal.peek", { terminal: k.address }),
+          open: (cx) => this.showProgram(cx, root, k),
         }))
       : [];
     const reveal = resting === 0 ? [] : [{ id: `ah-reveal-${r.key}`, key: r.key, reveal: isAll ? "Show fewer" : `Show ${resting} more`, isAll, height: UI.height.row }];
@@ -3329,6 +3329,15 @@ export default class Anyhost extends View {
     else if (r.address || parent.deleted || parent.archived) this.open(parent, cx);
     if (r.archived) this.archive(cx, r, false);
     this.present(cx, r, "panel");
+  }
+
+  showProgram(cx, parent, k) {
+    const pane = panes().find((p) => p.terminal === k.address);
+    if (pane) return this.focusTerminal(k.address, pane);
+    const parentPane = parent.address ? panes().find((p) => p.terminal === parent.address) : undefined;
+    if (parentPane) this.focusTerminal(parent.address, parentPane);
+    else this.open(parent, cx);
+    presentTerminal({ key: `program-${k.address}`, title: k.name || k.template || k.program?.name || k.address, isProgram: true }, k.address, "panel");
   }
 
   rootOf(r) {
@@ -5125,7 +5134,7 @@ export default class Anyhost extends View {
       .text_color(t.foreground)
       .child(div().flex_1().min_w(0).truncate().text_size(UI.text.body).font_medium().child(p.title))
       .children(
-        SHAPES.map(([shape, label, icon]) =>
+        SHAPES.filter(([shape]) => shape !== "tab" || !p.row?.isProgram).map(([shape, label, icon]) =>
           div()
             .id(`ah-present-${shape}`)
             .size(UI.height.inline)

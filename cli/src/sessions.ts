@@ -2,7 +2,7 @@ import { closeSync, ftruncateSync, mkdirSync, openSync, rmSync, writeSync } from
 import { join } from 'node:path'
 import type { Metadata } from '@cmodjs/core/records.js'
 import type * as Protocol from '../../relay/protocol.ts'
-import type { Shown } from './activity.ts'
+import { NOTHING_SHOWN, type Shown } from './activity.ts'
 import { bytesOfChunks, indexEntriesOf, chainOf, chunkReader, chunksIn, decompressDelta, downloadBase, framesOf, journalPrefix, ownIndex, type Capture, type ChunkReader, type IndexedSession, type RecordHeader } from './capture.ts'
 import { devicesOf } from './device.ts'
 import type { Read, Relay } from './relay.ts'
@@ -68,6 +68,7 @@ export function latestSessions(known: ReadonlyMap<string, Protocol.Device>, inde
 
 export type Agent = ListedSession & {
   readonly terminal: string
+  readonly runner: string
   readonly status: Protocol.AgentStatus | ''
   readonly statusSince: string
   readonly background: boolean
@@ -112,6 +113,10 @@ const NEW_SESSION = 'New session'
 
 export const titleOfPrompt =(prompt: string): string => (prompt.split('\n')[0] ?? '').replace(/(?:~|\/)\S*\/([^/\s]+)/g, '$1').slice(0, 120)
 
+export type Terminals = { readonly tabs: ReadonlyMap<string, string>; readonly runners: ReadonlyMap<string, string> }
+
+export const NO_TERMINALS: Terminals = { tabs: new Map(), runners: new Map() }
+
 export type ListRead = { readonly devices: ReadonlyMap<string, Protocol.Device>; readonly indexes: ReadonlyMap<string, readonly IndexedSession[]>; readonly shared: Shared; readonly windows: Windows; readonly holders: ReadonlyMap<string, string> }
 
 export function parentsOf(sessions: readonly Pick<IndexedSession, 'id' | 'parent' | 'source'>[]): ReadonlyMap<string, string> {
@@ -136,8 +141,8 @@ export function parentsOf(sessions: readonly Pick<IndexedSession, 'id' | 'parent
 
 export async function agentsOf(
   capture: Capture,
-  shown: Shown = { statuses: {}, since: {}, background: [] },
-  terminals: ReadonlyMap<string, string> = new Map(),
+  shown: Shown = NOTHING_SHOWN,
+  terminals: Terminals = NO_TERMINALS,
   shownAt: ReadonlyMap<string, number> = new Map(),
   known?: ListRead,
   now = Date.now(),
@@ -150,7 +155,7 @@ export async function agentsOf(
     known?.shared ?? sharedOf(capture.relay),
     known?.windows ?? capture.relay.read([windowsKeyOf(capture.device.id)]).then(([answer]) => windowsIn(answer)),
   ])
-  const sessions = await listSessions(capture, { devices, indexes: new Map([...indexes, [capture.device.id, own]]), holders })
+  const sessions = (await listSessions(capture, { devices, indexes: new Map([...indexes, [capture.device.id, own]]), holders })).map((session) => (session.parent === '' ? { ...session, parent: shown.parents[session.id] ?? '' } : session))
   const background = new Set(shown.background)
   const listed = sessions.filter((session) => session.firstPrompt !== '' || session.named === true || (shown.statuses[session.id] ?? '') !== '')
   const byId = new Map(listed.map((session) => [session.id, session]))
@@ -191,7 +196,8 @@ export async function agentsOf(
     return {
       ...session,
       title: session.title || titleOfPrompt(session.firstPrompt) || NEW_SESSION,
-      terminal: terminals.get(session.id) ?? '',
+      terminal: terminals.tabs.get(session.id) ?? '',
+      runner: terminals.runners.get(session.id) ?? '',
       status: shown.statuses[session.id] ?? '',
       statusSince: sinceOf(session.id),
       background: background.has(session.id),

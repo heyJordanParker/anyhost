@@ -37,6 +37,18 @@ test('an agent whose turn ended while its background tasks run lists as idle wit
   expect(tasks?.state).not.toBe('working')
 }, 60_000)
 
+test('a session cmod runs as a task lists under its parent from its first moment, before its transcript records the parent', async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay)
+  type Listed = { agents: { id: string; parent: string }[] }
+  const parentOf = async () => (JSON.parse((await anyhostOn(laptop.env, ['list', '--json'])).out) as Listed).agents.find(({ id }) => id === SESSION)?.parent
+
+  writeFileSync(join(laptop.folder, 'cmod.parents'), `${SESSION} ${OTHER_SESSION}\n`)
+  await laptop.status('busy')
+
+  expect(await parentOf()).toBe(OTHER_SESSION)
+}, 60_000)
+
 test("a change Claude Code reports, a new session, a /rename and a /cd alike, reaches a list read that waits for it at once, long before the next upload", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP, { uploadEvery: 3600 })

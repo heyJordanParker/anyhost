@@ -25,8 +25,8 @@ export const subagentTerminals = (tab, panes, terminals, parentOf) => {
   return found;
 };
 
-export const programsUnder = (terminals) => {
+export const programsUnder = (terminals, runners) => {
   const under = new Map();
-  for (const x of terminals) if (x.parent && !x.labels?.[SESSION_LABEL]) under.set(x.parent, [...(under.get(x.parent) ?? []), x]);
+  for (const x of terminals) if (x.parent && !x.labels?.[SESSION_LABEL] && !runners.has(x.address)) under.set(x.parent, [...(under.get(x.parent) ?? []), x]);
   return under;
 };

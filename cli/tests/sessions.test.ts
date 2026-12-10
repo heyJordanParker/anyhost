@@ -4,6 +4,7 @@ import { expect } from 'bun:test'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { compressHot, FRAME_BYTES, journalOf, QUIET_MS, recordSummary, relistSessions, seal, sealQuiet, uploadSessions, writeIndex, type Capture } from '../src/capture.ts'
+import { NOTHING_SHOWN } from '../src/activity.ts'
 import { HeldElsewhere, takeClaim } from '../src/claims.ts'
 import { devicesOf, type Device, type MachineRoots } from '../src/device.ts'
 import { restore } from '../src/resume.ts'
@@ -86,7 +87,7 @@ async function listedWith(sessions: readonly { readonly lastActivity: string; re
   const entry = { tool: 'claude', title: '', firstPrompt: 'Plan the trip', cwd: '/work', repo: '', repoFolder: '', entrypoint: 'cli', size: 10, lastPromptAt: '', source: '' }
   await relay.objects.put(`sessions/${mac.id}/index.json`, new TextEncoder().encode(JSON.stringify(sessions.map((session, at) => ({ ...entry, id: idOf(at + 1), ...session })))))
   await relay.objects.put('shared.json', new TextEncoder().encode(JSON.stringify(shared)))
-  const listed = await agentsOf(capture, { statuses, since: {}, background: [] }, new Map(), new Map(), undefined, NOW)
+  const listed = await agentsOf(capture, { ...NOTHING_SHOWN, statuses }, undefined, new Map(), undefined, NOW)
   const byId = (field: 'state' | 'stateSince' | 'isAsking' | 'snoozedUntil') => sessions.map((_, at) => listed.agents.find(({ id }) => id === idOf(at + 1))?.[field])
   return { capture, relay, listed, byId }
 }
