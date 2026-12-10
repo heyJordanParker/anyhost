@@ -3320,7 +3320,7 @@ export default class Anyhost extends View {
     const rows = [...children, ...kids, ...reveal];
     const isFolded = family.length + kids.length > 0;
     const isOpen = isFolded && this.unfolded.has(r.key);
-    return { rows, count: family.length + kids.length, isFolded, isOpen, height: isOpen ? rows.reduce((sum, row) => sum + row.height, 0) : 0 };
+    return { rows, count: family.length - resting + kids.length, isFolded, isOpen, height: isOpen ? rows.reduce((sum, row) => sum + row.height, 0) : 0 };
   }
 
   showSubagent(cx, parent, r) {
@@ -3376,7 +3376,7 @@ export default class Anyhost extends View {
         this.act((cx) => this.redrawList(cx));
       })
       .child(count === 1 ? "Subagent" : "Subagents")
-      .child(div().font_normal().child(String(count)))
+      .when(count > 0, (el) => el.child(div().font_normal().child(String(count))))
       .child(svg(`${ICON}/chevron-${subs.isOpen ? "down" : "right"}.svg`).size(UI.icon.small).flex_none());
   }
 

@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.13.4] - 2026-12-10
+
+### Changed
+- An agent's Subagents count counts only the subagents shown above the fold, the ones working or waiting for you. When none are, it reads just "Subagents", with no number.
+
 ## [0.13.3] - 2026-12-10
 
 ### Fixed
