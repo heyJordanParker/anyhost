@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.14.2] - 2026-12-10
+
+### Fixed
+- anyhost updates your relay to the Board's limits from 0.14.1. 0.14.1 left the relay as it was.
+
 ## [0.14.1] - 2026-12-10
 
 ### Changed
