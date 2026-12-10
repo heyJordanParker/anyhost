@@ -164,7 +164,7 @@ export async function agentsOf(
     seen.add(id)
     return [session, ...(childrenOf.get(id) ?? []).flatMap((child) => familyOf(child, seen))]
   }
-  const statusOf = (id: string): Agent['status'] => (background.has(id) ? 'working' : (shown.statuses[id] ?? ''))
+  const statusOf = (id: string): Agent['status'] => shown.statuses[id] ?? ''
   const sinceOf = (id: string): string => (shown.since[id] === undefined ? '' : new Date(shown.since[id] ?? now).toISOString())
   const latest = (times: readonly string[]): string => times.reduce((most, each) => (each > most ? each : most), '')
   const metadataOf = (session: IndexedSession): Metadata => (session.tool === 'codex' ? (shared.codexMetadata[session.id] ?? {}) : session.metadata)

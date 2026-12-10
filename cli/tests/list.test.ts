@@ -21,6 +21,22 @@ test("one anyhost list carries this machine, every machine, and the status anoth
   expect(agents.find(({ id }) => id === SESSION)?.status).toBe('working')
 }, 60_000)
 
+test('an agent whose turn ended while its background tasks run lists as idle with its tasks running, and never as working', async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay)
+  type Listed = { agents: { id: string; status: string; background: boolean; state: string }[] }
+  const agent = async () => (JSON.parse((await anyhostOn(laptop.env, ['list', '--json'])).out) as Listed).agents.find(({ id }) => id === SESSION)
+  await laptop.status('busy')
+  const working = await agent()
+
+  await laptop.status('shell')
+  const tasks = await agent()
+
+  expect([working?.status, working?.background]).toEqual(['working', false])
+  expect([tasks?.status, tasks?.background]).toEqual(['idle', true])
+  expect(tasks?.state).not.toBe('working')
+}, 60_000)
+
 test("a change Claude Code reports, a new session, a /rename and a /cd alike, reaches a list read that waits for it at once, long before the next upload", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP, { uploadEvery: 3600 })
