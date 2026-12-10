@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.14.5] - 2026-12-11
+
+### Changed
+- The Board uses at most 70% of each daily limit of Cloudflare's free plan: 70,000 requests, 3,500,000 rows read and 70,000 rows written. Past one, it refuses Board calls until 00:00 UTC, so anyhost's own sync never runs out of requests.
+
 ## [0.14.4] - 2026-12-11
 
 ### Fixed
