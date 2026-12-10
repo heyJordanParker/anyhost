@@ -132,8 +132,8 @@ export function agentTools(mod: Mod<AnyhostState>) {
         const here = await device.read()
         const runs = { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) }
         if (machine !== '' && machine !== here.name) return await askProgram<{ readonly session: string; readonly machine: string }>(mod, '/new', { folder, machine, title, prompt, parent: sessions.current.id, ...runs })
-        const task = await sessions.current.startTask({ prompt, title, cwd: folder, isBackground: true, ...runs })
-        return { session: task.id, machine: here.name }
+        const started = await sessions.start({ prompt, title, cwd: folder, parent: sessions.current.id, ...runs })
+        return { session: started.id, machine: here.name }
       },
     }),
     tool({
@@ -268,8 +268,9 @@ export function agentTools(mod: Mod<AnyhostState>) {
         const [agents, here] = await Promise.all([agentsNow(), device.read()])
         const source = found(agents, agent)
         if ((source.holder || source.machine) !== here.name) return await askProgram<{ readonly session: string; readonly machine: string }>(mod, '/agents/fork', { session: source.id, at: at ?? '', prompt, sender: sessions.current.id })
-        const task = await (await sessions.get(SessionId.parse(source.id))).startTask({ prompt, title, isBackground: true, fork: at === undefined ? true : { at } })
-        return { session: task.id, machine: here.name }
+        const id = SessionId.parse(source.id)
+        const started = await sessions.start({ prompt, title, parent: id, fork: at === undefined ? { source: id } : { source: id, at } })
+        return { session: started.id, machine: here.name }
       },
     }),
     tool({

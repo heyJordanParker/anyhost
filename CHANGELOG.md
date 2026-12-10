@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.14.3] - 2026-12-11
+
+### Fixed
+- An agent starts and forks other agents again on cmod 19. anyhost now needs cmod 19.0.3.
+
 ## [0.14.2] - 2026-12-10
 
 ### Fixed

@@ -310,8 +310,14 @@ var finishStepsMethod = "cmod:finishSteps";
 function instanceFolder(store, mod) {
   return `${store}/instances/${checkedName(mod)}`;
 }
-function instancePath(store, mod, executable) {
-  return `${instanceFolder(store, mod)}/${executable}.json`;
+function instancePath(store, mod, executable, session) {
+  return `${instanceFolder(store, mod)}/${executable}${session === undefined ? "" : `@${checkedName(session)}`}.json`;
+}
+function developmentPath(store, session) {
+  return `${store}/development/${checkedName(session)}.json`;
+}
+function developmentProgramPath(store, session, program) {
+  return `${store}/development/${checkedName(session)}/programs/${checkedName(program)}`;
 }
 var processTypes = ["Interactive", "Background"];
 var interfaceName = /^[a-z0-9][\w.-]*\/[A-Z]\w*$/;
@@ -354,8 +360,8 @@ function readHotkeys(hotkeys) {
     throw new Error(`package.json "cmod.hotkeys" is not a map of hotkeys to their title and optional default combo. ${fix}`);
   return { hotkeys: checkHotkeys('package.json "cmod"', hotkeys) };
 }
-var coreVersion = "17.0.0";
-var oldestCmodVersion = "10.0.0";
+var coreVersion = "19.0.3";
+var oldestCmodVersion = "18.1.0";
 function hotkeyCommand(mod, hotkey) {
   return `${mod}--${hotkey}`;
 }
@@ -463,6 +469,7 @@ function isObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 var claudeCodeHarness = HarnessId.parse("claude-code");
+var listNames = ["tools", "agentTypes", "skills"];
 function releaseOf(value) {
   if (!isObject(value))
     throw new Error("release takes { idleAfterMs, holdWhileShownMs, maxBackgroundHoldMs }.");
@@ -485,23 +492,28 @@ var settingCommands = { title: "rename", color: "color" };
 var startSettings = ["model", "effort"];
 function updateOf(input) {
   if (!isObject(input))
-    throw new Error("update takes { title, color, metadata, release }.");
-  const named = [...Object.keys(settingCommands), "metadata", "release"];
+    throw new Error("update takes { title, color, metadata, release, tools, agentTypes, skills }.");
+  const named = [...Object.keys(settingCommands), "metadata", "release", ...listNames];
   const unknown = Object.keys(input).filter((key) => !named.includes(key));
   const atStart = unknown.filter((key) => startSettings.includes(key));
   if (atStart.length > 0)
     throw new Error(`update takes no ${atStart.join(" or ")}: Claude Code's /model and /effort change the person's default for every new session, so a session takes its ${atStart.join(" and ")} when it starts or forks.`);
   if (unknown.length > 0)
-    throw new Error(`update takes title, color, metadata, and release, not ${unknown.join(", ")}.`);
+    throw new Error(`update takes title, color, metadata, release, tools, agentTypes, and skills, not ${unknown.join(", ")}.`);
   if (input["release"] !== undefined && input["release"] !== null)
     releaseOf(input["release"]);
+  for (const name of listNames) {
+    const list = input[name];
+    if (list !== undefined && list !== null && !isTextList(list))
+      throw new Error(`update takes ${name} as a list of names, or null to allow everything again.`);
+  }
   for (const key of Object.keys(settingCommands)) {
     const value = input[key];
     if (value !== undefined && (typeof value !== "string" || value.trim() === ""))
       throw new Error(`update takes ${key} as text.`);
   }
   if (Object.values(input).every((value) => value === undefined))
-    throw new Error("update needs a change: title, color, metadata, or release.");
+    throw new Error("update needs a change: title, color, metadata, release, tools, agentTypes, or skills.");
   return input;
 }
 var cmodPluginName = "cmod";
@@ -521,10 +533,10 @@ function isTextList(value) {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
 
-// node_modules/@cmodjs/core/session/goal/task.js
-var Task = "task";
-var TaskStart = "taskStart";
-var TaskEnd = "taskEnd";
+// node_modules/@cmodjs/core/session/subagent.js
+var Subagent = "task";
+var SubagentStart = "taskStart";
+var SubagentEnd = "taskEnd";
 
 // node_modules/@cmodjs/core/session/context/turn/message/note.js
 var Note = "note";
@@ -551,7 +563,7 @@ function senderOf(origin, isInTask) {
   const fields = isObject(origin) ? origin : {};
   const kind = typeof fields["kind"] === "string" ? fields["kind"] : undefined;
   if (kind === undefined)
-    return { type: isInTask ? Task : Person };
+    return { type: isInTask ? Subagent : Person };
   if (personOrigins.includes(kind))
     return { type: Person };
   if (sessionOrigins.includes(kind))
@@ -567,8 +579,8 @@ function senderOf(origin, isInTask) {
   if (kind === "sdk")
     return { type: Sdk };
   if (kind === "task-notification")
-    return { type: Task };
-  return { type: isInTask ? Task : Person };
+    return { type: Subagent };
+  return { type: isInTask ? Subagent : Person };
 }
 
 // node_modules/@cmodjs/core/session/context/turn/message/tool-call.js
@@ -588,11 +600,8 @@ var ContextEnd = "contextEnd";
 var TurnStart = "turnStart";
 var TurnEnd = "turnEnd";
 
-// node_modules/@cmodjs/core/session/goal/goal.js
-var GoalChange = "goalChange";
-
 // node_modules/@cmodjs/core/session/conversation.js
-var forkAgentType = "fork";
+var GoalChange = "goalChange";
 var searchLimit = 50;
 
 // node_modules/@cmodjs/core/session/session.js
@@ -612,12 +621,11 @@ var sessionEvents = {
   ContextEnd: "contextEnd",
   TurnStart: "turnStart",
   TurnEnd: "turnEnd",
-  TaskStart: "taskStart",
-  TaskEnd: "taskEnd",
-  GoalChange: "goalChange",
+  SubagentStart: "taskStart",
+  SubagentEnd: "taskEnd",
   UsageChange: "usageChange"
 };
-var beforeEvents = ["Prompt", "Note", "Skill", "InstructionFile", "AttachedFile", "Reply", "ToolCall", "ToolResult", "Notice", "TaskStart", "TurnEnd", "ContextEnd"];
+var beforeEvents = ["Prompt", "Note", "Skill", "InstructionFile", "AttachedFile", "Reply", "ToolCall", "ToolResult", "Notice", "SubagentStart", "TurnEnd", "ContextEnd"];
 var processEvents = {
   ProjectSetup: { on: "Setup", before: "Setup" },
   SessionStart: { on: "SessionStart", before: "SessionStart" },
@@ -2773,7 +2781,7 @@ function withAnswer(change, answer) {
     return { ...change, message: { ...change.message, text: answer.text } };
   if (change.type === Message && answer.input !== undefined && change.message.type === ToolCall)
     return { ...change, message: { ...change.message, input: answer.input } };
-  if (change.type === TaskStart) {
+  if (change.type === SubagentStart) {
     const { agentType, model } = answer.owner ?? {};
     return { ...change, task: { ...change.task, ...answer.title === undefined ? {} : { title: answer.title }, ...agentType === undefined ? {} : { agentType }, ...model === undefined ? {} : { model } } };
   }
@@ -2913,13 +2921,15 @@ function processOf(data) {
   if (data.process === undefined)
     return;
   const { pid, startedAt } = data.process;
+  const jobs = data.process.jobs ?? [];
   return {
     id: data.process.id ?? ProcessId.of(pid, startedAt),
     pid,
     startedAt,
     status: data.process.status ?? "starting",
     ...data.process.statusSince === undefined ? {} : { statusSince: data.process.statusSince },
-    hasBackgroundWork: data.process.hasBackgroundWork === true,
+    jobs,
+    hasBackgroundWork: jobs.length > 0 || data.process.hasBackgroundWork === true,
     runner: data.process.runner ?? { kind: "detached" },
     isOwned: data.process.isOwned === true
   };
@@ -2971,6 +2981,8 @@ function createRouter() {
 var sessionsInterface = "cmod/Sessions";
 var styleInterface = "cmod/Style";
 var programsInterface = "cmod/Programs";
+var filesInterface = "cmod/Files";
+var boardInterface = "cmod/Board";
 var interfaceMethods = { providers: "cmod:providers", provider: "cmod:provider", provided: "cmod:provided", listen: "cmod:listenProvided", unlisten: "cmod:unlistenProvided", tell: "cmod:tellProvided", ask: "cmod:askProvided", heard: "cmod:heard" };
 var providerHoldMs = hookMs / 4;
 function checkInterfaceName(name) {
@@ -2980,12 +2992,13 @@ function checkInterfaceName(name) {
 function methodName(name, method) {
   return `${name}.${method}`;
 }
+var cancellableMark = Symbol("cancellable");
 function providerClient(name, identity, call, listen) {
   return new Proxy(identity, {
     get: (known, key) => {
       if (typeof key !== "string" || key === "then")
         return;
-      if (key === "mod" || key === "program" || key === "device")
+      if (key === "mod" || key === "program" || key === "session" || key === "device")
         return known[key];
       const event = /^(on|before)([A-Z]\w*)$/.exec(key);
       if (event === null)
@@ -4452,10 +4465,7 @@ var conversationMethods = {
   harnesses: "cmod:harnesses",
   start: "cmod:start"
 };
-function harnessOf(task) {
-  return task.harness ?? claudeCodeHarness;
-}
-var sessionFields = { id: true, title: true, color: true, project: true, cwd: true, model: true, parent: true, isHeadless: true, metadata: true, startedAt: true, lastAt: true, forkedFrom: true, isRunning: true, agentType: true, effort: true, contextPercent: true, visitedAt: true, device: true, waitingFor: true, lastTurn: true, openCall: true, restore: true };
+var sessionFields = { id: true, title: true, color: true, project: true, cwd: true, model: true, parent: true, isHeadless: true, metadata: true, startedAt: true, lastAt: true, forkedFrom: true, isRunning: true, agentType: true, effort: true, contextPercent: true, visitedAt: true, device: true, waitingFor: true, lastTurn: true, openCall: true, restore: true, task: true };
 async function usageOf(claude) {
   const [model, usage] = await Promise.all([claude.session.model(), claude.session.usage()]);
   const { tokens, window, percent } = usage.context;
@@ -4488,7 +4498,7 @@ function ownedSession(data) {
 function taskOfChange(change) {
   if (change.type === Message)
     return change.message.task;
-  if (change.type === TaskStart || change.type === TaskEnd)
+  if (change.type === SubagentStart || change.type === SubagentEnd)
     return change.task.id === "" ? change.task.parent : change.task.id;
   if (change.type === TurnStart || change.type === TurnEnd)
     return change.turn.prompt.task;
@@ -4499,7 +4509,7 @@ function taskOfChange(change) {
   return;
 }
 function ownerOfChange(change) {
-  if (change.type === TaskStart || change.type === TaskEnd)
+  if (change.type === SubagentStart || change.type === SubagentEnd)
     return change.task.parent;
   return taskOfChange(change);
 }
@@ -4510,7 +4520,7 @@ function contextOfChange(change) {
     return change.turn.context;
   if (change.type === ContextStart || change.type === ContextEnd)
     return change.context.number;
-  if (change.type === TaskStart || change.type === TaskEnd)
+  if (change.type === SubagentStart || change.type === SubagentEnd)
     return change.task.context;
   return;
 }
@@ -4519,7 +4529,7 @@ function isInScope(scope, session, change, isUnder) {
     return false;
   const task = taskOfChange(change);
   if (scope.isAgent === true)
-    return (change.type === TaskStart || change.type === TaskEnd ? change.task.parent : task) === scope.task;
+    return (change.type === SubagentStart || change.type === SubagentEnd ? change.task.parent : task) === scope.task;
   if (scope.task !== undefined && (task === undefined || !isUnder(task, scope.task)))
     return false;
   if (scope.context !== undefined && (contextOfChange(change) !== scope.context || ownerOfChange(change) !== scope.task))
@@ -4566,8 +4576,8 @@ function createSessionsClient({ name, claude, report, hearChanges, hookOn, route
     Promise.resolve().then(async () => {
       queued.delete(key);
       const heard = (from) => [...from.get(key) ?? []].map(({ event, matcher, options, scope }) => ({ event, matcher: matcher === undefined ? undefined : sentMatcher(matcher), scope, ...options.onFailure === "refuse" ? { onFailure: "refuse" } : {}, ...options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs } }));
-      const tracksTasks = [...listening.get(key) ?? [], ...deciding.get(key) ?? []].some(({ scope }) => scope.task !== undefined || scope.isGoal === true);
-      const subscriptions = [...heard(listening), ...tracksTasks ? [{ event: TaskStart }] : []];
+      const tracksTasks = [...listening.get(key) ?? [], ...deciding.get(key) ?? []].some(({ scope }) => scope.task !== undefined || scope.isEveryAgent === true);
+      const subscriptions = [...heard(listening), ...tracksTasks ? [{ event: SubagentStart }] : []];
       await call(conversationMethods.subscribe, { session: key, subscriptions }).catch((error) => report(`sessions:${key}`, `Hears nothing from session ${key}`, error));
       await call(conversationMethods.watchBefore, { session: key, subscriptions: heard(deciding) }).catch((error) => report(`before:${key}`, `Changes nothing in session ${key}`, error));
     });
@@ -4605,7 +4615,7 @@ function createSessionsClient({ name, claude, report, hearChanges, hookOn, route
     });
   };
   const remember = (session, change) => {
-    if (change.type !== TaskStart)
+    if (change.type !== SubagentStart)
       return;
     parents.get(session)?.set(change.task.id, change.task.parent);
     readingParents.get(session)?.then((tree) => tree.set(change.task.id, change.task.parent), (error) => claude.ui.warn("tasks:read", `${name}: the tasks of ${session} stay unread until the next change: ${messageOf(error)}`));
@@ -4712,7 +4722,7 @@ function createSessionsClient({ name, claude, report, hearChanges, hookOn, route
       turns: async () => (await call(conversationMethods.turns, { ...owned, context: data.number })).map((turn) => turnOf(owned, turn))
     };
   };
-  const taskOf = (session, data) => {
+  const subagentOf = (session, data) => {
     const record = data.isBackground === true ? { session: ownedSession(data) } : { session, task: data.id };
     return {
       id: data.id,
@@ -4727,25 +4737,10 @@ function createSessionsClient({ name, claude, report, hearChanges, hookOn, route
       owner: ownerOf(session, data),
       ...recordPart({ session, task: data.id }),
       search: (text, matcher) => searched({ text, ...record }, matcher),
-      tasks: async () => (await call(conversationMethods.tasks, record)).map((task) => taskOf(record.session, task)),
+      subagents: async () => (await call(conversationMethods.tasks, record)).map((task) => subagentOf(record.session, task)),
       messages: () => messagesFrom(conversationMethods.messages, record)
     };
   };
-  const goalOf = (where) => ({
-    search: (text, matcher) => searched({ text, ...where() }, matcher),
-    ...eventMethods(() => ({ ...where(), isGoal: true }), true),
-    text: async () => (await call(conversationMethods.goal, where())).text,
-    tasks: async () => {
-      const { session = current.id, task } = where();
-      return (await call(conversationMethods.tasks, { session, ...task === undefined ? {} : { task } })).map((each) => taskOf(session, each));
-    },
-    update: async ({ text }) => {
-      if (text.trim() === "")
-        throw new Error(`${name}: a goal needs text.`);
-      const { session = current.id, task } = where();
-      await call(conversationMethods.updateGoal, { session, ...task === undefined ? {} : { task }, text });
-    }
-  });
   const payloadFor = async (session, change) => {
     const scope = { session };
     if (change.type === Message)
@@ -4755,11 +4750,10 @@ function createSessionsClient({ name, claude, report, hearChanges, hookOn, route
     if ("context" in change)
       return contextOf(scope, change.context);
     if ("task" in change)
-      return taskOf(session, change.task);
+      return subagentOf(session, change.task);
     if ("usage" in change)
       return change.usage;
-    const { task } = change.goal;
-    return goalOf(() => ({ session, ...task === undefined ? {} : { task } }));
+    return change.goal;
   };
   const act = (session, action, input, owned) => call(conversationMethods.act, { session: owned?.session ?? session, action, input, ...owned === undefined ? {} : { task: owned.task } });
   const sendHere = async ({ type, text, as }) => {
@@ -4837,13 +4831,15 @@ function createSessionsClient({ name, claude, report, hearChanges, hookOn, route
     const data = Object.defineProperties({}, {
       ...Object.fromEntries(Object.keys(sessionFields).map((key) => [key, field(() => read()[key])])),
       native: field(() => nativeOf(read().harness, read().id)),
+      tools: field(() => read().lists?.tools),
+      agentTypes: field(() => read().lists?.agentTypes),
+      skills: field(() => read().lists?.skills),
       process: field(() => processOf(read())),
       releasePolicy: field(() => withRelease(defaultReleasePolicy, read().release))
     });
     const session = Object.assign(data, {
       search: (text, matcher) => recordPart(scope()).search(text, matcher),
       ...hears ? eventMethods(scope, true) : {},
-      goal: goalOf(where),
       context: async () => {
         const all = await contextsOf();
         const last = all.at(-1);
@@ -4858,6 +4854,29 @@ function createSessionsClient({ name, claude, report, hearChanges, hookOn, route
       },
       turns: turnsOf,
       messages: (options = {}) => messagesFrom(conversationMethods.messages, { ...where(), ...options }),
+      subagents: async () => (await call(conversationMethods.tasks, where())).map((each) => subagentOf(id(), each)),
+      subagent: async (subagentId) => {
+        const found = (await call(conversationMethods.tasks, where())).find((each) => each.id === subagentId);
+        return found === undefined ? undefined : subagentOf(id(), found);
+      },
+      update: async (changes) => {
+        try {
+          updateOf(changes);
+          if (changes.metadata !== undefined)
+            withMetadataEntry(read().metadata, name, changes.metadata);
+        } catch (error) {
+          throw new Error(`${name}: ${messageOf(error)}`);
+        }
+        const told = await act(id(), "update", changes, owned);
+        if (changes.release !== undefined)
+          listed(await call(conversationMethods.session, { session: id() }));
+        if (told === null)
+          return;
+        if (told.session === current.id)
+          redescribe(told);
+        else
+          relist(told);
+      },
       usage: async () => isHere() ? usageOf(claude) : act(id(), "usage", null, owned),
       surfaces: async () => isHere() ? surfacesHere() : act(id(), "surfaces", null, owned),
       async send(message) {
@@ -4933,41 +4952,7 @@ function createSessionsClient({ name, claude, report, hearChanges, hookOn, route
     });
     if (isOwner)
       return session;
-    const startedBy = async (owner, starting) => taskOf(owner, await starting.catch((error) => Promise.reject(new Error(`${name}: ${messageOf(error)}`))));
-    const started = (starting) => startedBy(id(), starting);
-    const named = (task) => task.metadata === undefined ? task : { ...task, metadata: withMetadataEntry({}, name, task.metadata) };
     return Object.assign(session, {
-      startTask: (task) => {
-        if (task.fork !== undefined) {
-          const { fork, ...rest } = task;
-          const isBackground = task.isBackground === true || task.device !== undefined;
-          const forked = { ...fork === true ? rest : { ...rest, at: fork.at }, ...isBackground ? { isBackground: true } : {} };
-          if (isHere() && !isBackground && fork === true)
-            return started(spawnTask(claude, rest, current.id));
-          if (!isHere() && isBackground && current.id !== "")
-            return startedBy(current.id, act(current.id, "forkSession", { ...named(forked), source: id() }));
-          return started(act(id(), "fork", named(forked)));
-        }
-        return started(task.isBackground === true || task.device !== undefined || harnessOf(task) !== claudeCodeHarness ? act(id(), "startBackgroundTask", named(task)) : isHere() ? spawnTask(claude, task) : act(id(), "startTask", task));
-      },
-      update: async (changes) => {
-        try {
-          updateOf(changes);
-          if (changes.metadata !== undefined)
-            withMetadataEntry(read().metadata, name, changes.metadata);
-        } catch (error) {
-          throw new Error(`${name}: ${messageOf(error)}`);
-        }
-        const told = await act(id(), "update", changes);
-        if (changes.release !== undefined)
-          listed(await call(conversationMethods.session, { session: id() }));
-        if (told === null)
-          return;
-        if (told.session === current.id)
-          redescribe(told);
-        else
-          relist(told);
-      },
       delete: async () => {
         await act(id(), "delete", null);
       },
@@ -4976,7 +4961,6 @@ function createSessionsClient({ name, claude, report, hearChanges, hookOn, route
         await act(id(), "compact", options);
         return { runs: isTurning ? "afterTurn" : "now" };
       },
-      mail: (options = {}) => call(conversationMethods.mail, { session: id(), ...options }),
       reloadPlugins: () => act(id(), "reloadPlugins", null),
       reloadSkills: () => act(id(), "reloadSkills", null),
       restart: () => act(id(), "restart", null),
@@ -4986,22 +4970,26 @@ function createSessionsClient({ name, claude, report, hearChanges, hookOn, route
   const ownerOf = (session, data) => {
     const parent = session === current.id ? current : known.get(session);
     const isBackground = data.isBackground === true;
-    return sessionOf(() => ({
-      id: ownedSession(data),
-      title: data.title,
-      project: parent?.project ?? "",
-      ...data.agentType === undefined ? {} : { agentType: data.agentType },
-      model: data.model ?? "",
-      harness: claudeCodeHarness,
-      ...isBackground ? { parent: session } : {},
-      isHeadless: isBackground ? known.get(data.id)?.isHeadless ?? false : parent?.isHeadless ?? false,
-      metadata: (isBackground ? known.get(data.id)?.metadata : undefined) ?? {},
-      cwd: parent?.cwd ?? "",
-      isRunning: data.closedAt === undefined && (isBackground || (parent?.isRunning ?? true)),
-      startedAt: data.openedAt,
-      lastAt: data.closedAt ?? data.openedAt,
-      ...data.forkedFrom === undefined ? {} : { forkedFrom: data.forkedFrom }
-    }), isBackground ? undefined : { session, task: data.id }, true);
+    return sessionOf(() => {
+      const lists = isBackground ? known.get(data.id)?.lists : (session === current.id ? current : known.get(session))?.taskLists?.[data.id];
+      return {
+        id: ownedSession(data),
+        title: data.title,
+        project: parent?.project ?? "",
+        ...data.agentType === undefined ? {} : { agentType: data.agentType },
+        model: data.model ?? "",
+        harness: claudeCodeHarness,
+        ...isBackground ? { parent: session } : {},
+        isHeadless: isBackground ? known.get(data.id)?.isHeadless ?? false : parent?.isHeadless ?? false,
+        metadata: (isBackground ? known.get(data.id)?.metadata : undefined) ?? {},
+        ...lists === undefined ? {} : { lists },
+        cwd: parent?.cwd ?? "",
+        isRunning: data.closedAt === undefined && (isBackground || (parent?.isRunning ?? true)),
+        startedAt: data.openedAt,
+        lastAt: data.closedAt ?? data.openedAt,
+        ...data.forkedFrom === undefined ? {} : { forkedFrom: data.forkedFrom }
+      };
+    }, isBackground ? undefined : { session, task: data.id }, true);
   };
   const processListeners = new Map;
   const processHearers = (method, payload) => [...processListeners.get(method) ?? []].filter(({ matcher, isEveryAgent }) => (payload["task"] === undefined || isEveryAgent) && (matcher === undefined || matches(payload, matcher)));
@@ -5114,8 +5102,9 @@ function createSessionsClient({ name, claude, report, hearChanges, hookOn, route
   };
   const processMethods = () => Object.fromEntries(Object.entries(processEvents).flatMap(([named, event]) => [`on${named}`, ..."before" in event ? [`before${named}`] : []]).map((method) => [method, (...args) => listen(method, args)]));
   const here = sessionOf(() => current);
+  const everyAgent = Object.assign({ search: (text, matcher) => recordPart({ session: current.id }).search(text, matcher) }, eventMethods(() => ({ session: current.id, isEveryAgent: true }), true), { beforeSessionStart: (...args) => listen("beforeSessionStart", args, true) });
   const currentSession = Object.assign(here, processMethods(), {
-    goal: Object.assign(here.goal, { beforeSessionStart: (...args) => listen("beforeSessionStart", args, true) }),
+    agents: everyAgent,
     async scrollTo(message, options) {
       const { deny } = await claude.ui.scroll({ to: { requestId: message.id }, ...options?.block === undefined ? {} : { block: options.block } });
       if (deny !== undefined)
@@ -5258,25 +5247,6 @@ var processFields = {
   TodoComplete: todoOf,
   ReplyDisplay: (input) => ({ replyId: input["message_id"], index: input["index"], isLast: input["final"], text: input["delta"] })
 };
-async function spawnTask(claude, task, forkedFrom) {
-  if (task.title.trim() === "")
-    throw new Error("a task needs a title.");
-  if (task.metadata !== undefined)
-    throw new Error("metadata belongs to a session, so a task with metadata runs as a background session. Add isBackground: true.");
-  const { agentType, model, cwd } = forkedFrom === undefined ? task : { prompt: task.prompt, title: task.title, agentType: forkAgentType };
-  const started = await claude.agent.spawn({
-    prompt: task.prompt,
-    description: task.title,
-    ...agentType === undefined ? {} : { subagentType: agentType },
-    ...model === undefined ? {} : { model },
-    ...cwd === undefined ? {} : { cwd }
-  });
-  if (started.deny !== undefined)
-    throw new Error(`Claude Code refused the task: ${started.deny}`);
-  if (started.agentId === undefined)
-    throw new Error("Claude Code answered without starting a task.");
-  return { id: AgentId.parse(started.agentId), title: task.title, ...forkedFrom === undefined ? { agentType: agentType ?? "general-purpose" } : { forkedFrom }, model: started.model, openedBy: "", openedAt: new Date().toISOString() };
-}
 function processPayloadOf(named, input) {
   const fields = recordOf(input);
   return { ...placementOf(fields), ...defined(processFields[named](fields)) };
@@ -5507,269 +5477,169 @@ function locatingPrograms(claude) {
   };
 }
 
-// node_modules/@cmodjs/core/utils/metadata.js
-class MetadataError extends Error {
-  line;
-  constructor(line, message) {
-    super(`line ${line}: ${message}`);
-    this.line = line;
-  }
-}
-var markdown = ["md", "markdown", "mdx"];
-var hashComments = ["sh", "bash", "zsh", "fish", "py", "rb", "pl", "r", "yaml", "yml", "toml", "ps1", "nu", "tcl", "mk", "conf", "cfg", "env"];
-var slashComments = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "go", "rs", "swift", "kt", "kts", "java", "c", "h", "cc", "cpp", "hpp", "cs", "scala", "dart", "zig", "jsonc", "json5"];
-var dashComments = ["lua", "sql", "hs", "elm"];
-var hashCommentNames = ["Makefile", "Dockerfile", "Brewfile", "Gemfile", "Rakefile", "Justfile", "justfile"];
-var sidecarSuffix = ".meta";
-function formatOf(path, firstLine) {
-  const name = path.slice(path.lastIndexOf("/") + 1);
-  const dot = name.lastIndexOf(".");
-  const extension = dot <= 0 ? "" : name.slice(dot + 1).toLowerCase();
-  if (markdown.includes(extension))
-    return { type: "frontmatter" };
-  if (hashComments.includes(extension) || hashCommentNames.includes(name))
-    return { type: "comment", prefix: "#" };
-  if (slashComments.includes(extension))
-    return { type: "comment", prefix: "//" };
-  if (dashComments.includes(extension))
-    return { type: "comment", prefix: "--" };
-  if (extension === "" && firstLine?.startsWith("#!") === true)
-    return { type: "comment", prefix: "#" };
-  return { type: "sidecar" };
-}
-function readMetadata(text, format) {
-  const lines = text.split(`
-`);
-  if (format.type === "comment") {
-    const region = commentRegion(lines, format.prefix);
-    return { metadata: region === undefined ? {} : asRecord(mapEntries(region.lines, region.start + 2, 0)) };
-  }
-  const region = format.type === "frontmatter" ? frontmatterRegion(lines) : { start: -1, end: lines.length, lines };
-  if (region === undefined)
-    return { metadata: {} };
-  const block = metadataBlock(region);
-  const name = format.type === "frontmatter" ? topLevelScalar(region, "name") : undefined;
-  return { metadata: block === undefined ? {} : asRecord(block.entries), ...name === undefined ? {} : { name } };
-}
-function writeMetadata(text, format, metadata) {
-  const lines = text.split(`
-`);
-  const entries = Object.entries(metadata);
-  if (format.type === "comment") {
-    const { prefix } = format;
-    const block = entries.length === 0 ? [] : [`${prefix} /// metadata`, ...entries.map(([key, value]) => `${prefix} ${scalar(key)}: ${scalar(value)}`), `${prefix} ///`];
-    const region = commentRegion(lines, prefix);
-    if (region !== undefined)
-      return [...lines.slice(0, region.start), ...block, ...lines.slice(region.end + 1)].join(`
-`);
-    if (block.length === 0)
-      return text;
-    const at = lines[0]?.startsWith("#!") === true ? 1 : 0;
-    return [...lines.slice(0, at), ...block, ...lines.slice(at)].join(`
-`);
-  }
-  const map = entries.length === 0 ? [] : ["metadata:", ...entries.map(([key, value]) => `  ${scalar(key)}: ${scalar(value)}`)];
-  if (format.type === "sidecar") {
-    const block = metadataBlock({ start: -1, end: lines.length, lines });
-    const rest = block === undefined ? lines : [...lines.slice(0, block.start), ...lines.slice(block.end)];
-    const kept = rest.join(`
-`).trim();
-    return [...kept === "" ? [] : [kept], ...map].join(`
-`) + (map.length === 0 && kept === "" ? "" : `
-`);
-  }
-  const region = frontmatterRegion(lines);
-  if (region === undefined)
-    return map.length === 0 ? text : ["---", ...map, "---", ...lines].join(`
-`);
-  const block = metadataBlock(region);
-  const inner = block === undefined ? [...region.lines, ...map] : [...lines.slice(region.start + 1, block.start), ...map, ...lines.slice(block.end, region.end)];
-  if (inner.every((line) => line.trim() === ""))
-    return lines.slice(region.end + 1).join(`
-`);
-  return [...lines.slice(0, region.start + 1), ...inner, ...lines.slice(region.end)].join(`
-`);
-}
-function frontmatterRegion(lines) {
-  if (lines[0]?.replace(/^\uFEFF/, "").trimEnd() !== "---")
-    return;
-  const end = lines.findIndex((line, index) => index > 0 && line.trimEnd() === "---");
-  if (end === -1)
-    throw new MetadataError(1, "the frontmatter starts with --- and never ends. Close it with a --- line.");
-  return { start: 0, end, lines: lines.slice(1, end) };
-}
-function commentRegion(lines, prefix) {
-  const start = lines.findIndex((line) => line.trimEnd() === `${prefix} /// metadata`);
-  if (start === -1)
-    return;
-  const content = [];
-  for (let index = start + 1;index < lines.length; index += 1) {
-    const line = (lines[index] ?? "").trimEnd();
-    if (line === `${prefix} ///`)
-      return { start, end: index, lines: content };
-    if (line !== prefix && !line.startsWith(`${prefix} `))
-      break;
-    content.push(line.slice(prefix.length + 1));
-  }
-  throw new MetadataError(start + 1, `the metadata block never ends. Close it with a "${prefix} ///" line.`);
-}
-function metadataBlock(region) {
-  const at = region.lines.findIndex((line) => /^metadata\s*:/.test(line));
-  if (at === -1)
-    return;
-  const lineNumber = region.start + 2 + at;
-  const rest = withoutComment((region.lines[at] ?? "").replace(/^metadata\s*:/, "")).trim();
-  const start = region.start + 1 + at;
-  if (rest.startsWith("{"))
-    return { start, end: start + 1, entries: flowEntries(rest, lineNumber) };
-  if (rest !== "")
-    throw new MetadataError(lineNumber, "metadata holds a single value. Write a map of names to text, such as metadata: { mymod.key: value }.");
-  let index = at + 1;
-  while (index < region.lines.length && (/^\s/.test(region.lines[index] ?? "") || (region.lines[index] ?? "").trim() === ""))
-    index += 1;
-  while (index > at + 1 && (region.lines[index - 1] ?? "").trim() === "")
-    index -= 1;
-  const children = region.lines.slice(at + 1, index);
-  return { start, end: region.start + 1 + index, entries: mapEntries(children, lineNumber + 1, indentOf(children)) };
-}
-function indentOf(lines) {
-  const first = lines.find((line) => line.trim() !== "" && !line.trim().startsWith("#"));
-  return first === undefined ? 0 : /^\s*/.exec(first)?.[0].length ?? 0;
-}
-function mapEntries(lines, firstLine, indent) {
-  const entries = [];
-  lines.forEach((raw, index) => {
-    const lineNumber = firstLine + index;
-    const line = withoutComment(raw);
-    if (line.trim() === "")
-      return;
-    const depth = /^\s*/.exec(line)?.[0].length ?? 0;
-    if (depth !== indent)
-      throw new MetadataError(lineNumber, "a metadata value holds a list or a map. Each value is one line of text, and a list is one space-separated text.");
-    const body = line.trim();
-    if (body.startsWith("- "))
-      throw new MetadataError(lineNumber, "metadata holds a list. Write a map of names to text, and a list as one space-separated text.");
-    entries.push(entryOf(body, lineNumber));
-  });
-  return entries;
-}
-function flowEntries(text, lineNumber) {
-  if (!text.endsWith("}"))
-    throw new MetadataError(lineNumber, "the metadata map starts with { and does not end on the same line. Close it with }, or write one entry per line.");
-  const body = text.slice(1, -1).trim();
-  if (body === "")
-    return [];
-  return splitOutsideQuotes(body, ",", lineNumber).map((part) => part.trim()).filter((part) => part !== "").map((part) => entryOf(part, lineNumber));
-}
-function entryOf(text, lineNumber) {
-  const [keyText, ...rest] = splitOutsideQuotes(text, ":", lineNumber, true);
-  if (keyText === undefined || rest.length === 0)
-    throw new MetadataError(lineNumber, `"${text}" has no ":". Write each entry as name: value.`);
-  const valueText = rest.join(":").trim();
-  if (valueText.startsWith("{") || valueText.startsWith("[") || valueText === "|" || valueText === ">")
-    throw new MetadataError(lineNumber, `${keyText.trim()} holds a list or a map. Each value is one line of text, and a list is one space-separated text.`);
-  return { key: unquoted(keyText.trim(), lineNumber), value: unquoted(valueText, lineNumber) };
-}
-function splitOutsideQuotes(text, separator, lineNumber, needsSpace = false) {
-  const parts = [];
-  let quote;
-  let current = "";
-  for (let index = 0;index < text.length; index += 1) {
-    const char = text[index];
-    if (quote !== undefined) {
-      current += char;
-      if (char === "\\" && quote === '"') {
-        current += text[index + 1] ?? "";
-        index += 1;
-      } else if (char === quote)
-        quote = undefined;
-      continue;
+// node_modules/@cmodjs/core/runtime/listing.js
+var fileKinds = ["agents", "skills"];
+var globOf = { agents: "**/*.md", skills: "*/SKILL.md" };
+var nameOf = (kind, { path, name }) => {
+  if (name !== undefined)
+    return name;
+  const parts = path.split("/");
+  return kind === "agents" ? (parts.at(-1) ?? "").replace(/\.md$/, "") : parts.at(-2) ?? "";
+};
+function createListing({ claude, files, places, watches, run, report }) {
+  const listeners = { tools: new Set, agents: new Set, skills: new Set };
+  const watching = {};
+  const watchQueue = {};
+  const pending = new Set;
+  const developedRoots = async () => {
+    const listed = await claude.fs.read(developmentPath(await cmodStore(claude), await claude.session.id())).catch(ifMissing(undefined));
+    const { pluginDirs } = listed === undefined ? {} : JSON.parse(listed);
+    const folders = Array.isArray(pluginDirs) ? pluginDirs.filter((folder) => typeof folder === "string") : [];
+    return Promise.all(folders.map(async (folder) => [JSON.parse(await claude.fs.read(`${folder}/.claude-plugin/plugin.json`)).name, folder]));
+  };
+  const pluginRoots = async () => {
+    const roots = new Map([[claude.plugin.name, claude.plugin.root], ...await developedRoots()]);
+    if (places.configRoot === undefined)
+      return roots;
+    const text = await claude.fs.read(`${places.configRoot}/plugins/installed_plugins.json`).catch(ifMissing(""));
+    const installed = text === "" ? {} : JSON.parse(text);
+    for (const [id, copies] of Object.entries(installed.plugins ?? {})) {
+      const name = id.replace(/@[^@]*$/, "");
+      const copy = copies[0];
+      if (!roots.has(name) && copy !== undefined)
+        roots.set(name, copy.installPath);
     }
-    const before = current.trimEnd().at(-1);
-    if ((char === '"' || char === "'") && (before === undefined || before === ":"))
-      quote = char;
-    const next = text[index + 1];
-    if (char === separator && (!needsSpace || next === undefined || next === " " || next === "\t")) {
-      parts.push(current);
-      current = "";
-      if (needsSpace) {
-        parts.push(text.slice(index + 1));
-        return parts;
+    return roots;
+  };
+  const foldersOf = async (kind) => [
+    ...places.configRoot === undefined ? [] : [{ source: "userSettings", folder: `${places.configRoot}/${kind}` }],
+    { source: "projectSettings", folder: `${places.projectRoot()}/.claude/${kind}` },
+    ...[...await pluginRoots()].map(([plugin, root]) => ({ source: "plugin", plugin, folder: `${root}/${kind}` }))
+  ];
+  const defined = async (kind) => {
+    const folders = await foldersOf(kind);
+    const found = await files.find(folders.map(({ folder }) => `${folder}/${globOf[kind]}`));
+    return (source, plugin, name) => {
+      const scope = folders.find((each) => each.source === source && each.plugin === plugin);
+      return scope === undefined ? undefined : found.find((match) => match.path.startsWith(`${scope.folder}/`) && nameOf(kind, match) === name);
+    };
+  };
+  const usage = async () => (await claude.session.usage({ breakdown: "summary" })).context.breakdown;
+  const notify = (kind) => {
+    if (pending.has(kind))
+      return;
+    pending.add(kind);
+    claude.clock.after(0, () => {
+      pending.delete(kind);
+      for (const listener of listeners[kind]) {
+        Promise.resolve().then(() => run(listener)).catch((error) => report({ id: `${kind}:onChange`, message: `The ${kind}.onChange listener failed`, error }));
       }
-      continue;
+    });
+  };
+  const watchFolders = (kind) => {
+    watchQueue[kind] = (watchQueue[kind] ?? Promise.resolve()).then(async () => {
+      watching[kind]?.remove();
+      watching[kind] = undefined;
+      if (listeners[kind].size === 0)
+        return;
+      const folders = await foldersOf(kind);
+      if (listeners[kind].size > 0)
+        watching[kind] = watches.add(folders.map(({ folder }) => `${folder}/${globOf[kind]}`), () => notify(kind));
+    }).catch((error) => report({ id: `${kind}:onChange`, message: `Could not watch the ${kind} files`, error }));
+  };
+  const subscribe = (kind, listener) => {
+    listeners[kind].add(listener);
+    if (kind !== "tools" && listeners[kind].size === 1)
+      watchFolders(kind);
+    return {
+      remove() {
+        listeners[kind].delete(listener);
+        if (kind !== "tools" && listeners[kind].size === 0)
+          watchFolders(kind);
+      }
+    };
+  };
+  return {
+    tools: {
+      list: async () => (await claude.tool.list()).map(({ name, description, inputSchema }) => ({ name, description, ...inputSchema === undefined ? {} : { inputSchema } })),
+      onChange: (listener) => subscribe("tools", listener)
+    },
+    agents: {
+      async list() {
+        const [breakdown, find] = await Promise.all([usage(), defined("agents")]);
+        return (breakdown?.agents ?? []).map(({ agentType, source }) => {
+          const colon = source === "plugin" ? agentType.indexOf(":") : -1;
+          const match = find(source, colon === -1 ? undefined : agentType.slice(0, colon), colon === -1 ? agentType : agentType.slice(colon + 1));
+          return {
+            name: agentType,
+            description: match?.description ?? "",
+            ...match === undefined ? {} : { path: match.path },
+            metadata: match?.metadata ?? {},
+            ...match?.error === undefined ? {} : { error: match.error }
+          };
+        });
+      },
+      onChange: (listener) => subscribe("agents", listener)
+    },
+    skills: {
+      async list() {
+        const [breakdown, find] = await Promise.all([usage(), defined("skills")]);
+        return (breakdown?.skills?.skillFrontmatter ?? []).flatMap(({ name, source, pluginName }) => {
+          const match = find(source, pluginName, pluginName !== undefined && name.startsWith(`${pluginName}:`) ? name.slice(pluginName.length + 1) : name);
+          if (match === undefined)
+            return [];
+          return [{ name, description: match.description ?? "", path: match.path, metadata: match.metadata, ...match.error === undefined ? {} : { error: match.error } }];
+        });
+      },
+      onChange: (listener) => subscribe("skills", listener)
+    },
+    changed() {
+      for (const kind of fileKinds)
+        if (listeners[kind].size > 0)
+          watchFolders(kind);
+      for (const kind of Object.keys(listeners))
+        if (listeners[kind].size > 0)
+          notify(kind);
     }
-    current += char;
-  }
-  if (quote !== undefined)
-    throw new MetadataError(lineNumber, `a ${quote === '"' ? "double" : "single"} quote never closes.`);
-  parts.push(current);
-  return parts;
+  };
 }
-function withoutComment(line) {
-  let quote;
-  for (let index = 0;index < line.length; index += 1) {
-    const char = line[index];
-    if (quote !== undefined) {
-      if (char === "\\" && quote === '"')
-        index += 1;
-      else if (char === quote)
-        quote = undefined;
-      continue;
-    }
-    if (char === '"' || char === "'")
-      quote = char;
-    if (char === "#" && (index === 0 || /\s/.test(line[index - 1] ?? "")))
-      return line.slice(0, index);
-  }
-  return line;
-}
-function unquoted(text, lineNumber) {
-  if (text.startsWith('"')) {
-    if (!text.endsWith('"') || text.length < 2)
-      throw new MetadataError(lineNumber, `${text} opens a double quote that never closes.`);
-    try {
-      return JSON.parse(text);
-    } catch (error) {
-      if (!(error instanceof SyntaxError))
-        throw error;
-      throw new MetadataError(lineNumber, `${text} is not a double-quoted text. Escape a " inside it as \\".`);
-    }
-  }
-  if (text.startsWith("'")) {
-    if (!text.endsWith("'") || text.length < 2)
-      throw new MetadataError(lineNumber, `${text} opens a single quote that never closes.`);
-    return text.slice(1, -1).replaceAll("''", "'");
-  }
-  return text;
-}
-function topLevelScalar(region, key) {
-  const at = region.lines.findIndex((line) => line.startsWith(`${key}:`));
-  if (at === -1)
-    return;
-  const text = withoutComment((region.lines[at] ?? "").slice(key.length + 1)).trim();
-  if (text === "")
-    return;
-  try {
-    return unquoted(text, region.start + 2 + at);
-  } catch (error) {
-    if (error instanceof MetadataError)
-      return;
-    throw error;
-  }
-}
-function asRecord(entries) {
-  return Object.freeze(Object.fromEntries(entries.map(({ key, value }) => [key, value])));
-}
-var plain = /^[A-Za-z0-9_./+~$%^()=\\][^#]*$/;
-var special = /^(true|false|yes|no|on|off|null|~|[-+]?(\d[\d_]*)?\.?\d+([eE][-+]?\d+)?|0x[0-9a-fA-F]+|\.inf|\.nan)$/i;
-function scalar(text) {
-  const isPlain = plain.test(text) && text === text.trim() && !text.includes(": ") && !text.endsWith(":") && !text.includes(" #") && !special.test(text) && !/["',{}[\]]/.test(text);
-  return isPlain ? text : JSON.stringify(text);
+
+// node_modules/@cmodjs/core/runtime/board.js
+function createModBoard({ served, session }) {
+  const proof = ({ epoch, token }) => ({ epoch, token });
+  return {
+    post: async (channel, input) => served().post(await session(), channel, input),
+    reply: async (id, input) => served().reply(await session(), id, input),
+    edit: async (id, text, options) => served().edit(await session(), id, text, options),
+    label: async (id, change) => served().label(await session(), id, change),
+    react: async (id, emoji, options) => served().react(await session(), id, emoji, options),
+    schedule: async (target, input) => served().schedule(await session(), target, input),
+    thread: async (id, range) => served().thread(await session(), id, range),
+    threads: async (query) => served().threads(await session(), query),
+    tasks: {
+      create: async (target, input) => served().tasksCreate(await session(), target, input),
+      list: async (query) => served().tasksList(await session(), query),
+      claim: async (target, options) => served().tasksClaim(await session(), target, options),
+      renew: async (claim, lease) => served().tasksRenew(await session(), claim.task.id, proof(claim), lease),
+      complete: async (claim, result) => served().tasksComplete(await session(), claim.task.id, proof(claim), result),
+      fail: async (claim, reason) => served().tasksFail(await session(), claim.task.id, proof(claim), reason),
+      block: async (target, reason, options) => typeof target === "string" ? served().tasksBlock(await session(), target, reason, options) : served().tasksBlock(await session(), target.task.id, reason, { ...options, proof: proof(target) }),
+      unblock: async (id) => served().tasksUnblock(await session(), id),
+      cancel: async (id, reason) => served().tasksCancel(await session(), id, reason),
+      assign: async (id, actor) => served().tasksAssign(await session(), id, actor)
+    },
+    inbox: {
+      items: async (query) => served().inboxItems(await session(), query),
+      mark: async (id, options) => served().inboxMark(await session(), id, options),
+      snooze: async (id, until) => served().inboxSnooze(await session(), id, until),
+      follow: async (target) => served().inboxFollow(await session(), target)
+    },
+    poll: async (query) => served().poll(await session(), query)
+  };
 }
 
 // node_modules/@cmodjs/core/runtime/metadata.js
-var skippedFolders = [".git", "node_modules"];
-var ownKey = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+var updateTries = 5;
 function resolvedPath(path, places) {
   const configured = /^~\/\.claude(?=\/|$)/.exec(path);
   if (configured !== null && places.configRoot !== undefined)
@@ -5782,140 +5652,58 @@ function resolvedPath(path, places) {
   }
   return path.startsWith("/") ? ve(path) : ve(places.projectRoot(), path);
 }
-function createModFiles({ name, claude, places, report }) {
-  const prefix = `${name}.`;
-  const cache = new Map;
+function createModFiles({ name, served, places, report }) {
   const logged = new Set;
-  const own = (all) => Object.freeze(Object.fromEntries(Object.entries(all).flatMap(([key, value]) => key.startsWith(prefix) ? [[key.slice(prefix.length), value]] : [])));
-  const locate = async (path) => {
-    const stat = await claude.fs.stat(path, { resolve: true });
-    if (stat.kind !== "file")
-      throw new Error(`${path} is not a file, so it holds no metadata.`);
-    const realPath = stat.realPath ?? path;
-    const extensionless = !realPath.slice(realPath.lastIndexOf("/") + 1).includes(".");
-    const firstLine = extensionless ? (await claude.fs.read(realPath)).split(`
-`, 1)[0] : undefined;
-    const format = formatOf(realPath, firstLine);
-    const holder = format.type === "sidecar" ? `${realPath}${sidecarSuffix}` : realPath;
-    const sidecar = format.type === "sidecar" ? await claude.fs.stat(holder).catch(ifMissing(undefined)) : undefined;
-    return { realPath, format, holder, signature: `${stat.mtimeMs}:${stat.size}:${sidecar?.kind === "file" ? `${sidecar.mtimeMs}:${sidecar.size}` : ""}` };
-  };
-  const textOf = async (holder) => (await claude.fs.stat(holder).catch(ifMissing(undefined)))?.kind === "file" ? claude.fs.read(holder) : "";
-  const skipped = (path, value) => (error) => {
-    if (isMissing(error))
-      return value;
-    const reason = `${name}: fs.find skipped ${path}: ${messageOf(error)}`;
-    if (!logged.has(reason))
-      claude.ui.warn("fs:find", reason);
-    logged.add(reason);
-    return value;
-  };
-  const readEntry = async (path) => {
-    const located = await locate(path);
-    const cached = cache.get(path);
-    if (cached?.signature === located.signature)
-      return cached.read;
-    let read;
-    try {
-      const { metadata, name: declared } = readMetadata(await textOf(located.holder), located.format);
-      read = { metadata, ...declared === undefined ? {} : { name: declared } };
-    } catch (error) {
-      if (!(error instanceof MetadataError))
-        throw error;
-      const failure = `${located.holder} ${error.message}`;
-      read = { metadata: {}, error: failure };
-      if (!logged.has(failure))
-        report({ id: `metadata:${located.holder}`, message: `Skips the metadata of ${located.holder}`, description: failure });
-      logged.add(failure);
-    }
-    cache.set(path, { signature: located.signature, read });
-    return read;
-  };
-  const matchesOf = async (pattern) => {
-    const absolute = resolvedPath(pattern, places);
-    const scanned = $s.scan(absolute);
-    if (!scanned.isGlob)
-      return (await claude.fs.stat(absolute).catch(skipped(absolute, undefined)))?.kind === "file" ? [absolute] : [];
-    const isMatch = $s(absolute, { dot: true });
-    const entersSkipped = skippedFolders.filter((folder) => scanned.glob.split("/").includes(folder));
-    const maxDepth = scanned.glob.includes("**") ? Number.POSITIVE_INFINITY : scanned.glob.split("/").length;
-    const found = [];
-    const visited = new Set;
-    const walk = async (folder, depth) => {
-      const real = (await claude.fs.stat(folder, { resolve: true }).catch(skipped(folder, undefined)))?.realPath ?? folder;
-      if (visited.has(real))
-        return;
-      visited.add(real);
-      const entries = await claude.fs.list(folder).catch(skipped(folder, []));
-      await Promise.all(entries.map(async (entry) => {
-        const path = `${folder}/${entry.name}`;
-        const kind = entry.isLink === true ? (await claude.fs.stat(path).catch(skipped(path, undefined)))?.kind : entry.kind;
-        if (kind === "file" && isMatch(path))
-          found.push(path);
-        if (kind !== "dir" || depth + 1 >= maxDepth)
-          return;
-        if (skippedFolders.includes(entry.name) && !entersSkipped.includes(entry.name))
-          return;
-        await walk(path, depth + 1);
-      }));
-    };
-    const base = scanned.base === "" ? "/" : scanned.base;
-    if ((await claude.fs.stat(base).catch(skipped(base, undefined)))?.kind === "dir")
-      await walk(base, 0);
-    return found;
+  const ownOf = (metadata) => {
+    const own = metadata[name];
+    return isEntries(own) ? own : {};
   };
   return {
     async find(glob) {
-      const patterns = typeof glob === "string" ? [glob] : glob;
-      const paths = [...new Set((await Promise.all(patterns.map(matchesOf))).flat())].sort();
-      const kept = paths.filter((path) => !(path.endsWith(sidecarSuffix) && paths.includes(path.slice(0, -sidecarSuffix.length))));
-      return Promise.all(kept.map(async (path) => {
-        const read = await readEntry(path).catch((error) => ({ metadata: {}, error: `${path} ${messageOf(error)}` }));
-        return { path, ...read.name === undefined ? {} : { name: read.name }, metadata: own(read.metadata), ...read.error === undefined ? {} : { error: read.error } };
-      }));
+      const patterns = (typeof glob === "string" ? [glob] : glob).map((pattern) => resolvedPath(pattern, places));
+      const found = await served().find([...patterns]);
+      return found.map(({ path, name: declared, description, body, metadata, data, error, errorLine }) => {
+        if (error !== undefined && errorLine !== undefined && !logged.has(error))
+          report({ id: `metadata:${path}`, message: `Skips the metadata of ${path}`, description: error });
+        if (error !== undefined)
+          logged.add(error);
+        return {
+          path,
+          ...declared === undefined ? {} : { name: declared },
+          ...description === undefined ? {} : { description },
+          ...body === undefined ? {} : { body },
+          metadata: ownOf(metadata),
+          data,
+          ...error === undefined ? {} : { error }
+        };
+      });
     },
     async read(path) {
-      const read = await readEntry(resolvedPath(path, places));
-      if (read.error !== undefined)
-        throw new Error(`${name}: ${read.error}`);
-      return own(read.metadata);
+      const { metadata } = await served().read(resolvedPath(path, places)).catch((error) => {
+        throw new Error(`${name}: ${messageOf(error)}`, { cause: error });
+      });
+      return ownOf(metadata);
     },
     async update(path, change) {
       const given = resolvedPath(path, places);
-      const located = await locate(given);
-      const text = await textOf(located.holder);
-      let all;
-      try {
-        all = readMetadata(text, located.format).metadata;
-      } catch (error) {
-        throw new Error(`${name}: ${located.holder} ${messageOf(error)}`, { cause: error });
+      for (let tries = 1;tries <= updateTries; tries += 1) {
+        const { metadata, signature } = await served().read(given).catch((error) => {
+          throw new Error(`${name}: ${messageOf(error)}`, { cause: error });
+        });
+        const kept = metadata[name];
+        const next = change(kept === undefined ? undefined : structuredClone(kept));
+        if (JSON.stringify(next) === JSON.stringify(kept))
+          return;
+        const { isWritten } = await served().write(given, name, next === undefined ? null : JSON.parse(JSON.stringify(next)), signature);
+        if (isWritten)
+          return;
       }
-      const edited = { ...own(all) };
-      change(edited);
-      for (const [key, value] of Object.entries(edited)) {
-        if (!ownKey.test(key))
-          throw new Error(`${name}: the metadata key "${key}" is not a name. Use letters, digits, "_", ".", and "-".`);
-        if (typeof value !== "string")
-          throw new Error(`${name}: the metadata key "${key}" holds ${JSON.stringify(value)}. Each value is text, and a list is one space-separated text.`);
-        if (value.includes(`
-`))
-          throw new Error(`${name}: the metadata key "${key}" holds a line break. Each value is one line of text.`);
-      }
-      const next = {};
-      for (const [key, value] of Object.entries(all)) {
-        if (!key.startsWith(prefix))
-          next[key] = value;
-        else if (Object.hasOwn(edited, key.slice(prefix.length)))
-          next[key] = edited[key.slice(prefix.length)];
-      }
-      for (const [key, value] of Object.entries(edited))
-        next[`${prefix}${key}`] = value;
-      if (JSON.stringify(next) === JSON.stringify(all))
-        return;
-      await claude.fs.write(located.holder, writeMetadata(text, located.format, next));
-      cache.delete(given);
+      throw new Error(`${name}: ${given} changed ${updateTries} times while ${name} updated its metadata, so ${name} left it as it was.`);
     }
   };
+}
+function isEntries(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 // node_modules/@cmodjs/core/options.js
@@ -6205,7 +5993,7 @@ var modComponents = ["AbovePrompt", "Pane", ...new Set(Object.values(components)
 function componentOf(kind) {
   return typeof kind === "string" && Object.hasOwn(components, kind) ? components[kind] : undefined;
 }
-function nameOf(kind) {
+function nameOf2(kind) {
   return typeof kind === "string" ? `${kind.charAt(0).toUpperCase()}${kind.slice(1)}` : kind.name;
 }
 
@@ -6780,7 +6568,7 @@ function createUi({ name, claude, router, report, announce, mod, borrowed, nextD
     const component = componentOf(kind);
     if (markdown === undefined && component === undefined)
       throw new Error(`${name}: ${String(kind)} is not a kind styles.add draws, such as ToolCall or CodeBlock.`);
-    const feature = `the style of ${nameOf(kind)}`;
+    const feature = `the style of ${nameOf2(kind)}`;
     if (styles.has(feature))
       throw new Error(`${name}: ${feature} is already added. Add one style per kind.`);
     styles.add(feature);
@@ -6794,12 +6582,12 @@ function createUi({ name, claude, router, report, announce, mod, borrowed, nextD
       claude.ui.invalidate("ui.render");
     };
     if (markdown !== undefined) {
-      markdownRenders.set(markdown.markdown, { Component, log: logOnce(`${nameOf(kind)} style`) });
+      markdownRenders.set(markdown.markdown, { Component, log: logOnce(`${nameOf2(kind)} style`) });
       routeMarkdown(markdown.createReader);
       send({ parts: partList() });
       return { kind, remove: stop() };
     }
-    const log = logOnce(`${nameOf(kind)} style`);
+    const log = logOnce(`${nameOf2(kind)} style`);
     const drawing = router.add("ui.render", async (e, next) => {
       if (e.component !== component)
         return next(e);
@@ -7824,26 +7612,35 @@ function createWatches(claude, report) {
     const stamps = new Map;
     const missing = new Set;
     const skipped = ticks % missingEvery === 0 ? new Set : watch.missing;
-    const visit = async (path) => {
+    const visit = async (path, isMatch, depthLeft) => {
       const stat = await claude.fs.stat(path).catch(ifMissing(undefined));
       if (stat === undefined)
         return;
       if (stat.kind !== "dir") {
+        if (!isMatch(path))
+          return;
         if (stamps.size === watchedFiles)
           throw new Error(`fs.onChange watches at most ${watchedFiles} files, and ${paths.join(", ")} holds more, so it stopped. Watch a smaller folder.`);
         return void stamps.set(path, stat.mtimeMs);
       }
+      if (depthLeft === 0)
+        return;
       for (const entry of await claude.fs.list(path).catch(ifMissing([])))
-        await visit(`${path}/${entry.name}`);
+        await visit(`${path}/${entry.name}`, isMatch, depthLeft - 1);
     };
     for (const path of paths) {
-      if (skipped.has(path)) {
-        missing.add(path);
+      const scanned = $s.scan(path);
+      const base = scanned.isGlob ? scanned.base : path;
+      if (skipped.has(base)) {
+        missing.add(base);
         continue;
       }
-      await visit(path);
-      if (![...stamps.keys()].some((seen) => seen === path || seen.startsWith(`${path}/`)))
-        missing.add(path);
+      if (scanned.isGlob)
+        await visit(base, $s(path, { dot: true }), scanned.glob.includes("**") ? Number.POSITIVE_INFINITY : scanned.glob.split("/").length);
+      else
+        await visit(path, () => true, Number.POSITIVE_INFINITY);
+      if (![...stamps.keys()].some((seen) => seen === base || seen.startsWith(`${base}/`)))
+        missing.add(base);
     }
     watch.missing = missing;
     return stamps;
@@ -8772,7 +8569,6 @@ async function createMod(definition, runtime) {
   const [session, root, startCwd, home, configHome, cacheHome] = await Promise.all([claude.session.id().then(SessionId.parse), claude.session.root(), claude.session.cwd(), claude.env.home(), claude.env.configHome(), claude.env.cacheHome()]);
   const configRoot = configHome ?? (home === undefined ? undefined : `${home}/.claude`);
   const places = { home, configRoot, projectRoot: () => modState.root };
-  const files = createModFiles({ name: definition.name, claude, places, report });
   let cwd = startCwd;
   let loadedCwd = startCwd;
   let staleCwd;
@@ -8794,6 +8590,7 @@ async function createMod(definition, runtime) {
     report: (error) => report({ id: "interfaces", message: "A provider listener failed", error })
   });
   const area = createUi({ name: definition.name, claude, router, report, announce, mod: () => mod, borrowed, nextDraw: runtime.nextDraw, provided: () => provided.provided() });
+  const files = createModFiles({ name: definition.name, served: () => provided.serveProvider(filesInterface), places, report });
   const askParent = async () => {
     if (definition.name === cmodPluginName)
       return;
@@ -8834,6 +8631,21 @@ async function createMod(definition, runtime) {
   });
   let followed;
   const watches = createWatches(claude, report);
+  const listing = createListing({
+    claude,
+    files,
+    places,
+    watches,
+    run: (listener) => {
+      bind(imports);
+      return listener();
+    },
+    report
+  });
+  router.add("tool.list", (e, next) => {
+    listing.changed();
+    return next(e);
+  });
   const followFolders = (project, folder) => {
     if (followed === undefined)
       return;
@@ -8877,6 +8689,9 @@ async function createMod(definition, runtime) {
       beforeRun: (...args) => client.listen("beforeRun", args),
       onRun: (...args) => client.listen("onRun", args)
     },
+    tools: listing.tools,
+    agents: listing.agents,
+    skills: listing.skills,
     config: {
       list: async () => (await claude.config.list()).map(({ key, label, description, kind, value, options, provider, isLocked }) => ({
         key,
@@ -8942,6 +8757,7 @@ async function createMod(definition, runtime) {
         await toaster.copy(text);
       }
     },
+    board: createModBoard({ served: () => provided.serveProvider(boardInterface), session: () => claude.session.id() }),
     mods: {
       isLoaded: async (name) => await claude.cmod.call({ to: cmodPluginName, method: loadedMethod, input: { name } }) === true
     },
@@ -9348,7 +9164,7 @@ async function startMod($, eventInput, passOn) {
       root: () => $.session.root(),
       cwd: () => $.session.cwd(),
       model: () => $.session.model(),
-      usage: () => $.session.usage(),
+      usage: (args) => $.session.usage(args),
       surfaces: () => $.session.surfaces(),
       isInteractive: async () => eventInput.isInteractive,
       version: async () => (await $.session.version()).version,
@@ -9361,10 +9177,11 @@ async function startMod($, eventInput, passOn) {
     turn: { abort: (args) => $.turn.abort(args) },
     model: { complete: (request, options) => $.model.complete(request, options) },
     command: { register: (command) => $.command.register(command), list: () => $.command.list(), run: (args) => $.command.run(args) },
-    tool: { register: (tool) => $.tool.register(tool), call: (input) => $.tool.call(input) },
+    tool: { register: (tool) => $.tool.register(tool), list: () => $.tool.list(), call: (input) => $.tool.call(input) },
     agent: {
       list: () => $.agent.list(),
-      spawn: (args) => $.agent.spawn(args)
+      spawn: (args) => $.agent.spawn(args),
+      call: (args, options) => $.agent.call(args, options)
     },
     env: {
       home: () => $.env.get("HOME"),
@@ -9439,6 +9256,7 @@ function registerHooks(addHook, definition, options, serve) {
   addHook("classic.WorktreeCreate", routeToMod).catch(routeFailure);
   addHook("classic.WorktreeRemove", routeToMod).catch(routeFailure);
   addHook("tool.call", routeToMod).catch(routeFailure);
+  addHook("tool.list", routeToMod).catch(routeFailure);
   addHook("prompt.submit", routeToMod).catch(routeFailure);
   addHook("prompt.context", routeToMod).catch(routeFailure);
   addHook("command.run", routeToMod).catch(routeFailure);
@@ -9510,6 +9328,7 @@ var backoffSeconds = [1, 2, 4, 8, 16];
 var leaseCheckMs = 5000;
 var staleMs = 15000;
 var retryWithinMs = 1000;
+var provideWithinMs = 60000;
 function program(options) {
   const { command, environment, singleInstance = false, isService = false, isWebApp = false, processType } = options;
   return ({ mod, announce, reserveName }) => {
@@ -9542,12 +9361,35 @@ function program(options) {
     let isWatching = false;
     let instance;
     let leaseCheck;
-    const spawn = (isOwnService) => {
+    let development;
+    const isSharedProcess = isService && mod.name === cmodPluginName;
+    const developmentSession = () => development ??= (async () => {
+      if (isSharedProcess)
+        return;
+      const session = await claude.session.id();
+      const listed = await claude.fs.read(developmentPath(await cmodStore(claude), session)).catch(ifMissing(undefined));
+      if (listed === undefined)
+        return;
+      const { pluginDirs } = JSON.parse(listed);
+      const root = (await claude.fs.stat(claude.plugin.root, { resolve: true })).realPath;
+      return Array.isArray(pluginDirs) && pluginDirs.includes(root) ? session : undefined;
+    })();
+    const developmentBuild = async (session) => {
+      if (session === undefined)
+        return;
+      const build = developmentProgramPath(await cmodStore(claude), session, ft(executable));
+      return (await claude.fs.stat(build).catch(ifMissing(undefined)))?.kind === "file" ? build : undefined;
+    };
+    const spawn = async (isOwnService, session) => {
       if (isOwnService)
         return spawnCmod(["program", mod.name, ...holderFlags, "--service", ...serviceClass, ...Object.keys(environment ?? {}).flatMap((name) => ["--env", name]), "--", ...command], environment);
-      return isElected ? spawnCmod(["program", mod.name, ...holderFlags, "--no-wait", "--", ...command], environment) : claude.process.spawn(request);
+      const developing = session === undefined ? [] : ["--development", session];
+      if (isElected)
+        return spawnCmod(["program", mod.name, ...holderFlags, ...developing, "--no-wait", "--", ...command], environment);
+      const build = await developmentBuild(session);
+      return claude.process.spawn(build === undefined ? request : { ...request, argv: [build, ...command.slice(1)] });
     };
-    const instanceFile = () => instance ??= cmodStore(claude).then((store) => instancePath(store, mod.name, ft(executable)));
+    const instanceFile = () => instance ??= Promise.all([cmodStore(claude), isElected ? developmentSession() : undefined]).then(([store, session]) => instancePath(store, mod.name, ft(executable), session));
     const following = (run) => void run.catch((error) => report({ id: `program:${executable}:follow`, message: `Could not follow the ${executable} program`, error }));
     const stop = (reason) => {
       address = undefined;
@@ -9566,12 +9408,14 @@ function program(options) {
       failing.clear();
     };
     const ownProvider = async (name) => {
-      const found = await claude.cmod.call({ to: cmodPluginName, method: interfaceMethods.provider, input: { interface: name, mod: mod.name, program: ft(executable) } });
+      const session = await developmentSession();
+      const found = await claude.cmod.call({ to: cmodPluginName, method: interfaceMethods.provider, input: { interface: name, mod: mod.name, program: ft(executable), ...session === undefined ? {} : { session } } });
       if (found === null)
         return;
-      return (await interfaces.providers(name)).find((each) => each["mod"] === found.mod && each["program"] === found.program && each["device"]?.id === found.device?.id);
+      return (await interfaces.providers(name)).find((each) => each["mod"] === found.mod && each["program"] === found.program && each["session"] === found.session && each["device"]?.id === found.device?.id);
     };
     const providedHere = async (name) => {
+      const deadline = await claude.clock.now() + provideWithinMs;
       while (state !== "fatal") {
         const own = await ownProvider(name).catch((error) => {
           if (isUnanswered(error))
@@ -9580,6 +9424,8 @@ function program(options) {
         });
         if (own !== undefined)
           return own;
+        if (await claude.clock.now() >= deadline)
+          throw new Error(`${mod.name}: the ${executable} program did not provide ${name} within ${provideWithinMs / 1000} s, and it is ${state}.`);
       }
       throw failure;
     };
@@ -9647,13 +9493,14 @@ function program(options) {
       let lastError = "";
       let isShown = false;
       try {
-        const isOwnService = isService && await isInstalledCopy();
+        const session = await developmentSession();
+        const isOwnService = isService && session === undefined && await isInstalledCopy();
         if (isElected && !isOwnService) {
           const file = await instanceFile();
           if (await isHeld(claude, `${file}.lock`, staleMs))
             return await follow(file);
         }
-        for await (const piece of spawn(isOwnService)) {
+        for await (const piece of await spawn(isOwnService, session)) {
           if (piece.stream === "stderr") {
             lastError = piece.text.trim().split(`
 `).at(-1) ?? lastError;
@@ -9854,7 +9701,7 @@ function resultOf2(value) {
   return JSON.stringify(value);
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-3IPYcV/release/src/program.ts
+// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-AqkhfH/release/src/program.ts
 var READY_MS = 1e4;
 var FOLLOW_MS = 1000;
 var programs = new WeakMap;
@@ -9894,7 +9741,7 @@ async function askProgram(mod, path, body) {
   return read;
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-3IPYcV/release/src/agents.ts
+// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-AqkhfH/release/src/agents.ts
 var AGENT = { type: "string", description: "The agent id, or its first 8 characters." };
 var WAKES = "An idle agent takes the message at once, works, and rests again on its own.";
 var STARTS_TURN = new Set(["", "idle"]);
@@ -10000,8 +9847,8 @@ function agentTools(mod) {
         const runs = { ...model === undefined ? {} : { model }, ...effort === undefined ? {} : { effort } };
         if (machine !== "" && machine !== here.name)
           return await askProgram(mod, "/new", { folder, machine, title, prompt, parent: sessions.current.id, ...runs });
-        const task = await sessions.current.startTask({ prompt, title, cwd: folder, isBackground: true, ...runs });
-        return { session: task.id, machine: here.name };
+        const started = await sessions.start({ prompt, title, cwd: folder, parent: sessions.current.id, ...runs });
+        return { session: started.id, machine: here.name };
       }
     }),
     tool({
@@ -10132,8 +9979,9 @@ function agentTools(mod) {
         const source = found(agents, agent);
         if ((source.holder || source.machine) !== here.name)
           return await askProgram(mod, "/agents/fork", { session: source.id, at: at ?? "", prompt, sender: sessions.current.id });
-        const task = await (await sessions.get(SessionId.parse(source.id))).startTask({ prompt, title, isBackground: true, fork: at === undefined ? true : { at } });
-        return { session: task.id, machine: here.name };
+        const id = SessionId.parse(source.id);
+        const started = await sessions.start({ prompt, title, parent: id, fork: at === undefined ? { source: id } : { source: id, at } });
+        return { session: started.id, machine: here.name };
       }
     }),
     tool({
@@ -10145,7 +9993,7 @@ function agentTools(mod) {
   ];
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-3IPYcV/release/src/connect.tsx
+// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-AqkhfH/release/src/connect.tsx
 var CONNECT_WAIT_MS = 15000;
 var pause = (mod, ms) => new Promise((resolve) => void mod.after(ms, resolve));
 function follow(mod) {
@@ -10295,12 +10143,12 @@ function ConnectingView({ mod, connecting }) {
   }, connecting.error));
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-3IPYcV/release/src/state.ts
+// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-AqkhfH/release/src/state.ts
 var initialState = {
   memory: { connecting: null, isFollowing: false, joined: null, joining: null, relayState: null, machines: null, isAdding: false, removing: null, problem: null }
 };
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-3IPYcV/release/src/views/machines.tsx
+// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-AqkhfH/release/src/views/machines.tsx
 function momentOf(iso) {
   const at = new Date(iso);
   const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -10434,7 +10282,7 @@ function MachineList({ mod, machines, removing }) {
   }, "[Cancel]"))))));
 }
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-3IPYcV/release/src/mod.ts
+// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-AqkhfH/release/src/mod.ts
 var MACHINES_EVERY_MS = 1e4;
 var MOVING = new Set(["waiting", "uploading", "moving"]);
 var anyhost = defineMod({
@@ -10591,7 +10439,7 @@ var anyhost = defineMod({
   }
 });
 
-// ../../../../../private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/cmod-publish-anyhost-3IPYcV/release/hooks/register.ts
+// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-AqkhfH/release/hooks/register.ts
 function register(addHook, options) {
   registerMod(addHook, anyhost, options);
 }
