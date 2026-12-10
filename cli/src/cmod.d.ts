@@ -1,3 +1,8 @@
 declare module 'claude-code' {
-  interface CmodInterfaces {}
+  interface CmodInterfaces {
+    'cmod/BoardHost': {
+      methods: { host(): { url: string; token: string } }
+      events: {}
+    }
+  }
 }

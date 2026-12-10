@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect } from 'bun:test'
 import { test } from './test.ts'
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { COMPATIBILITY_DATE, PROTOCOL_VERSION, RELAY_VERSION } from '../../relay/protocol.ts'
+import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, PROTOCOL_VERSION, RELAY_VERSION } from '../../relay/protocol.ts'
 import { connectCloudflare, connectForStep, runCf, updateRelay, type Account, type Cloudflare, type Progress } from '../src/connect.ts'
 import { forgetRelayLogin, relayToken, relayUrl, saveRelayLogin } from '../src/device.ts'
 import { connectRelay, type Relay } from '../src/relay.ts'
@@ -286,6 +286,7 @@ test('deploys the relay from nothing into the bucket it finds in the EU and join
   expect(worker?.metadata).toEqual({
     main_module: 'relay.js',
     compatibility_date: COMPATIBILITY_DATE,
+    compatibility_flags: COMPATIBILITY_FLAGS,
     bindings: [
       { type: 'r2_bucket', name: 'BUCKET', bucket_name: 'anyhost-test', jurisdiction: 'eu' },
       { type: 'durable_object_namespace', name: 'POOL', class_name: 'Pool' },

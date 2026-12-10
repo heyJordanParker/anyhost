@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync } from 'node:fs'
 import { join as joinPath } from 'node:path'
-import { COMPATIBILITY_DATE, PROTOCOL_VERSION, RELAY_VERSION, type Health, type JoinRequest, type Joined, type Refusal } from '../../relay/protocol.ts'
+import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, PROTOCOL_VERSION, RELAY_VERSION, type Health, type JoinRequest, type Joined, type Refusal } from '../../relay/protocol.ts'
 import relayModule from '../../relay/dist/relay.js' with { type: 'text' }
 import { rootsHere, saveRelayLogin, stateFolder, type Device } from './device.ts'
 
@@ -308,6 +308,7 @@ async function deploy(cloudflare: Cloudflare, login: Login, account: Account, na
   const metadata = {
     main_module: 'relay.js',
     compatibility_date: COMPATIBILITY_DATE,
+    compatibility_flags: COMPATIBILITY_FLAGS,
     bindings: [
       { type: 'r2_bucket', name: 'BUCKET', bucket_name: bucket.name, ...(bucket.jurisdiction === 'default' ? {} : { jurisdiction: bucket.jurisdiction }) },
       { type: 'durable_object_namespace', name: 'POOL', class_name: 'Pool' },

@@ -8,7 +8,7 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 
 - The repository root is a cmod mod. `src/mod.ts` defines it: Claude Code's hooks, the setup Step, the `anyhost serve` service and the agent tools in `src/agents.ts`. `node_modules/@cmodjs/core/docs/` documents the installed cmod.
 - `cli/` is the `anyhost` program, TypeScript on Bun. `anyhost serve` runs once per machine as a cmod service and is the only process that owns state: `anyhost.db`, the uploads, the relay socket and every session terminal. The mod, commands and pane reach it through the socket `serve.sock`.
-- `relay/` is a Cloudflare Worker with one Durable Object, the Pool, deployed into each person's own Cloudflare account (`connect.ts`). It routes messages between machines, keeps devices and claims in SQLite and fronts the R2 bucket. `relay/protocol.ts` is the wire contract, and only `cli/src/relay.ts` opens the relay's socket and object routes.
+- `relay/` is a Cloudflare Worker with one Durable Object, the Pool, deployed into each person's own Cloudflare account (`connect.ts`). It routes messages between machines, keeps devices and claims in SQLite, fronts the R2 bucket and hosts cmod's Board. `relay/protocol.ts` is the wire contract, and only `cli/src/relay.ts` opens the relay's socket and object routes.
 - `herdr/anyhost/` is the Herdr app pane, gpui-kit JavaScript run in QuickJS: the inbox, projects, tab bar, Board and palette. Install copies it into the Herdr app's `mods/anyhost/` and sets its claude command to `cmod sessions start --attach`.
 - cmod runs every Claude Code session in a herdr-core (`hc`) terminal of its own. A session's tab is another herdr-core terminal, labelled `anyhost.session=<id>`, that runs `cmod sessions attach <id>`.
 
@@ -21,7 +21,7 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
   - `cmod check .` type-checks, lints with oxlint and runs the mod's and the relay's tests.
 - `bun run --cwd cli check` and `bun run --cwd cli test` first build `relay/dist/relay.js`, which the program embeds. The program's tests need `bun install --cwd relay` for Miniflare.
 - `herdr-app check herdr/anyhost` loads the pane.
-- In `cli/`, `bun test --timings tests/timings.json --update-timings ./tests` records each file's time, and `bun run coverage` line coverage, the program's process included.
+- In `cli/`, `bun test --timings tests/timings.json --update-timings ./tests` records each file's time, and `bun run coverage` line coverage.
 - A release raises only `.claude-plugin/plugin.json`'s `version`. A push to `main` publishes `v<version>` once CI passes. `docs/releasing.md` holds the steps.
 
 ## Code

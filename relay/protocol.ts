@@ -1,6 +1,8 @@
-export const RELAY_VERSION = 13
+export const RELAY_VERSION = 14
 export const PROTOCOL_VERSION = 3
 export const COMPATIBILITY_DATE = '2026-11-01'
+export const COMPATIBILITY_FLAGS = ['nodejs_compat']
+export const BOARD_PATH = '/v1/board'
 
 export const MAX_OPS = 100
 export const MAX_MESSAGE_BYTES = 1024 * 1024
@@ -124,7 +126,8 @@ export type Delivered = Routed & { readonly from: DeviceRef }
 export type Offline = { readonly t: 'offline'; readonly id?: string; readonly to: string }
 export type Invalid = { readonly t: 'invalid'; readonly message: string }
 export type Presence = { readonly t: 'presence'; readonly device: DeviceRef; readonly connected: boolean }
-export type FromPool = Welcome | Claimed | Delivered | Offline | Invalid | Presence
+export type Wake = { readonly t: 'wake'; readonly session: string; readonly text: string }
+export type FromPool = Welcome | Claimed | Delivered | Offline | Invalid | Presence | Wake
 
 export function cloneFixFor(os: string): string {
   return os === 'darwin'
