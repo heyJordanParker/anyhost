@@ -49,6 +49,7 @@ export type Env = {
   readonly SETUP_CODE_SHA256?: string
   readonly LIVE_MS?: string
   readonly BOARD_TIMER_MS?: string
+  readonly BOARD_ROWS_PER_DAY?: string
 }
 
 export type Reply = { readonly status: number; readonly body: object }
@@ -91,6 +92,9 @@ const USAGE_FLUSH_MS = 60_000
 const USAGE_DAYS = 31
 const BOARD_TIMER = 'board_timer_at'
 const BOARD_TIMER_MS = 60_000
+const BOARD_ROWS_PER_DAY = 70_000
+const BOARD_ROWS = 'board rows'
+const dayOf = (at: number): string => iso(at).slice(0, 10)
 const INVITE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 
 const encoder = new TextEncoder()
@@ -196,6 +200,16 @@ class Write extends RpcTarget {
   }
 }
 
+const boardError = (status: number, code: string, message: string, headers: Record<string, string> = {}): Response => Response.json({ error: { code, message } }, { status, headers })
+
+async function waitOf(request: Request, path: string): Promise<number> {
+  const asked = new URL(request.url).searchParams.get('wait')
+  if (asked !== null) return Number(asked)
+  if (request.method !== 'POST' || path !== '/tasks/claim') return 0
+  const body = jsonOf(await request.clone().text())
+  return isRecord(body) ? Number(body['wait'] ?? 0) : 0
+}
+
 export class Pool extends DurableObject<Env> {
   readonly #sql: Sql
   readonly #writes = new Map<string, Set<Promise<void>>>()
@@ -206,6 +220,7 @@ export class Pool extends DurableObject<Env> {
   #flushedAt = Date.now()
   #label = 'start'
   #board: ReturnType<typeof hostBoard> | undefined
+  #boardWritten = { day: '', rows: 0 }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -216,7 +231,15 @@ export class Pool extends DurableObject<Env> {
       counted.written += written
     }
     this.#sql = loggedSql(ctx.storage.sql, count)
-    bindSqlite({ sql: ctx.storage.sql, abort: (reason) => ctx.abort(reason) as never, count })
+    const countBoard = (read: number, written: number): void => {
+      count(read, written)
+      const board = this.#countOf(BOARD_ROWS)
+      board.read += read
+      board.written += written
+      this.#boardRowsToday()
+      this.#boardWritten.rows += written
+    }
+    bindSqlite({ sql: ctx.storage.sql, abort: (reason) => ctx.abort(reason) as never, count: countBoard })
     bindFiles(env.BUCKET)
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'))
     void ctx.blockConcurrencyWhile(() => this.#start())
@@ -236,7 +259,7 @@ export class Pool extends DurableObject<Env> {
 
   #flushUsage(): void {
     if (this.#usage.size === 0 || Date.now() - this.#flushedAt < USAGE_FLUSH_MS) return
-    const day = iso(Date.now()).slice(0, 10)
+    const day = dayOf(Date.now())
     const unflushed = [...this.#usage]
     this.#usage.clear()
     this.#flushedAt = Date.now()
@@ -248,7 +271,7 @@ export class Pool extends DurableObject<Env> {
       counts[label] = { count: was.count + count, read: was.read + read, written: was.written + written }
     }
     this.#sql.exec('insert into usage (day, counts) values (?, ?) on conflict (day) do update set counts = excluded.counts', day, JSON.stringify(counts))
-    this.#sql.exec('delete from usage where day < ?', iso(Date.now() - USAGE_DAYS * 86_400_000).slice(0, 10))
+    this.#sql.exec('delete from usage where day < ?', dayOf(Date.now() - USAGE_DAYS * 86_400_000))
   }
 
   async usage(token: string): Promise<Reply> {
@@ -284,10 +307,26 @@ export class Pool extends DurableObject<Env> {
     if (alarm === null || at < alarm) await this.ctx.storage.setAlarm(at)
   }
 
+  #boardRowsToday(): number {
+    const day = dayOf(Date.now())
+    if (this.#boardWritten.day !== day) this.#boardWritten = { day, rows: 0 }
+    return this.#boardWritten.rows
+  }
+
   async #serveBoard(request: Request): Promise<Response> {
-    const route = new URL(request.url).pathname.slice(BOARD_PATH.length).split('/')[1] ?? ''
-    this.#counted(`board ${request.method} /${route}`)
-    return await this.#hostedBoard(`${new URL(request.url).origin}${BOARD_PATH}`).board.fetch(request)
+    const url = new URL(request.url)
+    const path = url.pathname.slice(BOARD_PATH.length)
+    this.#counted(`board ${request.method} /${path.split('/')[1] ?? ''}`)
+    if ((await waitOf(request, path)) > 0 || (request.headers.get('accept') ?? '').includes('text/event-stream')) {
+      return boardError(400, 'wait_refused', 'This Board answers at once and holds no request open, because an open request keeps your relay billed for its time. Ask with wait 0, and label a thread wake=<your session> to be woken when it changes.')
+    }
+    const budget = Number(this.env.BOARD_ROWS_PER_DAY ?? BOARD_ROWS_PER_DAY)
+    if (request.method !== 'GET' && request.method !== 'HEAD' && this.#boardRowsToday() >= budget) {
+      const resumesAt = Date.parse(`${dayOf(Date.now())}T00:00:00.000Z`) + 86_400_000
+      const minutes = Math.ceil((resumesAt - Date.now()) / 60_000)
+      return boardError(429, 'budget_exhausted', `The Board wrote its ${budget.toLocaleString('en-US')} rows for today, so it takes no more writes until 00:00 UTC, in ${Math.floor(minutes / 60)} h ${minutes % 60} min. Reads still work.`, { 'retry-after': String(Math.ceil((resumesAt - Date.now()) / 1000)) })
+    }
+    return await this.#hostedBoard(`${url.origin}${BOARD_PATH}`).board.fetch(request)
   }
 
   #wake(session: string, text: string): void {
@@ -321,6 +360,9 @@ export class Pool extends DurableObject<Env> {
       this.#sql.exec("alter table devices add column program text not null default ''")
     }
     this.#sql.exec(CHANGES)
+    const today = dayOf(Date.now())
+    const counts = jsonOf(this.#sql.exec<{ counts: string }>('select counts from usage where day = ?', today).toArray()[0]?.counts ?? null)
+    this.#boardWritten = { day: today, rows: isRecord(counts) && isRecord(counts[BOARD_ROWS]) ? Number(counts[BOARD_ROWS]['written'] ?? 0) : 0 }
     if (this.#sql.exec('select value from meta where key = ?', 'relay').toArray().length > 0) return
     await this.#importBucket()
     this.#sql.exec('insert into meta (key, value) values (?, ?)', 'relay', String(RELAY_VERSION))

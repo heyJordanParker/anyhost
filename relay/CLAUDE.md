@@ -9,6 +9,8 @@ The relay is the one hub all of a person's machines share, in their own Cloudfla
 - A pending timer keeps a Durable Object billed for its duration. So a Board timer longer than `BOARD_TIMER_MS` waits on the Pool's alarm (`holdLongTimers` in `board.ts`).
 - Board's `wake` watcher wakes the session a thread's `wake` label names. The Pool sends `wake` to the machine that holds the session, keeps it in `wakes` while that machine is offline, and the program sends it to cmod as a note.
 - A reply's event carries no labels of its thread, so the watcher reads the thread's root.
-- Board refuses a profile that starts with a digit, so a session's profile is never its bare id. The watcher skips a post whose profile's last `/` part is the woken session.
+- Every cmod session acts on the Board as the profile `session-<session id>`, because Board refuses a profile that starts with a digit. The watcher skips a post by the woken session itself.
+- The Board answers at once. The Pool refuses a `wait` above 0 and an event stream with 400 `wait_refused`, because a held request keeps the Pool billed. So Board's conformance check of the long-poll fails by design.
+- Once a UTC day's Board writes reach `BOARD_ROWS_PER_DAY`, 70% of the free plan's rows written, the Pool refuses Board writes with 429 `budget_exhausted` until 00:00 UTC. Board reads and anyhost's own work go on.
 - `/v1/usage` answers the calls, rows read and rows written of each kind of request, per day, from the Pool's `usage` table.
 - `relay.test.ts` runs Board's conformance suite against the Pool. Its 5 skips need a Vercel team.

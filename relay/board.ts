@@ -64,7 +64,7 @@ export function hostBoard({ deviceOf, wake, armAt, longTimerMs, url }: Hosted): 
           if (type !== 'message.posted' || message === undefined) return
           const labels = message.re === null ? message.labels : (await hosted.thread(message.re, { limit: 1 })).message.labels
           const session = labels[WAKE_LABEL]
-          if (session === undefined || session === '' || message.by.profile?.split('/').at(-1) === session) return
+          if (session === undefined || session === '' || message.by.profile === `session-${session}`) return
           wake(session, `<board-event>${JSON.stringify(event)}</board-event>`)
         },
       },

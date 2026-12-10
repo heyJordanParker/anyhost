@@ -42,7 +42,7 @@ const BOARD_TIMER = 1000
 const HTTP_BACKEND = './node_modules/@vercel/board/dist/server-Dopjgh9D.mjs'
 const { c: http } = (await import(HTTP_BACKEND)) as { readonly c: (url: string, options: { readonly fetch: typeof fetch }) => Backend }
 
-const startRelay = async ({ objects, setupCode }: { readonly objects: Readonly<Record<string, string>>; readonly setupCode: string }) => {
+const startRelay = async ({ objects, setupCode, bindings = {} }: { readonly objects: Readonly<Record<string, string>>; readonly setupCode: string; readonly bindings?: Readonly<Record<string, string>> }) => {
   const folder = mkdtempSync(join(tmpdir(), 'anyhost-relay-'))
   const contents = await bundleRelay()
   const options = (code: string) =>
@@ -52,7 +52,7 @@ const startRelay = async ({ objects, setupCode }: { readonly objects: Readonly<R
       compatibilityFlags: COMPATIBILITY_FLAGS,
       durableObjects: { POOL: { className: 'Pool', useSQLite: true } },
       r2Buckets: { BUCKET },
-      bindings: { BUCKET_NAME: BUCKET, SETUP_CODE_SHA256: sha256(code), LIVE_MS: String(LIVE), BOARD_TIMER_MS: String(BOARD_TIMER) },
+      bindings: { BUCKET_NAME: BUCKET, SETUP_CODE_SHA256: sha256(code), LIVE_MS: String(LIVE), BOARD_TIMER_MS: String(BOARD_TIMER), ...bindings },
       resourcePersistencePath: folder,
     })
   let miniflare = new Miniflare(options(setupCode))
@@ -1036,9 +1036,17 @@ describe('presence', () => {
 })
 
 describe('the Board', () => {
-  const boardFor = (token: string, headers: Record<string, string> = {}) => {
-    const sent = (input: string, init?: RequestInit): Promise<Response> => {
-      const request = new Request(input, init)
+  const atOnce = async (request: Request): Promise<Request> => {
+    const url = new URL(request.url)
+    if (url.searchParams.has('wait')) url.searchParams.set('wait', '0')
+    if (request.method !== 'POST' || !url.pathname.endsWith('/tasks/claim')) return new Request(url.toString(), request)
+    const body = JSON.parse(await request.text()) as Json
+    return new Request(url.toString(), { method: 'POST', headers: request.headers, body: JSON.stringify({ ...body, wait: 0 }) })
+  }
+  const boardFor = (token: string, headers: Record<string, string> = {}, isAtOnce = false) => {
+    const sent = async (input: string, init?: RequestInit): Promise<Response> => {
+      const asked = new Request(input, init)
+      const request = isAtOnce ? await atOnce(asked) : asked
       request.headers.set('authorization', `Bearer ${token}`)
       for (const [name, value] of Object.entries(headers)) request.headers.set(name, value)
       return fetch(request)
@@ -1046,9 +1054,9 @@ describe('the Board', () => {
     return boardOf({ backend: http(url('/v1/board'), { fetch: sent as typeof fetch }) })
   }
 
-  test("the Pool serves Vercel Board's HTTP protocol to a joined machine, and passes Board's conformance suite", async () => {
-    const report = await conformance(boardFor(mac.token).as(null), { withHeaders: (headers) => boardFor(mac.token, headers).as(null) })
-    expect(report.checks.filter((check) => check.status === 'failed')).toEqual([])
+  test("the Pool serves Vercel Board's HTTP protocol to a joined machine, and passes Board's conformance suite but for the long-poll it refuses to hold", async () => {
+    const report = await conformance(boardFor(mac.token, {}, true).as(null), { withHeaders: (headers) => boardFor(mac.token, headers, true).as(null) })
+    expect(report.checks.filter((check) => check.status === 'failed').map(({ group, name }) => `${group} | ${name}`)).toEqual(['core | holds a long-poll open until the next event'])
     expect(report.checks.filter((check) => check.status === 'skipped').map(({ group, name }) => `${group} | ${name}`)).toEqual([
       'grants | lets everyone narrow what something else lets in, and lets no one in itself',
       'grants | caps a person by their team role, so a viewer reads but neither posts nor manages',
@@ -1068,6 +1076,40 @@ describe('the Board', () => {
     expect((await fetch(url('/v1/usage'), { headers: { authorization: `Bearer ${hex(32)}` } })).status).toBe(401)
   })
 
+  test('the Board answers at once and refuses a request that asks it to wait or to stream, with what to do instead', async () => {
+    const headers = { authorization: `Bearer ${mac.token}` }
+    const refusals = await Promise.all([
+      fetch(url('/v1/board/events?wait=30'), { headers }),
+      fetch(url('/v1/board/me/inbox/events?wait=5'), { headers }),
+      fetch(url('/v1/board/events'), { headers: { ...headers, accept: 'text/event-stream' } }),
+      fetch(url('/v1/board/tasks/claim'), { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ channel: 'work', wait: 60 }) }),
+    ])
+    for (const refused of refusals) expect(await json(refused)).toMatchObject({ status: 400, error: { code: 'wait_refused', message: expect.stringContaining('wake=<your session>') } })
+    expect((await fetch(url('/v1/board/events?wait=0'), { headers })).status).toBe(200)
+  })
+
+  test('once a day\'s Board writes reach the limit, the Board refuses writes until 00:00 UTC with budget_exhausted, and reads and the relay\'s own work go on', async () => {
+    const code = hex(32)
+    const limited = await startRelay({ objects: {}, setupCode: code, bindings: { BOARD_ROWS_PER_DAY: '1' } })
+    try {
+      const device = machine('budget')
+      const joined = (await (await fetch(`${limited.url()}/v1/join`, { method: 'POST', body: JSON.stringify({ invite: code, device }), headers: { 'content-type': 'application/json' } })).json()) as Json
+      const headers = { authorization: `Bearer ${joined['token']}`, 'content-type': 'application/json' }
+      const post = (text: string) => fetch(`${limited.url()}/v1/board/messages`, { method: 'POST', headers, body: JSON.stringify({ channel: 'budget', text }) })
+      expect((await post('the first write fits')).status).toBe(201)
+
+      const refused = await post('the limit is spent')
+      const body = (await refused.json()) as Json
+      expect([refused.status, body['error']['code']]).toEqual([429, 'budget_exhausted'])
+      expect(body['error']['message']).toContain('until 00:00 UTC')
+      expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0)
+      expect((await fetch(`${limited.url()}/v1/board/me`, { headers })).status).toBe(200)
+      expect((await fetch(`${limited.url()}/v1/objects/budget/kept`, { method: 'PUT', body: 'kept', headers: { authorization: headers.authorization } })).status).toBe(200)
+    } finally {
+      await limited.stop()
+    }
+  })
+
   test('the Board refuses a request with an unknown token with 401', async () => {
     const response = await fetch(url('/v1/board/me'), { headers: { authorization: `Bearer ${hex(32)}` } })
     expect(response.status).toBe(401)
@@ -1076,7 +1118,7 @@ describe('the Board', () => {
   test('a reply in a thread labeled wake=<session> wakes that session on the machine that holds it with the event, and so does a scheduled reply past the Pool\'s timer limit, which goes out from the alarm', async () => {
     const session = crypto.randomUUID()
     expect(await mac.socket.results({ op: 'claim', session, take: false })).toEqual([{ status: 200, told: true }])
-    const root = await boardFor(mac.token).as(`session/${session}`).post('wakes', { text: 'wake me on a reply', labels: { wake: session } })
+    const root = await boardFor(mac.token).as(`session-${session}`).post('wakes', { text: 'wake me on a reply', labels: { wake: session } })
     const other = await joinNew(mac, 'board-replier')
     const replier = boardFor(other.token).as('replier')
     await replier.reply(root.id, 'here is your reply')
