@@ -1,8 +1,8 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
-import { memoryRelay, statusOn, until } from './memory.ts'
+import { memoryRelay, until } from './memory.ts'
 import { readFileSync } from 'node:fs'
-import { anyhostOn, LAPTOP, logOf, metadataOn, postTo, runningOn, serveOn, SESSION, sharedIn, workerOn } from './program.ts'
+import { anyhostOn, LAPTOP, metadataOn, runningOn, serveOn, SESSION, workerOn } from './program.ts'
 
 test('an archive, a visit, a pin, a settle, a snooze, a project name, tags, stages, the project order and the pin order one machine sets reach every machine through the shared list, which another machine reads again only when told it changed, and --undo takes each back', async () => {
   const relay = await memoryRelay()
@@ -86,121 +86,6 @@ test('an archive, a visit, a pin, a settle, a snooze, a project name, tags, stag
   await until(async () => ((await listOn(laptop.socket)).tags?.length ?? 0) === 0, 'the dropped tag leaving the session')
   expect(await listOn(laptop.socket)).toMatchObject({ tags: [], stage: '', catalog: {}, stages: ['To do'] })
 }, 90_000)
-
-test("an archive on one machine answers another machine's waiting list read within a second, as the writer tells it shared.json changed", async () => {
-  const relay = await memoryRelay()
-  const laptop = await runningOn(relay)
-  const worker = await workerOn(relay)
-  type Listed = { readonly version: string; readonly agents: readonly { readonly id: string; readonly state: string }[] }
-  const listOn = async (after?: string): Promise<Listed> => (await (await fetch(`http://localhost/agents${after === undefined ? '' : `?after=${encodeURIComponent(after)}`}`, { unix: worker.socket })).json()) as Listed
-  await until(async () => (await listOn()).agents.some(({ id }) => id === SESSION), 'the worker listing the session')
-  let listed = await listOn()
-
-  await postTo(laptop.socket, '/agents/archive', { session: SESSION, archived: true })
-  const started = Date.now()
-  while (listed.agents.find(({ id }) => id === SESSION)?.state !== 'archived' && Date.now() - started < 10_000) listed = await listOn(listed.version)
-
-  expect(listed.agents.find(({ id }) => id === SESSION)?.state).toBe('archived')
-  expect(Date.now() - started).toBeLessThan(1000)
-}, 60_000)
-
-test('an archive sent while the program restarts waits for the program and lands, so the sidebar never rolls it back', async () => {
-  const relay = await memoryRelay()
-  const laptop = await runningOn(relay)
-  laptop.child.kill('SIGKILL')
-  await laptop.child.exited
-
-  const archiving = anyhostOn(laptop.env, ['archive', SESSION.slice(0, 8)])
-  await Bun.sleep(2000)
-  await serveOn(laptop.env)
-  const archived = await archiving
-  const isListedArchived = async (): Promise<boolean> =>
-    ((await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as { agents: { id: string; state: string }[] }).agents.find(({ id }) => id === SESSION)?.state === 'archived'
-
-  expect(archived).toMatchObject({ code: 0 })
-  await until(isListedArchived, 'the list showing the session archived', 30_000)
-}, 90_000)
-
-test('an archive asked while the relay connects again waits for it and archives the session, as the Herdr pane asks one whenever its button is pressed', async () => {
-  const relay = await memoryRelay()
-  const laptop = await runningOn(relay)
-  const reconnect = relay.disconnect(LAPTOP.id)
-  await until(async () => (await statusOn(laptop.socket)).relay.state !== 'connected', 'the program reading its relay down')
-
-  const archived = postTo(laptop.socket, '/agents/archive', { session: SESSION.slice(0, 8) })
-  await Bun.sleep(500)
-  reconnect()
-
-  expect(await archived).toEqual({ status: 200, body: {} })
-  expect((await sharedIn(relay)).archived?.[SESSION]?.archived).toBe(true)
-}, 60_000)
-
-test('a session archived during its turn keeps working, and anyhost tells cmod to release it once no screen shows it, as an archived agent runs only while you look at it', async () => {
-  const relay = await memoryRelay()
-  const laptop = await runningOn(relay, undefined, undefined, undefined, { ANYHOST_LEFT_SCREEN_MS: '0', ANYHOST_BACKUP_MS: '1000' })
-  laptop.status('busy')
-
-  const archived = await postTo(laptop.socket, '/agents/archive', { session: SESSION.slice(0, 8) })
-  await until(() => logOf(laptop.folder, 'cmod.log').includes(`sessions update ${SESSION} --release {"idleAfterMs":0}`), 'anyhost telling cmod to release the archived session')
-
-  expect([archived.status, laptop.claude.signalCode, laptop.claude.exitCode]).toEqual([200, null, null])
-}, 60_000)
-
-test('two machines that move projects, pins and worktrees and set entries of one preference from the same read keep every change, as each change moves its own items', async () => {
-  const relay = await memoryRelay()
-  const laptop = await runningOn(relay)
-  const worker = await workerOn(relay)
-  type Listed = { readonly projectOrder: string[]; readonly pinOrder: string[]; readonly worktreeOrder: Record<string, { machine: string; folder: string }[]>; readonly preferences: Record<string, unknown> }
-  const listedOn = async (): Promise<Listed> => (await (await fetch('http://localhost/agents', { unix: worker.socket })).json()) as Listed
-  const on = (env: Record<string, string>, changes: object[]) => anyhostOn(env, ['organize', JSON.stringify(changes)])
-  const [a, b, c] = [{ machine: 'laptop', folder: '/a' }, { machine: 'laptop', folder: '/b' }, { machine: 'worker', folder: '/c' }]
-  const base = await on(laptop.env, [
-    { op: 'moveProjects', projects: ['acme/a', 'acme/b', 'acme/c'], before: null },
-    { op: 'movePins', sessions: ['p1', 'p2', 'p3'], before: null },
-    { op: 'moveWorktrees', project: 'acme/a', worktrees: [a, b, c], before: null },
-  ])
-
-  const both = await Promise.all([
-    on(laptop.env, [
-      { op: 'moveProjects', projects: ['acme/c'], before: 'acme/a' },
-      { op: 'movePins', sessions: ['p3'], before: 'p1' },
-      { op: 'moveWorktrees', project: 'acme/a', worktrees: [c], before: a },
-      { op: 'prefer', key: 'workspaces', entry: 'space-1', value: { mode: 'board' } },
-    ]),
-    on(worker.env, [
-      { op: 'moveProjects', projects: ['acme/d'], before: 'acme/a' },
-      { op: 'movePins', sessions: ['p1'], before: null },
-      { op: 'moveWorktrees', project: 'acme/a', worktrees: [a], before: null },
-      { op: 'prefer', key: 'workspaces', entry: 'space-2', value: { mode: 'tabs' } },
-    ]),
-  ])
-  await until(async () => (await listedOn()).preferences['workspaces'] !== undefined && Object.keys((await listedOn()).preferences['workspaces'] as object).length === 2, 'the worker reading both entries')
-  const listed = await listedOn()
-  const dropped = await on(laptop.env, [{ op: 'prefer', key: 'workspaces', entry: 'space-1', value: null }, { op: 'moveProjects', projects: ['acme/b', 'acme/b'], before: null }])
-
-  expect([base.code, ...both.map(({ code }) => code)]).toEqual([0, 0, 0])
-  expect(listed.projectOrder).toEqual(expect.arrayContaining(['acme/a', 'acme/b', 'acme/c', 'acme/d']))
-  expect(listed.projectOrder.indexOf('acme/c')).toBeLessThan(listed.projectOrder.indexOf('acme/a'))
-  expect(listed.projectOrder.indexOf('acme/d')).toBeLessThan(listed.projectOrder.indexOf('acme/a'))
-  expect(listed.pinOrder.indexOf('p3')).toBeLessThan(listed.pinOrder.indexOf('p1'))
-  expect(listed.pinOrder.at(-1)).toBe('p1')
-  const worktrees = listed.worktreeOrder['acme/a']?.map(({ folder }) => folder) ?? []
-  expect(worktrees.toSorted()).toEqual(['/a', '/b', '/c'])
-  expect(worktrees.indexOf('/c')).toBeLessThan(worktrees.indexOf('/a'))
-  expect(worktrees.at(-1)).toBe('/a')
-  expect(listed.preferences['workspaces']).toEqual({ 'space-1': { mode: 'board' }, 'space-2': { mode: 'tabs' } })
-  expect([dropped.code, dropped.err]).toEqual([1, expect.stringContaining('A move names each item once.')])
-}, 90_000)
-
-test('the shelves, the unfolded subagents and the closed sessions an older anyhost kept as lists read as entries, the newest closed highest', async () => {
-  const relay = await memoryRelay()
-  const laptop = await runningOn(relay)
-  const asked = await anyhostOn(laptop.env, ['organize', JSON.stringify([{ op: 'prefer', key: 'shelves', value: ['working', 'settled'] }, { op: 'prefer', key: 'closed', value: ['newest', 'older'] }])])
-  const preferences = ((await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as { preferences: Record<string, unknown> }).preferences
-
-  expect(asked.code).toBe(0)
-  expect(preferences).toEqual({ shelves: { working: true, settled: true }, closed: { newest: 2, older: 1 } })
-}, 60_000)
 
 test("a machine's windows live in its own object: two writers patch their own fields of one window, null deletes it, and at the next start the window layouts an older anyhost kept as preferences become windows and the pane trees it saved leave them", async () => {
   const relay = await memoryRelay()

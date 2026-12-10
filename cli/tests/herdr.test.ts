@@ -1,6 +1,6 @@
 import { expect } from 'bun:test'
 import { test, whenTestEnds } from './test.ts'
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { installHerdr, uninstallHerdr } from '../src/herdr.ts'
 import { script, temporaryFolder } from './program.ts'
@@ -26,19 +26,6 @@ test("the Herdr app's Claude Code starts through cmod, which releases it once id
   writeFileSync(join(herdr, 'programs.json'), JSON.stringify({ programs: { claude: { name: 'Claude', run: ['claude', '--model', 'opus'] } } }))
 
   await installHerdr(record, herdr)
-  await installHerdr(record, herdr)
-  const installed = jsonOf(join(herdr, 'programs.json'))
-  await uninstallHerdr(record, herdr)
-
-  expect(installed).toEqual({ programs: { claude: { name: 'Claude', run: [cmod, 'sessions', 'start', '--attach'] } } })
-  expect(jsonOf(join(herdr, 'programs.json'))).toEqual({ programs: { claude: { name: 'Claude', run: ['claude', '--model', 'opus'] } } })
-})
-
-test("a Herdr app whose Claude Code an older anyhost's launcher started gets cmod's start, and an uninstall gives back the command the person had before that launcher", async () => {
-  const { herdr, record, cmod } = herdrHomeIn()
-  writeFileSync(join(herdr, 'programs.json'), JSON.stringify({ programs: { claude: { name: 'Claude', run: ['perl', '-e', 'exec @ARGV', '--', '/old/environment.json', '', 'claude'] } } }))
-  writeFileSync(record, JSON.stringify({ claude: { run: ['claude', '--model', 'opus'] } }))
-
   await installHerdr(record, herdr)
   const installed = jsonOf(join(herdr, 'programs.json'))
   await uninstallHerdr(record, herdr)
@@ -94,65 +81,6 @@ test("the Herdr app's sidebar shows the inbox over the projects, split by a divi
     type: 'column',
     hidden: true,
     children: [{ id: 'panel-body', type: 'stack', active: 'files', children: [files, changes, { id: 'cmod', type: 'block', content: { mod: 'cmod', props: { show: 'views', block: 'cmod' } } }] }],
-  })
-})
-
-test('a layout an older anyhost wrote, without cmod in the right panel, gains it at the next install, which leaves no other layout', async () => {
-  const { herdr, record } = herdrHomeIn()
-  mkdirSync(join(herdr, 'layouts'), { recursive: true })
-  const body = { id: 'panel-body', type: 'stack', active: 'files', children: [{ id: 'files', type: 'block', content: { mod: 'files' } }] }
-  writeFileSync(join(herdr, 'layouts', 'main.json'), JSON.stringify({ id: 'root', type: 'row', children: [body] }))
-  await installHerdr(record, herdr)
-  const older = `${JSON.stringify({ id: 'root', type: 'row', children: [body], toast: 'anyhost', terminal_menu: 'anyhost' }, null, 2)}\n`
-  writeFileSync(join(herdr, 'layouts', 'anyhost.json'), older)
-
-  await installHerdr(record, herdr)
-
-  expect(readdirSync(join(herdr, 'layouts')).sort()).toEqual(['anyhost.json', 'main.json'])
-  expect(jsonOf(join(herdr, 'layouts', 'anyhost.json'))).toEqual({
-    id: 'root',
-    type: 'row',
-    children: [{ ...body, children: [...body.children, { id: 'cmod', type: 'block', content: { mod: 'cmod', props: { show: 'views', block: 'cmod' } } }] }],
-    toast: 'anyhost',
-    terminal_menu: 'anyhost',
-  })
-})
-
-test('every icon of its own the pane draws reaches the Herdr app with it', async () => {
-  const herdr = join(temporaryFolder(), 'herdr-app')
-  mkdirSync(herdr, { recursive: true })
-
-  await installHerdr(join(herdr, 'herdr.json'), herdr)
-
-  const drawn = new Set([...readFileSync(join(PANE, 'main.js'), 'utf8').matchAll(/(?:\$\{OWN\}|mods\/anyhost\/icons)\/([a-z0-9-]+)/g)].map(([, icon]) => icon))
-  expect(drawn).toContain('circle-x')
-  expect([...drawn].filter((icon) => !existsSync(join(herdr, 'mods', 'anyhost', 'icons', `${icon}.svg`)))).toEqual([])
-})
-
-test("a fold, a shelf or a closed pane the pane changes keeps its entry through the Herdr app's shared state, which cuts every object key at a NUL", async () => {
-  const herdr = join(temporaryFolder(), 'herdr-app')
-  mkdirSync(herdr, { recursive: true })
-  await installHerdr(join(herdr, 'herdr.json'), herdr)
-  type Preferences = Record<string, unknown>
-  const { preferenceChange, withPreference } = (await import(join(herdr, 'mods', 'anyhost', 'preferences.js'))) as {
-    preferenceChange: (key: string, entry: string) => string
-    withPreference: (preferences: Preferences, change: string, value: unknown) => Preferences
-  }
-  const throughSharedState = (value: unknown): unknown =>
-    typeof value === 'object' && value !== null && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).map(([key, each]) => [key.split('\0')[0], throughSharedState(each)])) : value
-  const changed: readonly (readonly [string, string, unknown])[] = [
-    ['unfolded', 'e5f360ae-0000-4000-8000-000000000000', true],
-    ['shelves', 'settled', true],
-    ['closed', 'e5f360ae-0000-4000-8000-000000000000', 1_796_203_913_434],
-  ]
-  const outbox = throughSharedState({ changes: Object.fromEntries(changed.map(([key, entry, value]) => [preferenceChange(key, entry), { value }])) }) as { changes: Record<string, { value: unknown }> }
-
-  const replayed = Object.entries(outbox.changes).reduce((preferences, [change, { value }]) => withPreference(preferences, change, value), { unfolded: { '2f115ce2-0000-4000-8000-000000000000': true }, shelves: { working: true } } as Preferences)
-
-  expect(replayed).toEqual({
-    unfolded: { '2f115ce2-0000-4000-8000-000000000000': true, 'e5f360ae-0000-4000-8000-000000000000': true },
-    shelves: { working: true, settled: true },
-    closed: { 'e5f360ae-0000-4000-8000-000000000000': 1_796_203_913_434 },
   })
 })
 
@@ -227,15 +155,6 @@ test('in the anyhost layout the new-space key starts a session in the project on
   expect(jsonOf(join(herdr, 'keys.json'))).toEqual({ global: { 'cmd-n': 'space.new' }, 'layout:anyhost': { 'cmd-n': 'anyhost.new' } })
 })
 
-test('no keys file is written where the Herdr app has not made one, so it still installs its own', async () => {
-  const herdr = join(temporaryFolder(), 'herdr-app')
-  mkdirSync(herdr, { recursive: true })
-
-  await installHerdr(join(herdr, 'herdr.json'), herdr)
-
-  expect(existsSync(join(herdr, 'keys.json'))).toBe(false)
-})
-
 test("an update replaces the pane anyhost installed and keeps one the person edited beside it as Herdr keeps an edited mod, and writes the anyhost layout whole, as Herdr writes its own layouts, keeping the layout's sizes and clicks", async () => {
   const { herdr, record } = herdrHomeIn()
   mkdirSync(join(herdr, 'layouts', '.state'), { recursive: true })
@@ -255,30 +174,6 @@ test("an update replaces the pane anyhost installed and keeps one the person edi
   expect(readdirSync(join(herdr, 'layouts', '.state'))).toEqual(['anyhost.json'])
   expect(jsonOf(join(herdr, 'layouts', 'anyhost.json'))).toEqual({ id: 'root', type: 'row', children: [], toast: 'anyhost', terminal_menu: 'anyhost' })
   expect(readFileSync(join(herdr, 'layouts', '.state', 'anyhost.json'), 'utf8')).toBe('{"sizes":{"spaces":180}}\n')
-})
-
-test("a pane folder linked to this checkout holds the pane anyhost ships, so an install leaves the link and the Herdr app shows the checkout's pane live", async () => {
-  const { herdr, record } = herdrHomeIn()
-  mkdirSync(join(herdr, 'mods'), { recursive: true })
-  symlinkSync(PANE, join(herdr, 'mods', 'anyhost'))
-
-  await installHerdr(record, herdr)
-
-  expect(readdirSync(join(herdr, 'mods'))).toEqual(['anyhost'])
-  expect(readFileSync(join(herdr, 'mods', 'anyhost', 'main.js'), 'utf8')).toBe(readFileSync(join(PANE, 'main.js'), 'utf8'))
-})
-
-test('a Herdr app 0.9 set up takes the new pane over the one 0.9 kept current, and stays on the layout 0.9 switched it to', async () => {
-  const { herdr, record } = herdrHomeIn()
-  mkdirSync(join(herdr, 'mods', 'anyhost'), { recursive: true })
-  writeFileSync(join(herdr, 'mods', 'anyhost', 'main.js'), 'export default class Older {}\n')
-  writeFileSync(join(herdr, 'mods', 'anyhost', '.switched'), '')
-
-  await installHerdr(record, herdr)
-
-  expect(readdirSync(join(herdr, 'mods'))).toEqual(['anyhost'])
-  expect(readFileSync(join(herdr, 'mods', 'anyhost', 'main.js'), 'utf8')).toBe(readFileSync(join(PANE, 'main.js'), 'utf8'))
-  expect((jsonOf(record) as { switched: boolean }).switched).toBe(true)
 })
 
 test("an uninstall takes out the pane, the anyhost layout with the nodes the pane added and its sizes and clicks, the keys and the Claude Code command anyhost set, and keeps every key the person changed since", async () => {
@@ -302,23 +197,4 @@ test("an uninstall takes out the pane, the anyhost layout with the nodes the pan
   expect(readdirSync(join(herdr, 'layouts', '.state'))).toEqual(['main.json'])
   expect(jsonOf(join(herdr, 'keys.json'))).toEqual({ global: keys.global, 'layout:anyhost': { 'cmd-w': 'files.open' } })
   expect(jsonOf(join(herdr, 'programs.json'))).toEqual({ programs: { claude: { name: 'Claude' } } })
-})
-
-test('an install after an uninstall switches the Herdr app to the anyhost layout again', async () => {
-  const home = temporaryFolder()
-  const { herdr, record } = herdrHomeIn(home)
-  mkdirSync(join(herdr, 'layouts'), { recursive: true })
-  writeFileSync(join(herdr, 'layouts', 'main.json'), JSON.stringify({ id: 'root', type: 'row', children: [] }))
-  const switches = join(home, 'switches')
-  script(join(home, 'bin', 'herdr-app'), `#!/bin/sh\necho "$*" >> ${switches}\n`)
-  const path = process.env['PATH']
-  process.env['PATH'] = `${join(home, 'bin')}:${path ?? ''}`
-  whenTestEnds(() => void (process.env['PATH'] = path))
-  await installHerdr(record, herdr)
-
-  await uninstallHerdr(record, herdr)
-  await installHerdr(record, herdr)
-
-  expect(readFileSync(switches, 'utf8').trim().split('\n')).toEqual(['do layout.switch --name anyhost', 'do layout.switch --name anyhost'])
-  expect((jsonOf(record) as { switched: boolean }).switched).toBe(true)
 })

@@ -7,8 +7,7 @@ import { dirname, join } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
 import { openCapture, openDatabase, uploadSessions, type Capture } from '../src/capture.ts'
 import { commandOf, currentFolderOf, processes } from '../src/claude.ts'
-import { machinesOf, type Device, type MachineRoots } from '../src/device.ts'
-import type { Relay } from '../src/relay.ts'
+import { type Device, type MachineRoots } from '../src/device.ts'
 import { failTest, noCode, statusOn, until, type MemoryRelay } from './memory.ts'
 import { whenTestEnds } from './test.ts'
 import { TIMES } from './times.ts'
@@ -37,6 +36,10 @@ export function spawnForTest<const In extends SpawnOptions.Writable = 'ignore', 
   const child = Bun.spawn(argv, { ...options, env: { ...TIMES, ...(options.env ?? process.env) }, detached: true })
   sessions.add(child.pid)
   whenTestEnds(async () => {
+    if (argv.includes('--coverage') && child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGUSR2')
+      await Promise.race([child.exited, Bun.sleep(5000)])
+    }
     killSession(child.pid)
     await child.exited
     killSession(child.pid)
@@ -202,6 +205,9 @@ export const decoder = new TextDecoder()
 export const textOfFrame = (frame: Uint8Array): string => decoder.decode(zstdDecompressSync(frame))
 export const HOST: Device = { id: 'device-host', name: 'anyhost-a', os: 'linux', arch: 'arm64' }
 export const CLI = join(import.meta.dir, '..', 'src', 'main.ts')
+const COVERAGE = process.env['ANYHOST_COVERAGE_DIR']
+export const programRun = (env: Record<string, string>, ...args: string[]): { readonly argv: string[]; readonly env: Record<string, string> } =>
+  COVERAGE === undefined || args[0] !== 'serve' ? { argv: ['bun', CLI, ...args], env } : { argv: ['bun', 'test', '--coverage', '--coverage-reporter=lcov', `--coverage-dir=${join(COVERAGE, crypto.randomUUID())}`, join(import.meta.dir, '..', 'coverage', 'program.test.ts')], env: { ...env, ANYHOST_COVERED_ARGV: JSON.stringify(args) } }
 
 export function captureOn(device: Device, relay: MemoryRelay, home = join(temporaryFolder(), 'home'), state = join(temporaryFolder(), 'state'), code = noCode, compactLagMs?: number) {
   const roots: MachineRoots = { home, claudeHome: join(home, '.claude'), claudeTmp: join(home, 'tmp', 'claude-1000'), codexHome: join(home, '.codex') }
@@ -377,7 +383,8 @@ export async function machineFor(relay: MemoryRelay, device: Device, person: Rec
 }
 
 export async function serveOn(env: Record<string, string>): Promise<{ readonly address: string; readonly child: Subprocess; readonly logged: () => string; readonly logEnded: Promise<void>; readonly logs: (text: string) => Promise<void> }> {
-  const child = spawnForTest(['bun', CLI, 'serve'], { env, stdout: 'pipe', stderr: 'pipe' })
+  const run = programRun(env, 'serve')
+  const child = spawnForTest(run.argv, { env: run.env, stdout: 'pipe', stderr: 'pipe' })
   let logged = ''
   const awaited = new Map<string, () => void>()
   const heard = (): void => {
@@ -399,17 +406,19 @@ export async function serveOn(env: Record<string, string>): Promise<{ readonly a
     })
   const reader = child.stdout.getReader()
   let printed = ''
-  while (!printed.includes('\n')) {
+  while (!printed.replace(/^bun test v.*\n/, '').includes('\n')) {
     const { value, done } = await reader.read()
     if (done) throw new Error(`anyhost serve exited, having printed ${JSON.stringify(printed)}.`)
     printed += decoder.decode(value)
   }
   reader.releaseLock()
+  printed = printed.replace(/^bun test v.*\n/, '')
   return { address: printed.slice(0, printed.indexOf('\n')), child, logged: () => logged, logEnded, logs }
 }
 
 export async function anyhostOn(env: Record<string, string>, args: readonly string[], input = ''): Promise<{ readonly code: number; readonly out: string; readonly err: string }> {
-  const child = spawnForTest(['bun', CLI, ...args], { env, stdin: new TextEncoder().encode(input), stdout: 'pipe', stderr: 'pipe' })
+  const run = programRun(env, ...args)
+  const child = spawnForTest(run.argv, { env: run.env, stdin: new TextEncoder().encode(input), stdout: 'pipe', stderr: 'pipe' })
   const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
   return { code, out, err }
 }
@@ -429,6 +438,7 @@ export const ranAnHourAgo = (machine: { readonly env: Record<string, string> }):
 export const LAPTOP: Device = { id: 'device-laptop', name: 'anyhost-b', os: 'linux', arch: 'arm64' }
 export const WORKER: Device = { id: 'device-worker', name: 'anyhost-a', os: 'linux', arch: 'arm64' }
 export const logOf = (folder: string, name: string): string[] => readFileSync(join(folder, name), { encoding: 'utf8', flag: 'a+' }).split('\n').filter((line) => line !== '')
+export const stopsOf = (folder: string, session: string): number => logOf(folder, 'cmod.log').filter((line) => line === `sessions release ${session}` || line === `sessions end ${session}` || line.startsWith(`sessions end ${session} `)).length
 type Run = { readonly at: number; readonly cwd: string; readonly session: string; readonly command: string }
 const startsOn = (folder: string): Run[] =>
   logOf(folder, 'hc.log').map((line) => {
@@ -514,7 +524,6 @@ export const keepsWriting = (laptop: { readonly cwd: string; readonly transcript
   return { written: () => lines, stop: () => clearInterval(writing) }
 }
 export const DESKTOP: Device = { id: 'device-desktop', name: 'anyhost-c', os: 'linux', arch: 'arm64' }
-export const listedConnected = async (asking: Relay, id: string): Promise<boolean | undefined> => (await machinesOf(asking)).find((machine) => machine.id === id)?.connected
 export function tripOn(laptop: { readonly env: Record<string, string> }): string {
   const origin = join(temporaryFolder(), 'trip.git')
   const checkout = join(laptop.env['HOME'] ?? '', 'trip')

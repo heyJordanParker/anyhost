@@ -14,15 +14,15 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 
 ## Commands
 
-- CI runs these on macOS and Linux:
+- CI runs these on Linux, as devbox runs:
   - `bun run --cwd cli check` type-checks the program.
   - `bun run --cwd relay check` type-checks the Worker against Cloudflare's types.
   - `bun run --cwd cli test` runs `cli/tests/`, each file in its own worker, slowest first per `cli/tests/timings.json`.
   - `cmod check .` type-checks, lints with oxlint and runs the mod's and the relay's tests.
 - `bun run --cwd cli check` and `bun run --cwd cli test` first build `relay/dist/relay.js`, which the program embeds. The program's tests need `bun install --cwd relay` for Miniflare.
 - `herdr-app check herdr/anyhost` loads the pane.
-- `bun test --timings tests/timings.json --update-timings ./tests` in `cli/` records each file's time after big changes.
-- A release raises only `.claude-plugin/plugin.json`'s `version`. A push to `main` publishes `v<version>` once CI passes on both systems. `docs/releasing.md` holds the steps.
+- In `cli/`, `bun test --timings tests/timings.json --update-timings ./tests` records each file's time, and `bun run coverage` line coverage, the program's process included.
+- A release raises only `.claude-plugin/plugin.json`'s `version`. A push to `main` publishes `v<version>` once CI passes. `docs/releasing.md` holds the steps.
 
 ## Code
 
@@ -33,7 +33,7 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 
 ## The models the Architecture copies
 
-- Sessions follow Chrome's discarded tabs, and cmod discards them: cmod releases an idle session and reopens it in its tab on a key, an open or a message. anyhost tells cmod each running session's release policy (`setReleasePolicies` in `serve.ts`): a pinned one never, a snoozed, settled or archived one once no screen shows it (`LEFT_SCREEN_MS`), any other after 24 hours (`ANYHOST_STOP_MS`). Every 5 s it tells cmod which sessions a window shows. A session is asleep while it has a tab and cmod runs no process for it.
+- Sessions follow Chrome's discarded tabs: cmod releases an idle session and reopens it in its tab on a key, an open or a message. anyhost tells cmod each running session's release policy (`setReleasePolicies` in `serve.ts`): a pinned one never, a snoozed, settled or archived one once no screen shows it (`LEFT_SCREEN_MS`), any other after 24 hours (`ANYHOST_STOP_MS`). Every 5 s it tells cmod which sessions a window shows. A session is asleep while it has a tab and cmod runs no process for it.
 - The list and its states follow T3 Code's sidebar (`Sidebar.logic.ts`). A project is a remote (`checkoutOf`). `stateOf` in `shared.ts` computes every state on read from timestamps.
 - A session's files live in R2 as a journal of zstd frames under `journals/<session>/`, as Litestream streams a database. Large files go up as `chunks/<session>/<sha256>`, deleted a day after a rewrite finds them unnamed (`sweepChunks`). `cmod/Repository` keeps cmod's files under `repositories/`, a file over `PART_BYTES` as one R2 multipart upload through the relay. Journals seal and compact as Kafka compacts a log (`rewriteJournal` in `capture.ts`).
 - A copy of a session another machine holds ends once its turn ends, as Dropbox's conflicted copy: a turn the Pool refused becomes a fork titled `<title> (conflicted copy from <machine>)` (`keepConflictedCopy` in `resume.ts`).
@@ -47,7 +47,7 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 ## The limits the code is shaped around
 
 - Cloudflare's Free plan allows 100,000 Worker requests a day, then answers 429 `error code: 1027` until 00:00 UTC (`isDailyLimit` in `relay.ts`). Journal rewrites stop for the day at `REWRITE_OPS_PER_DAY`.
-- The Pool's SQLite allows 5,000,000 rows read a day on the Free plan, so the `claims` op reads only the rows under a prefix.
+- The Pool's SQLite allows 5,000,000 rows read a day free, so the `claims` op reads only the rows under a prefix.
 - R2's free tier allows 1,000,000 Class A requests a month, so the option `uploadEvery` defaults to 5 seconds.
 - The Pool counts a socket alive only while it heard from it within `LIVE_MS`, because Cloudflare keeps a sleeping machine's half-open socket listed.
 - A ping answered by `setWebSocketAutoResponse` never wakes the Pool, so its alarm, every `LIVE_MS` while two or more machines connect, finds a silent socket and sends `presence`.

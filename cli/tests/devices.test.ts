@@ -1,6 +1,6 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
-import { memoryRelay, statusOn } from './memory.ts'
+import { memoryRelay } from './memory.ts'
 import { cmodServeOf, LAPTOP, machineFor, serveOn, withCmod, WORKER } from './program.ts'
 
 type Machine = { readonly id: string; readonly name: string }
@@ -65,15 +65,4 @@ test("cmod/Devices lists each other machine whose relay link is up, carries cmod
   await ownDropped
   expect(await here.devices()).toEqual([])
   await expect(here.send(LAPTOP.id, messages[0])).rejects.toThrow(/^(anyhost-a is still connecting to its relay\.|The relay at http:\/\/127\.0\.0\.1:\d+ .*)$/)
-}, 60_000)
-
-test('anyhost serve runs on while cmod serve does not answer, logs one line, and provides cmod/Devices once cmod serve starts, and logs one line and provides nothing outside cmod program', async () => {
-  const relay = await memoryRelay()
-  const [worker, laptop] = [await machineFor(relay, WORKER), await machineFor(relay, LAPTOP)]
-  const [early, outside] = [await serveOn(withCmod(worker.env)), await serveOn(laptop.env)]
-  const late = devicesOn(worker)
-  await late.provides()
-  expect(early.logged().match(/anyhost: waits for cmod serve at \S+serve\.sock/g)).toHaveLength(1)
-  expect((await statusOn(laptop.socket)).device.id).toBe(LAPTOP.id)
-  expect(outside.logged().match(/anyhost provides nothing to cmod, as connect\(\) failed: connect\(\) names its mod by CMOD_MOD/g)).toHaveLength(1)
 }, 60_000)

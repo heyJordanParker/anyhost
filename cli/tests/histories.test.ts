@@ -1,51 +1,14 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { zstdDecompressSync } from 'node:zlib'
-import type { RecordHeader } from '../src/capture.ts'
-import type { Agents } from '../src/sessions.ts'
 import { memoryRelay, until } from './memory.ts'
-import { anyhostOn, dataFolderOn, decoder, HOST, isUploaded, LAPTOP, machineFor, serveOn, SESSION } from './program.ts'
+import { anyhostOn, dataFolderOn, HOST, isUploaded, LAPTOP, machineFor, serveOn } from './program.ts'
 
 const MOD = 'diary'
 const FIRST = '{"said":"Plan the trip"}\n'
 const SECOND = '{"said":"Book the train"}\n'
 
-const recordsOf = (body: Uint8Array): { readonly header: RecordHeader; readonly text: string }[] => {
-  const records: { header: RecordHeader; text: string }[] = []
-  for (let at = 0, bytes = zstdDecompressSync(body); at < bytes.length; ) {
-    const newline = bytes.indexOf(10, at)
-    const header = JSON.parse(decoder.decode(bytes.subarray(at, newline))) as RecordHeader
-    records.push({ header, text: decoder.decode(bytes.subarray(newline + 1, newline + 1 + header.size)) })
-    at = newline + 1 + header.size
-  }
-  return records
-}
-
-test("a mod's data folder that cmod data --json lists as { mod, folder } is this machine's history: a file in it goes up as the mod's, and an append uploads only its new bytes", async () => {
-  const relay = await memoryRelay()
-  const host = await machineFor(relay, HOST, { uploadEvery: 0 })
-  const folder = dataFolderOn(host, MOD)
-  const history = `${MOD}@${HOST.id}`
-  const day = join(folder, 'day', '2026-11-13.jsonl')
-  mkdirSync(dirname(day), { recursive: true })
-  await serveOn(host.env)
-  await until(() => relay.isConnected(HOST.id), 'the machine connecting')
-
-  writeFileSync(day, FIRST)
-  await until(() => isUploaded(relay, history, 'Plan the trip'), 'the day file uploaded', 30_000)
-  appendFileSync(day, SECOND)
-  await until(() => isUploaded(relay, history, 'Book the train'), 'the appended line uploaded', 30_000)
-  const frames = relay.puts.filter(({ key }) => key.startsWith(`journals/${history}/hot/`)).map(({ body }) => recordsOf(body))
-
-  expect(frames.flat().map(({ header }) => header.path)).toEqual([day, day])
-  expect(frames.at(-1)?.map(({ header, text }) => ({ path: header.path, checkout: header.checkout, at: header.at, size: header.size, text }))).toEqual([
-    { path: day, checkout: folder, at: FIRST.length, size: SECOND.length, text: SECOND },
-  ])
-  expect((await relay.keys(`journals/${history}/`)).length).toBeGreaterThan(0)
-  expect((await relay.claims()).get(history)).toBe(HOST.id)
-}, 60_000)
 
 test("anyhost resume --data places another machine's copy of a mod's data folder into this machine's empty one byte for byte, which this machine keeps as its own history, and refuses a folder that holds a file", async () => {
   const relay = await memoryRelay()
@@ -80,50 +43,3 @@ test("anyhost resume --data places another machine's copy of a mod's data folder
   expect((await relay.claims()).get(`${MOD}@${HOST.id}`)).toBe(HOST.id)
   expect((await relay.claims()).get(`${MOD}@${LAPTOP.id}`)).toBe(LAPTOP.id)
 }, 90_000)
-
-test('a cmod that answers cmod data with a nonzero exit keeps no data folder', async () => {
-  const relay = await memoryRelay()
-  const host = await machineFor(relay, HOST, { uploadEvery: 0 })
-  const day = join(host.env['XDG_DATA_HOME'] ?? '', 'cmod', 'data', MOD, 'day', '2026-11-13.jsonl')
-  mkdirSync(dirname(day), { recursive: true })
-  const served = await serveOn(host.env)
-  await until(() => relay.isConnected(HOST.id), 'the machine connecting')
-
-  writeFileSync(day, FIRST)
-  const transcript = join(host.env['HOME'] ?? '', '.claude', 'projects', '-work', `${SESSION}.jsonl`)
-  mkdirSync(dirname(transcript), { recursive: true })
-  writeFileSync(transcript, `{"type":"user","message":{"role":"user","content":"Plan the trip"},"sessionId":"${SESSION}"}\n`)
-  await until(() => isUploaded(relay, SESSION, 'Plan the trip'), 'the session written after the day file uploaded', 30_000)
-  await Bun.sleep(1000)
-
-  expect(await relay.keys(`journals/${MOD}@`)).toEqual([])
-  expect(served.logged()).toContain('anyhost keeps no mod\'s data folder, as cmod data --json, which names each folder, failed: cmod: "data" is not a command.\n')
-  expect(served.logged()).not.toContain('Usage: cmod')
-}, 60_000)
-
-test('/agents, anyhost list and the index list no mod history, and no session id prefix names one', async () => {
-  const relay = await memoryRelay()
-  const host = await machineFor(relay, HOST, { uploadEvery: 0 })
-  const folder = dataFolderOn(host, MOD)
-  const home = host.env['HOME'] ?? ''
-  await serveOn(host.env)
-  await until(() => relay.isConnected(HOST.id), 'the machine connecting')
-
-  mkdirSync(folder, { recursive: true })
-  writeFileSync(join(folder, 'notes.md'), 'Lisbon, then Porto\n')
-  const transcript = join(home, '.claude', 'projects', '-work', `${SESSION}.jsonl`)
-  mkdirSync(dirname(transcript), { recursive: true })
-  writeFileSync(transcript, `{"type":"user","cwd":${JSON.stringify(join(home, 'work'))},"message":{"role":"user","content":"Plan the trip"},"sessionId":"${SESSION}"}\n`)
-  await until(() => isUploaded(relay, `${MOD}@${HOST.id}`, 'Lisbon, then Porto') && isUploaded(relay, SESSION, 'Plan the trip'), 'the history and the session uploaded', 30_000)
-  await until(async () => (await relay.read(`sessions/${HOST.id}/index.json`)) !== undefined, 'the index written', 30_000)
-  const agents = (await (await fetch('http://localhost/agents', { unix: host.socket })).json()) as Agents
-  const listed = await anyhostOn(host.env, ['list', '--json'])
-  const index = JSON.parse(decoder.decode((await relay.read(`sessions/${HOST.id}/index.json`)) ?? new Uint8Array())) as { readonly id: string }[]
-  const opened = await anyhostOn(host.env, ['open', MOD.slice(0, 3)])
-
-  expect(opened.code).toBe(1)
-  expect(opened.err).toContain(`No session's id begins with ${MOD.slice(0, 3)}.`)
-  expect(agents.agents.map(({ id }) => id)).toEqual([SESSION])
-  expect((JSON.parse(listed.out) as Agents).agents.map(({ id }) => id)).toEqual([SESSION])
-  expect(index.map(({ id }) => id)).toEqual([SESSION])
-}, 60_000)

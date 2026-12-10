@@ -3,7 +3,6 @@ preload = ["./tests/times.ts"]
 concurrentTestGlob = [
   "**/tests/activity.test.ts",
   "**/tests/agents.test.ts",
-  "**/tests/asleep.test.ts",
   "**/tests/backup.test.ts",
   "**/tests/cmod-sessions.test.ts",
   "**/tests/commands.test.ts",

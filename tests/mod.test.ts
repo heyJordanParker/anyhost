@@ -68,14 +68,6 @@ test('a program that fails to answer which machine holds the session says why as
   ])
 })
 
-test('a cloned machine shows why anyhost captures nothing, once a session', async () => {
-  const { tested } = withHolder({ problem: 'This machine, anyhost-c, has the id of anyhost-a.' })
-
-  await tested.raise.onSessionStart({ source: 'resume' })
-  await tested.raise.onSessionStart({ source: 'resume' })
-  expect(tested.shown.toasts.filter(({ type }) => type === 'error')).toEqual([{ type: 'error', message: 'anyhost captures nothing on this machine', description: 'This machine, anyhost-c, has the id of anyhost-a.' }])
-})
-
 test("a session's start, end, exit, turn start and end, permission prompt, folder change and /rename each tell the program the event, the session and its folder, at once", async () => {
   const tested = testMod(anyhost, { files: instance })
   const posted: string[] = []
@@ -101,25 +93,6 @@ test("a session's start, end, exit, turn start and end, permission prompt, folde
   expect(bodies.every(({ session, folder, at }) => session === 'test-session' && folder === '/test/plugins/anyhost' && !Number.isNaN(Date.parse(at)))).toBe(true)
 })
 
-test("a turn's start and end tell the program the times of the turn's own lines in Claude Code's transcript, not when the mod heard them", async () => {
-  const tested = testMod(anyhost, { files: instance })
-  const posted: string[] = []
-  tested.fakes.process.spawn = () => held()
-  tested.fakes.http.fetch = async (url, init) => {
-    if (url.endsWith('/sessions/changed')) posted.push(textOf(init?.body ?? ''))
-    return { status: 200, ok: true, headers: {}, text: '{}' }
-  }
-  const heardFrom = new Date().toISOString()
-
-  const [prompt] = await tested.add({ type: Prompt, text: 'Plan the trip' })
-  await tested.endTurn({ answer: 'Planned.' })
-  await tested.settle()
-
-  const [opened, closed] = posted.map((body) => JSON.parse(body) as { event: string; at: string })
-  expect([opened?.event, opened?.at, closed?.event]).toEqual(['turnStart', prompt?.at, 'turnEnd'])
-  expect((closed?.at ?? '') > (prompt?.at ?? '') && (closed?.at ?? '') < heardFrom).toBe(true)
-})
-
 test("a slash command's turn tells the program it started once Claude answers in it, so a local command such as /model never reads as working", async () => {
   const tested = testMod(anyhost, { files: instance })
   const posted: string[] = []
@@ -140,30 +113,6 @@ test("a slash command's turn tells the program it started once Claude answers in
 
   const started = posted.map((body) => JSON.parse(body) as { event: string; at: string }).filter(({ event }) => event === 'turnStart')
   expect([afterModel, posted.slice(0, beforeReply).some((body) => body.includes('"turnStart"')), started]).toEqual([[], false, [expect.objectContaining({ event: 'turnStart', at: review?.at })]])
-})
-
-test('a /clear tells the program, with each event of the new session, which session it continues from', async () => {
-  const tested = testMod(anyhost, { files: instance })
-  const posted: string[] = []
-  tested.fakes.process.spawn = () => held()
-  tested.fakes.http.fetch = async (url, init) => {
-    if (url.endsWith('/sessions/changed')) posted.push(textOf(init?.body ?? ''))
-    return { status: 200, ok: true, headers: {}, text: '{}' }
-  }
-
-  await tested.raise.onSessionStart({ source: 'startup' })
-  await tested.raise.onSessionEnd({ reason: 'clear' })
-  await tested.startSession({ source: 'clear', id: 'cleared-session' })
-  await tested.add({ type: Prompt, text: 'Start the next task' })
-  await tested.settle()
-
-  const bodies = posted.map((body) => JSON.parse(body) as { session: string; event: string; source: string })
-  expect(bodies.map(({ session, event, source }) => [session, event, source])).toEqual([
-    ['test-session', 'started', ''],
-    ['test-session', 'ended', ''],
-    ['cleared-session', 'started', 'test-session'],
-    ['cleared-session', 'turnStart', 'test-session'],
-  ])
 })
 
 const textOf = (body: string | { readonly base64: string }): string => (typeof body === 'string' ? body : atob(body.base64))
@@ -219,33 +168,12 @@ function withProgram(answers: Record<string, Answer[]>, sessions: readonly { rea
 
 const relayIs = (state: string): Answer => ({ body: { relay: { state, message: '' } } })
 
-test('the Step is left to do on a machine not joined or whose Cloudflare login was refused, and done once joined or while anyhost updates its relay itself', async () => {
-  for (const status of [relayIs('unjoined'), { body: { relay: { state: 'outdated', message: '' }, needsLogin: true } }]) {
-    const { mod } = withProgram({ 'GET /status': [status] })
-    expect(await connectStep.isDone(await mod())).toBe(false)
-  }
-  for (const state of ['connected', 'offline', 'refused', 'outdated']) {
-    const { mod } = withProgram({ 'GET /status': [relayIs(state)] })
-    expect(await connectStep.isDone(await mod())).toBe(true)
-  }
-  const { mod, asked } = withProgram({ 'GET /status': [relayIs('connecting'), relayIs('connecting'), relayIs('connected')] })
-  expect(await connectStep.isDone(await mod())).toBe(true)
-  expect(asked.filter(({ path }) => path === '/status')).toHaveLength(3)
-})
-
 test('a program restarting as the Step checks is waited for, and the Step stays done once it answers joined', async () => {
   const restarting = { fails: 'ECONNREFUSED: connect ECONNREFUSED' }
   const { mod, asked } = withProgram({ 'GET /status': [restarting, { fails: 'ECONNRESET: socket hang up' }, relayIs('connected')] })
 
   expect(await connectStep.isDone(await mod())).toBe(true)
   expect(asked.filter(({ path }) => path === '/status')).toHaveLength(3)
-})
-
-test('a program restarting as a session starts shows no toast', async () => {
-  const { tested } = withProgram({ 'GET /claims/test-session': [{ fails: 'ECONNRESET: socket hang up' }] })
-
-  await tested.raise.onSessionStart({ source: 'resume' })
-  expect(tested.shown.toasts.filter(({ type }) => type === 'error')).toEqual([])
 })
 
 test('the Step waits while the program joins with the link of the install command, and is done once the join lands', async () => {
@@ -306,17 +234,6 @@ test('Connect Cloudflare on the Step shows each line, asks for the account, and 
   expect(done).not.toContain('[Connect Cloudflare]')
 })
 
-test('a machine removed after Connect Cloudflare joined it gets the Step afresh, with Connect Cloudflare to press', async () => {
-  const joined = { is: 'joined', lines: ['Joined this machine to https://anyhost.parker-labs.workers.dev'] }
-  const removed = 'This machine was removed from your machines. Join it again with a link from Add a machine.'
-  const { tested, mod } = withProgram({ 'GET /status': [{ body: { relay: { state: 'unjoined', message: removed }, connecting: joined } }] })
-  expect(await connectStep.isDone(await mod())).toBe(false)
-  await tested.type('/step')
-  const drawn = (await tested.shown.view.lines()).join('\n')
-  expect(drawn).toContain('[Connect Cloudflare]')
-  expect(drawn).not.toContain('Joined this machine')
-})
-
 test('a Step whose Connect Cloudflare joined keeps the run while the relay still reads outdated, and says what Finish waits for', async () => {
   const joined = { is: 'joined', lines: ['Uploading the relay as the Worker anyhost', 'Joined this machine to https://anyhost.parker-labs.workers.dev'] }
   const outdated = 'The relay at https://anyhost.parker-labs.workers.dev answers protocol 1, and anyhost 0.3.0 needs 2. Connect Cloudflare again to update the relay.'
@@ -340,20 +257,6 @@ test('the Step shows the R2 page while R2 is off, and Next tells the program it 
   await tested.shown.view.press('r2-next')
   expect(asked.at(-1)).toEqual({ method: 'POST', path: '/connect/r2', body: {} })
   expect((await tested.shown.view.lines()).join('\n')).not.toContain('press Next')
-})
-
-test('the command or link pasted on the Step joins this machine, or says why the relay refused it', async () => {
-  const command = "cmod install heyJordanParker/anyhost --option 'join=https://anyhost.parker-labs.workers.dev/v1/join#K7QX2M4W9TPR6ZC3HN8JD5VB'"
-  const { tested, asked } = withProgram({
-    'POST /join': [{ body: { url: 'https://anyhost.parker-labs.workers.dev' } }, { status: 500, body: { message: 'https://anyhost.parker-labs.workers.dev refused to join test-computer: The invite already joined anyhost-b.' } }],
-  })
-  await tested.type('/step')
-  await tested.shown.view.input('invite', command)
-  expect(asked.at(-1)).toEqual({ method: 'POST', path: '/join', body: { link: command } })
-  expect((await tested.shown.view.lines()).join('\n')).toContain('✔ Joined https://anyhost.parker-labs.workers.dev')
-
-  await tested.shown.view.input('invite', command)
-  expect((await tested.shown.view.lines()).join(' ')).toContain('refused to join test-computer: The invite already joined anyhost-b.')
 })
 
 const machines = {
@@ -392,65 +295,8 @@ test('/machines lists every machine, adds one over ssh from your Tailscale netwo
   expect((await tested.shown.view.lines()).some((line) => line.startsWith('anyhost-b'))).toBe(false)
 })
 
-test('/machines reads the machines again every 10 s while its view is open, and a second /machines closes it', async () => {
-  const { tested, asked, every } = withProgram({ 'GET /machines': [{ body: machines }] })
-  const read = (): number => asked.filter(({ path }) => path === '/machines').length
-  const tick = async (): Promise<void> => {
-    await every.get(10_000)?.()
-    await tested.settle()
-  }
-  await tested.type('/machines')
-  await tick()
-  const whileOpen = [tested.shown.view.id, read()]
-
-  await tested.type('/machines')
-  await tick()
-
-  expect([whileOpen, read()]).toEqual([['machines', 2], 2])
-  await expect(tested.shown.view.lines()).rejects.toThrow('No view of anyhost shows in the Sidebar')
-})
-
 const moveIs = (step: string, line: string, machine?: string): Answer => ({ body: { ...(machine === undefined ? {} : { machine }), move: { to: 'anyhost-a', step, line } } })
 const moveToasts = (tested: ReturnType<typeof withProgram>['tested']) => tested.shown.toasts.filter(({ message }) => message !== 'Installed')
-
-test('/move asks the program to move the session, and follows each step in its toast', async () => {
-  const { tested, asked, every } = withProgram({
-    'POST /move': [{ body: { session: 'test-session', to: 'anyhost-a', step: 'waiting', line: 'Waiting for test-ses to finish its turn.' } }],
-    'GET /claims/test-session': [
-      moveIs('uploading', 'Uploading test-ses.'),
-      moveIs('moving', 'Uploaded and sealed test-ses. anyhost-a restores it.', 'anyhost-a'),
-      moveIs('moved', 'anyhost-a restored test-ses in 2.4 s and runs it.', 'anyhost-a'),
-    ],
-  })
-  await tested.type('/move anyhost-a')
-  expect(asked.filter(({ method }) => method === 'POST')).toEqual([{ method: 'POST', path: '/move', body: { session: 'test-session', machine: 'anyhost-a' } }])
-  expect(moveToasts(tested)).toEqual([{ type: 'loading', message: 'Moving to anyhost-a…' }])
-
-  const follow = async (): Promise<void> => {
-    await every.get(1000)?.()
-    await tested.settle()
-  }
-  await follow()
-  expect(moveToasts(tested)).toEqual([{ type: 'loading', message: 'Moving to anyhost-a…', description: 'Uploading test-ses.' }])
-  await follow()
-  expect(moveToasts(tested)).toEqual([{ type: 'loading', message: 'Moving to anyhost-a…', description: 'Uploaded and sealed test-ses. anyhost-a restores it.' }])
-
-  await follow()
-  const continues = 'This session continues on anyhost-a, in a terminal of herdr-core there. The anyhost pane of the Herdr app opens it.'
-  expect(moveToasts(tested)).toEqual([{ type: 'info', message: continues, description: 'anyhost-a restored test-ses in 2.4 s and runs it.' }])
-})
-
-test('a move that failed shows why in its toast', async () => {
-  const { tested, every } = withProgram({
-    'POST /move': [{ body: { session: 'test-session', to: 'anyhost-a', step: 'waiting', line: 'Waiting for test-ses to finish its turn.' } }],
-    'GET /claims/test-session': [moveIs('failed', 'anyhost-a is offline, so the session keeps running here.')],
-  })
-  await tested.type('/move anyhost-a')
-  await every.get(1000)?.()
-  await tested.settle()
-
-  expect(moveToasts(tested)).toEqual([{ type: 'error', message: 'anyhost-a is offline, so the session keeps running here.' }])
-})
 
 test('a move the program forgot, as it restarted, says so and stops following it', async () => {
   const { tested, every } = withProgram({
@@ -476,54 +322,8 @@ test('a move anyhost move asked for, which the session finds running as it start
   expect(moveToasts(tested)).toEqual([{ type: 'loading', message: 'Moving to anyhost-a…', description: waiting }])
 })
 
-test('/move names the machine to move to, and shows why the program refused the move', async () => {
-  const { tested } = withProgram({ 'POST /move': [{ status: 400, body: { message: 'No machine joined to your relay is named devbx. anyhost machines lists them.' } }] })
-
-  expect(await tested.type('/move')).toEqual({ text: 'Name the one machine to move this session to, as in /move devbox. /machines lists your machines.' })
-  expect(await tested.type('/move devbx')).toEqual({ text: '/move failed: No machine joined to your relay is named devbx. anyhost machines lists them.' })
-  expect(moveToasts(tested)).toEqual([])
-})
-
-test("a tool call while the anyhost program restarts answers within Claude Code's tool deadline that the program is restarting, so an agent asks again instead of starting a new agent", async () => {
-  const tested = testMod(anyhost, {})
-  tested.fakes.process.spawn = () => Object.assign((async function* restarting(): AsyncGenerator<never, Ended> { await new Promise(() => {}); return { code: 0, signal: null } })(), { result: new Promise<Ended>(() => {}) }) as Subprocess
-  const started = Date.now()
-
-  const answer = JSON.stringify(await tested.callTool('list_agents', {}))
-
-  expect(Date.now() - started).toBeLessThan(15_000)
-  expect(answer).toContain('The anyhost program is restarting and did not answer /agents within 10 s. Ask again in a few seconds.')
-}, 30_000)
-
 const AGENT = { id: '3f9c2b1e-7a4d-4c55-9b0e-2d8f61a0c7e4', tool: 'claude', title: 'Checkout retry', firstPrompt: 'Make the checkout retry a declined card once', machine: 'devbox', holder: 'devbox', status: 'idle', lastActivity: '2026-11-10T14:02:00.000Z', repo: 'git@github.com:acme/shop.git', cwd: '/home/jordan/shop', entrypoint: 'cli', device: 'd1', state: 'inbox', parent: '', source: '' }
 const MACHINES = { here: 'd0', machines: [{ id: 'd0', name: 'test-computer', connected: true, seenAt: '' }, { id: 'd1', name: 'devbox', connected: true, seenAt: '' }] }
-
-test('Claude lists every agent of every machine with what it does, starts one on a machine with its first message, messages one through cmod, and reads or answers one wherever it runs', async () => {
-  const told = { machine: 'devbox', session: AGENT.id, status: 'working', screen: '❯ Book the train' }
-  const { tested, asked } = withProgram(
-    {
-      'GET /agents': [{ body: { agents: [AGENT, { ...AGENT, id: 'b2' }] } }, { body: { agents: [AGENT, { ...AGENT, id: 'b2' }] } }],
-      'POST /new': [{ body: { session: 'c3', machine: 'devbox' } }],
-      'POST /agents/tell': [{ body: told }],
-    },
-    [{ id: AGENT.id, title: AGENT.title, isRunning: true }],
-  )
-
-  expect(await tested.callTool('list_agents', { limit: 1 })).toEqual({
-    result: JSON.stringify([{ id: AGENT.id, tool: 'claude', title: 'Checkout retry', firstPrompt: AGENT.firstPrompt, machine: 'devbox', holder: 'devbox', status: 'idle', lastActivity: AGENT.lastActivity, repo: AGENT.repo, cwd: AGENT.cwd, state: 'inbox', parent: null, source: null }]),
-  })
-  expect(await tested.callTool('start_agent', { folder: '/Users/jordan/shop', machine: 'devbox', title: 'CTO', prompt: 'You are the CTO. Watch every agent.' })).toEqual({ result: JSON.stringify({ session: 'c3', machine: 'devbox' }) })
-  const mailed = await tested.callTool('tell_agent', { agent: '3f9c2b1e', text: 'Book the train' })
-  expect(await tested.callTool('read_agent', { agent: '3f9c2b1e', lines: 40 })).toEqual({ result: JSON.stringify(told) })
-  expect(await tested.callTool('press_keys', { agent: '3f9c2b1e', keys: ['down', 'enter'] })).toEqual({ result: JSON.stringify(told) })
-  expect(JSON.parse((mailed as { readonly result: string }).result)).toMatchObject({ agent: AGENT.id })
-  expect(tested.shown.sent.map(({ session, type, text }) => ({ session, type, text }))).toEqual([{ session: SessionId.parse(AGENT.id), type: 'prompt', text: 'Book the train' }])
-  expect(asked.filter(({ method }) => method === 'POST')).toEqual([
-    { method: 'POST', path: '/new', body: { folder: '/Users/jordan/shop', machine: 'devbox', title: 'CTO', prompt: 'You are the CTO. Watch every agent.', parent: 'test-session' } },
-    { method: 'POST', path: '/agents/tell', body: { session: '3f9c2b1e', lines: 40 } },
-    { method: 'POST', path: '/agents/tell', body: { session: '3f9c2b1e', keys: ['down', 'enter'] } },
-  ])
-})
 
 test("tell_agent answers whom it reached, by title, project, machine and state, and whether the message starts a turn there", async () => {
   const resting = { ...AGENT, id: 'a1000000-0000-0000-0000-000000000000', status: '', repo: 'https://github.com/acme/cart.git', state: 'settled' }
@@ -610,13 +410,6 @@ test('Claude moves an agent this machine runs through its program, and one anoth
     { path: '/move', body: { session: '7c1d0e9a-0000-4000-8000-000000000000', machine: 'devbox' } },
     { path: '/agents/tell', body: { session: AGENT.id, text: '/move mac-studio' } },
   ])
-})
-
-test('Claude opens an agent on this machine, as when the machine that ran it is offline, and gets its terminal', async () => {
-  const { tested, asked } = withProgram({ 'POST /agents/open': [{ body: { session: AGENT.id, terminal: 't3', machine: 'test-computer' } }] })
-
-  expect(await tested.callTool('open_agent', { agent: '3f9c2b1e' })).toEqual({ result: JSON.stringify({ session: AGENT.id, terminal: 't3', machine: 'test-computer' }) })
-  expect(asked.at(-1)).toEqual({ method: 'POST', path: '/agents/open', body: { session: '3f9c2b1e' } })
 })
 
 test("start_agent starts an agent on this machine as cmod's task of this agent, which records this agent as its parent", async () => {

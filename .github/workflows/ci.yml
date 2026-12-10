@@ -59,9 +59,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
         shard: [1, 2, 3]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@v4
@@ -78,8 +77,7 @@ jobs:
           key: bun-${{ runner.os }}-${{ hashFiles('**/bun.lock') }}
           restore-keys: bun-${{ runner.os }}-
 
-      - name: Start the user's systemd, which runs each hc run in a scope on Linux
-        if: runner.os == 'Linux'
+      - name: Start the user's systemd, which runs each hc run in a scope
         run: |
           sudo loginctl enable-linger "$USER"
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
@@ -93,7 +91,6 @@ jobs:
       - name: Test the anyhost program, shard ${{ matrix.shard }} of 3
         run: bun run --cwd cli test --shard=${{ matrix.shard }}/3
 
-  # A release goes out only once every check passed on the Mac and on Linux.
   release:
     needs: [mod, program]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

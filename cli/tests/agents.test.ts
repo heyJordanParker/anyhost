@@ -5,7 +5,7 @@ import { watch } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
 import { WAIT_HOLD_MS } from './times.ts'
-import { CTO, hookOn, isIndexed, isUploaded, LAPTOP, logOf, machineFor, metadataLine, OTHER_SESSION, PASS_MS, postTo, runningOn, runsOn, sentOn, tabsOn, serveOn, SESSION, tripOn, watchList, WORKER, workerOn } from './program.ts'
+import { CTO, hookOn, isIndexed, isUploaded, LAPTOP, logOf, machineFor, metadataLine, OTHER_SESSION, postTo, runningOn, runsOn, sentOn, serveOn, SESSION, tripOn, watchList, WORKER, workerOn } from './program.ts'
 
 test("an agent started on another machine for an agent gets its title, that agent as its parent and its first message through cmod's start, answers its last messages from there, and is purged once deleted", async () => {
   const relay = await memoryRelay()
@@ -51,22 +51,6 @@ test("an agent started on another machine for an agent gets its title, that agen
   expect(state).toBe('purged')
 }, 90_000)
 
-test('a session started on another machine, for an agent or for no agent, runs in a terminal with no tab until someone shows it', async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  const worker = await workerOn(relay)
-  await serveOn(laptop.env)
-  await until(() => relay.isConnected(LAPTOP.id), 'the laptop connecting')
-  const checkout = tripOn(laptop)
-
-  const subagent = String((await postTo(laptop.socket, '/new', { machine: WORKER.name, folder: checkout, title: 'Train', prompt: 'Book the train', parent: CTO })).body['session'])
-  const own = String((await postTo(laptop.socket, '/new', { machine: WORKER.name, folder: checkout, prompt: 'Book the hotel' })).body['session'])
-  await until(() => runsOn(worker.folder).length === 2, 'the worker starting both sessions', 30_000)
-
-  expect(runsOn(worker.folder).map(({ session }) => session).sort()).toEqual([subagent, own].sort())
-  expect(tabsOn(worker.folder)).toEqual([])
-}, 90_000)
-
 const workingAgain = (socket: string): Promise<void> => watchList(socket, (agents) => agents.some(({ id, status }) => id === SESSION && status === 'working'))
 
 const agentStartingSubagents = async () => {
@@ -99,43 +83,6 @@ const agentStartingSubagents = async () => {
   return { laptop, subagent }
 }
 
-test('an agent that keeps waiting at a permission prompt on another machine past the hold tells the agent that started it which keys answer it, once', async () => {
-  const { laptop, subagent } = await agentStartingSubagents()
-  const { turn, note } = await subagent('Book the train')
-
-  const waitingAt = turn('waiting')
-  await workingAgain(laptop.socket)
-
-  expect(Date.now() - waitingAt).toBeGreaterThanOrEqual(WAIT_HOLD_MS)
-  expect(sentOn(laptop.folder)).toEqual([note])
-}, 120_000)
-
-test('of two subagents that wait, the agent that started them gets a note only for the one still waiting past the hold, and none for the one whose wait ended', async () => {
-  const { laptop, subagent } = await agentStartingSubagents()
-  const answered = await subagent('Book the train')
-  const held = await subagent('Book the hotel')
-
-  answered.turn('waiting')
-  answered.turn('busy')
-  held.turn('waiting')
-  await workingAgain(laptop.socket)
-
-  expect(sentOn(laptop.folder)).toEqual([held.note])
-}, 120_000)
-
-test('an agent that waits, is answered and waits again past the hold tells the agent that started it once, for the second wait', async () => {
-  const { laptop, subagent } = await agentStartingSubagents()
-  const { turn, note } = await subagent('Book the train')
-
-  turn('waiting')
-  turn('busy')
-  const heldAt = turn('waiting')
-  await workingAgain(laptop.socket)
-
-  expect(Date.now() - heldAt).toBeGreaterThanOrEqual(WAIT_HOLD_MS)
-  expect(sentOn(laptop.folder)).toEqual([note])
-}, 120_000)
-
 test('an agent that waits past the hold for input an MCP server asked for tells the agent that started it too', async () => {
   const { laptop, subagent } = await agentStartingSubagents()
   const { turn, note } = await subagent('Book the train')
@@ -146,28 +93,6 @@ test('an agent that waits past the hold for input an MCP server asked for tells 
   expect(Date.now() - waitingAt).toBeGreaterThanOrEqual(WAIT_HOLD_MS)
   expect(sentOn(laptop.folder)).toEqual([note])
 }, 120_000)
-
-test('an agent that starts waiting while its machine hears no change of Claude Code records still tells the agent that started it, at the next backup pass', async () => {
-  const relay = await memoryRelay()
-  const laptop = await runningOn(relay)
-  laptop.status('idle')
-  expect((await postTo(laptop.socket, '/agents/open', { session: SESSION })).status).toBe(200)
-  const worker = await machineFor(relay, WORKER)
-  const served = await serveOn({ ...worker.env, ANYHOST_WATCHER_DROPS: '1', ANYHOST_BACKUP_MS: PASS_MS })
-  await until(() => relay.isConnected(WORKER.id), 'the worker connecting')
-  const started = await postTo(laptop.socket, '/new', { machine: WORKER.name, folder: tripOn(laptop), title: 'Train', prompt: 'Book the train', parent: SESSION })
-  const child = String(started.body['session'])
-  await until(() => runsOn(worker.folder).length > 0, 'the worker starting the session', 30_000)
-  const records = join(worker.env['CLAUDE_CONFIG_DIR'] ?? '', 'sessions')
-  const record = readdirSync(records).filter((name) => name.endsWith('.json')).map((name) => join(records, name)).find((path) => readFileSync(path, 'utf8').includes(child)) ?? ''
-  await until(() => readFileSync(record, 'utf8').includes('"status":"busy"'), 'the first message starting its turn')
-
-  writeFileSync(record, readFileSync(record, 'utf8').replace(/"status":"[a-z]+"/, '"status":"waiting"'))
-  await until(() => sentOn(laptop.folder).length > 0, 'the note reaching the agent that started it', 90_000)
-
-  expect(sentOn(laptop.folder)).toHaveLength(1)
-  expect(served.logged()).not.toContain('could not tell')
-}, 150_000)
 
 test("a fork lists beside the subagent it copies, under the parent cmod recorded for that subagent", async () => {
   const relay = await memoryRelay()

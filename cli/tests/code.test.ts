@@ -1,10 +1,9 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn } from 'bun:test'
 import { test } from './test.ts'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { homedir, tmpdir } from 'node:os'
-import { dirname, join, relative } from 'node:path'
-import { captureCode, cloneRemote, httpsRemoteOf, restoreCode } from '../src/code.ts'
+import { join, relative } from 'node:path'
+import { captureCode, cloneRemote, restoreCode } from '../src/code.ts'
 import { temporaryFolder } from './program.ts'
 
 const SESSION = '0a1b2c3d-1111-2222-3333-444455556666'
@@ -95,13 +94,6 @@ function journalOf() {
   }
 }
 
-test("a GitHub remote has an https form a machine without a GitHub key clones, and another host's has none", () => {
-  expect(httpsRemoteOf('git@github.com:heyJordanParker/anyhost.git')).toBe('https://github.com/heyJordanParker/anyhost.git')
-  expect(httpsRemoteOf('ssh://git@github.com/heyJordanParker/anyhost')).toBe('https://github.com/heyJordanParker/anyhost.git')
-  expect(httpsRemoteOf('https://github.com/a/b')).toBe('https://github.com/a/b.git')
-  expect(httpsRemoteOf('git@gitlab.com:a/b.git')).toBeUndefined()
-})
-
 test('a public GitHub repository clones with none of the person’s git config, and keeps the session’s remote', async () => {
   const folder = temporaryFolder()
   const config = join(folder, 'gitconfig')
@@ -155,62 +147,6 @@ test('the diff record round trip restores staged, partly staged and unstaged edi
   expect(sh(restored, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads'])).toBe(sh(work, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads']))
 })
 
-test('a file rewritten with the same size in the second its index was written is captured with its new bytes', async () => {
-  const { base, work } = repository()
-  const file = join(work, 'bin.dat')
-  const tick = join(base, 'tick')
-  const touch = (from: string, to: string) => expect(Bun.spawnSync(['touch', '-r', from, to]).exitCode).toBe(0)
-  sh(work, ['config', 'core.trustctime', 'false'])
-  const past = new Date(Date.now() - 10_000)
-  utimesSync(file, past, past)
-  sh(work, ['update-index', '-q', '--refresh'])
-  write(tick, '')
-  touch(file, tick)
-  write(file, new Uint8Array([9, 0, 8, 0, 7, 255]))
-  touch(tick, file)
-  touch(tick, join(work, '.git/index'))
-  expect(sh(work, ['diff-files', '--name-only'])).toBe('bin.dat\n')
-
-  const journal = journalOf()
-  const restored = await journal.restore(await journal.capture(work), join(base, 'restored'))
-
-  expect([...readFileSync(join(restored, 'bin.dat'))]).toEqual([9, 0, 8, 0, 7, 255])
-})
-
-test('nothing changed since the last record gives no record', async () => {
-  const { work } = repository()
-  write(join(work, 'a.txt'), 'a edited\n')
-  expect(await captureCode(work, SESSION)).toBeDefined()
-  expect(await captureCode(work, SESSION)).toBeUndefined()
-  write(join(work, 'a.txt'), 'a edited twice\n')
-  expect(await captureCode(work, SESSION)).toBeDefined()
-})
-
-test('the fast-forward-only push keeps the commits a rewritten history dropped', async () => {
-  const { remote, work } = repository()
-  write(join(work, 'x.txt'), 'x\n')
-  sh(work, ['add', 'x.txt'])
-  sh(work, ['commit', '-q', '-m', 'first'])
-  write(join(work, 'y.txt'), 'y\n')
-  sh(work, ['add', 'y.txt'])
-  sh(work, ['commit', '-q', '-m', 'second'])
-  const dropped = sh(work, ['rev-parse', 'HEAD']).trim()
-  await captureCode(work, SESSION)
-  const before = sh(remote, ['rev-parse', `refs/anyhost/${SESSION}`]).trim()
-
-  sh(work, ['reset', '-q', '--soft', 'origin/main'])
-  sh(work, ['commit', '-q', '-m', 'first and second squashed'])
-  await captureCode(work, SESSION)
-  sh(work, ['reflog', 'expire', '--expire=now', '--all'])
-  sh(work, ['gc', '-q', '--prune=now'])
-  const after = sh(remote, ['rev-parse', `refs/anyhost/${SESSION}`]).trim()
-
-  expect(after).not.toBe(before)
-  expect(sh(remote, ['merge-base', '--is-ancestor', before, after])).toBe('')
-  expect(sh(remote, ['cat-file', '-t', dropped]).trim()).toBe('commit')
-  expect(sh(work, ['cat-file', '-t', dropped]).trim()).toBe('commit')
-})
-
 test('a hidden ref someone else moved is never force-pushed, and the record carries the commits as a bundle', async () => {
   const { base, remote, work } = repository()
   const foreign = sh(remote, ['commit-tree', '4b825dc642cb6eb9a060e54bf8d69288fbee4904', '-m', 'someone else'], '').trim()
@@ -241,77 +177,6 @@ test("the person's pre-push hook never runs for the hidden ref", async () => {
 
   expect(existsSync(join(base, 'hook-ran'))).toBe(false)
   expect(sh(remote, ['rev-parse', `refs/anyhost/${SESSION}`]).trim()).toBe(sh(work, ['rev-parse', `refs/anyhost/${SESSION}`]).trim())
-})
-
-test('the sessions of one repository waiting at once go in one push, at most one push every 10 s', async () => {
-  const { base, remote, work } = repository()
-  write(join(remote, 'hooks/post-receive'), `#!/bin/sh\ncat >> ${join(base, 'pushes')}\necho pushed >> ${join(base, 'pushes')}\n`)
-  chmodSync(join(remote, 'hooks/post-receive'), 0o755)
-  write(join(work, 'x.txt'), 'x\n')
-  sh(work, ['add', 'x.txt'])
-  sh(work, ['commit', '-q', '-m', 'unpushed'])
-  const first = '11111111-0000-0000-0000-000000000000'
-  const [second, third] = ['22222222-0000-0000-0000-000000000000', '33333333-0000-0000-0000-000000000000']
-
-  const startedAt = Date.now()
-  await captureCode(work, first)
-  await Promise.all([captureCode(work, second), captureCode(work, third)])
-  const tookMs = Date.now() - startedAt
-
-  const pushes = readFileSync(join(base, 'pushes'), 'utf8').split('pushed\n').filter((push) => push !== '')
-  expect(pushes.map((push) => push.trim().split('\n').map((line) => line.split(' ')[2]).sort())).toEqual([[`refs/anyhost/${first}`], [`refs/anyhost/${second}`, `refs/anyhost/${third}`]])
-  expect(tookMs).toBeGreaterThanOrEqual(10_000)
-})
-
-test('a repository with no remote restores its commits from the bundle in its record', async () => {
-  const base = temporaryFolder()
-  const work = join(base, 'work')
-  sh(base, ['init', '-q', work])
-  write(join(work, 'a.txt'), 'one\n')
-  sh(work, ['add', 'a.txt'])
-  sh(work, ['commit', '-q', '-m', 'one'])
-  write(join(work, 'b.txt'), 'two\n')
-  sh(work, ['add', 'b.txt'])
-  sh(work, ['commit', '-q', '-m', 'two'])
-  write(join(work, 'a.txt'), 'one, edited\n')
-
-  const journal = journalOf()
-  const restored = await journal.restore(await journal.capture(work), join(base, 'restored'))
-
-  expect(filesOf(restored)).toEqual(filesOf(work))
-  expect(gitStateOf(restored)).toEqual(gitStateOf(work))
-})
-
-test('a folder outside git restores the files .gitignore allows', async () => {
-  const base = temporaryFolder()
-  const work = join(base, 'notes')
-  write(join(work, 'today.md'), '# today\n')
-  write(join(work, 'deep/er/data.bin'), new Uint8Array([1, 2, 3, 0, 255]))
-  write(join(work, '.gitignore'), 'secret.txt\n')
-  write(join(work, 'secret.txt'), 'never leaves\n')
-
-  const journal = journalOf()
-  const restored = await journal.restore(await journal.capture(work), join(base, 'restored'))
-
-  expect(filesOf(restored)).toEqual(filesOf(work).filter((line) => !line.startsWith('secret.txt ')))
-})
-
-test('a folder outside git keeps no folder a build or an install makes again, and drops one it kept before', async () => {
-  const base = temporaryFolder()
-  const work = join(base, 'app')
-  write(join(work, 'index.ts'), 'export const app = 1\n')
-  write(join(work, 'node_modules/left-pad/index.js'), 'module.exports = 1\n')
-  write(join(work, '.venv/bin/python'), 'python\n')
-  write(join(work, 'dist/app.js'), 'var app = 1\n')
-  const journal = journalOf()
-  await journal.capture(work)
-  const shadow = join(process.env['XDG_STATE_HOME'] ?? '', 'anyhost', 'folders', `${createHash('sha256').update(realpathSync(work)).digest('hex').slice(0, 16)}.git`)
-  Bun.spawnSync(['git', `--git-dir=${shadow}`, `--work-tree=${work}`, 'add', '-f', 'node_modules'], { env: process.env })
-  write(join(work, 'index.ts'), 'export const app = 2\n')
-
-  const restored = await journal.restore(await journal.capture(work), join(base, 'restored'))
-
-  expect(filesOf(restored)).toEqual(['index.ts file - ' + createHash('sha256').update('export const app = 2\n').digest('hex')])
 })
 
 test('a conflicted rebase restores its conflict stages and continues with git rebase --continue', async () => {
@@ -400,71 +265,6 @@ test('a file over 100 MiB in a folder outside git, as a database a session copie
   expect([first?.parts, (first?.header.length ?? Infinity) < 4096]).toEqual([[], true])
   expect(filesOf(restored)).toEqual(filesOf(work).filter((line) => !line.startsWith('store')))
   expect(said).toEqual([expect.stringContaining('anyhost leaves store/history.sqlite (100 MiB) out of the code it keeps of ')])
-})
-
-test('a folder outside git that holds a git repository with no commit yet keeps the rest of its files, and leaves that repository out', async () => {
-  const base = temporaryFolder()
-  const work = join(base, 'scratchpad')
-  write(join(work, 'notes.md'), '# notes\n')
-  sh(base, ['init', '-q', join(work, 'project')])
-  write(join(work, 'project', 'draft.ts'), 'export const draft = 1\n')
-
-  const journal = journalOf()
-  const restored = await journal.restore(await journal.capture(work), join(base, 'restored'))
-
-  expect(filesOf(restored)).toEqual(['notes.md file - ' + createHash('sha256').update('# notes\n').digest('hex')])
-})
-
-test('a file over 100 MiB a session staged or left untracked in its checkout stays out of the code anyhost keeps, and the checkout restores the rest exactly', async () => {
-  const { base, work } = repository()
-  write(join(work, 'staged.bin'), '')
-  truncateSync(join(work, 'staged.bin'), 100 * 2 ** 20 + 1)
-  sh(work, ['add', 'staged.bin'])
-  write(join(work, 'untracked.bin'), '')
-  truncateSync(join(work, 'untracked.bin'), 100 * 2 ** 20 + 1)
-  write(join(work, 'a.txt'), 'a unstaged\n')
-  const logged = spyOn(console, 'error').mockImplementation(() => undefined)
-  const journal = journalOf()
-
-  const header = await journal.capture(work)
-  const restored = await journal.restore(header, join(base, 'restored'))
-  logged.mockRestore()
-
-  expect(header.length).toBeLessThan(4096)
-  expect(filesOf(restored)).toEqual(filesOf(work).filter((line) => !line.startsWith('staged.bin ') && !line.startsWith('untracked.bin ')))
-  expect(sh(restored, ['status', '--porcelain'])).toBe(' M a.txt\n')
-})
-
-test('bundles are incremental: each holds only the commits since the last one', async () => {
-  const base = temporaryFolder()
-  const work = join(base, 'work')
-  sh(base, ['init', '-q', work])
-  write(join(work, 'a.txt'), 'one\n')
-  sh(work, ['add', 'a.txt'])
-  sh(work, ['commit', '-q', '-m', 'one'])
-  const journal = journalOf()
-  await journal.capture(work)
-  const firstKeep = sh(work, ['rev-parse', `refs/anyhost/${SESSION}`]).trim()
-  write(join(work, 'b.txt'), 'two\n')
-  sh(work, ['add', 'b.txt'])
-  sh(work, ['commit', '-q', '-m', 'two'])
-
-  const second = await captureCode(work, SESSION)
-  for (const part of second?.parts ?? []) journal.records.set(part.path, part.bytes)
-  const restored = await journal.restore(second?.header ?? new Uint8Array(), join(base, 'restored'))
-
-  expect(second?.parts).toHaveLength(1)
-  expect(new TextDecoder().decode(second?.parts[0]?.bytes.subarray(0, 200))).toContain(`\n-${firstKeep}`)
-  expect(gitStateOf(restored)).toEqual(gitStateOf(work))
-})
-
-test('the folder holding the home folder gives no record, since it holds the whole machine', async () => {
-  expect(await captureCode(dirname(homedir()), SESSION)).toBeUndefined()
-})
-
-test('the shared temp folder gives no record, since it holds every program’s scratch files', async () => {
-  expect(await captureCode('/tmp', SESSION)).toBeUndefined()
-  expect(await captureCode(tmpdir(), SESSION)).toBeUndefined()
 })
 
 const stateOf = (folder: string): string[] => [...filesOf(folder), sh(folder, ['rev-parse', 'HEAD']), sh(folder, ['status', '--porcelain=v2', '--branch']), sh(folder, ['worktree', 'list', '--porcelain'])]

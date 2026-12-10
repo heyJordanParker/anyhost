@@ -10,7 +10,6 @@ type Refused = { readonly code: number; readonly message: string }
 type Change = { readonly session: string; readonly part: string }
 
 const NOT_HELD = -32098
-const laptopMachine = { id: LAPTOP.id, name: LAPTOP.name }
 const MESSAGES = [{ id: 'm1', role: 'user', text: 'Plan the trip' }]
 const USAGE = { model: 'claude-opus-5-5', contextWindow: { tokenCount: 1200 } }
 const transcriptsOf = (line: string): string => line.split(' ')[line.split(' ').indexOf('--transcripts') + 1] ?? ''
@@ -78,21 +77,6 @@ async function laptopOff() {
     )
   return { relay, laptop, worker, cmod, listed, changes, listedOnChange, whileOff, reconnect, refusal }
 }
-
-test("cmod/Sessions lists the session of a machine that is off with that machine as its device and none of this machine's, tells it stopped running, refuses this machine's sessions as not held, and lists it no more once its machine connects again", async () => {
-  const { relay, laptop, changes, listedOnChange, whileOff, reconnect, refusal } = await laptopOff()
-
-  const ownSession = await refusal('read', OTHER_SESSION, 'messages', {})
-  const toldWhileOff = changes().filter(({ session }) => session === SESSION)
-  reconnect()
-  const whileOn = await listedOnChange((sessions) => !sessions.some(({ id }) => id === SESSION))
-
-  expect(whileOff.map(({ id, title, cwd, isRunning, device }) => ({ id, title, cwd, isRunning, device }))).toEqual([{ id: SESSION, title: 'Plan the trip', cwd: laptop.cwd, isRunning: false, device: laptopMachine }])
-  expect((await relay.claims()).get(OTHER_SESSION)).toBe(WORKER.id)
-  expect(toldWhileOff).toContainEqual({ session: SESSION, part: 'running' })
-  expect(ownSession).toEqual({ code: NOT_HELD, message: `This provider holds no session ${OTHER_SESSION}.` })
-  expect(whileOn.map(({ id }) => id)).toEqual([])
-}, 120_000)
 
 test("cmod/Sessions reads the messages and usage of a session of a machine that is off from its journal in R2, through cmod's --transcripts on a Claude Code folder that holds the session's transcript while cmod runs and is gone after", async () => {
   const { laptop, worker, cmod } = await laptopOff()

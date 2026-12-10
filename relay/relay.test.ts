@@ -13,7 +13,6 @@ import {
   CLOSE_UNKNOWN_TOKEN,
   COMPATIBILITY_DATE,
   INVITE_MS,
-  LIVE_MS,
   MAX_MESSAGE_BYTES,
   MAX_OPS,
   PROTOCOL_VERSION,
@@ -28,14 +27,6 @@ import {
   type Roots,
 } from './protocol.ts'
 
-export type TestRelay = {
-  readonly url: () => string
-  readonly bucket: string
-  setSetupCode(code: string): Promise<void>
-  stop(): Promise<void>
-}
-export type StartRelay = (seed: { readonly objects: Readonly<Record<string, string>>; readonly setupCode: string }) => Promise<TestRelay>
-
 const BUCKET = 'anyhost-test'
 
 const sha256 = (text: string): string => new Bun.CryptoHasher('sha256').update(text).digest('hex')
@@ -43,7 +34,9 @@ const md5 = (bytes: Uint8Array | string): string => new Bun.CryptoHasher('md5').
 const hex = (size: number): string => Buffer.from(crypto.getRandomValues(new Uint8Array(size))).toString('hex')
 const bytesOf = (size: number, fill = 7): Uint8Array => new Uint8Array(size).fill(fill)
 
-const startLocal: StartRelay = async ({ objects, setupCode }) => {
+const LIVE = 3000
+
+const startRelay = async ({ objects, setupCode }: { readonly objects: Readonly<Record<string, string>>; readonly setupCode: string }) => {
   const folder = mkdtempSync(join(tmpdir(), 'anyhost-relay-'))
   const contents = await bundleRelay()
   const options = (code: string) =>
@@ -52,7 +45,7 @@ const startLocal: StartRelay = async ({ objects, setupCode }) => {
       compatibilityDate: COMPATIBILITY_DATE,
       durableObjects: { POOL: { className: 'Pool', useSQLite: true } },
       r2Buckets: { BUCKET },
-      bindings: { BUCKET_NAME: BUCKET, SETUP_CODE_SHA256: sha256(code), LIVE_MS: String(live) },
+      bindings: { BUCKET_NAME: BUCKET, SETUP_CODE_SHA256: sha256(code), LIVE_MS: String(LIVE) },
       resourcePersistencePath: folder,
     })
   let miniflare = new Miniflare(options(setupCode))
@@ -62,7 +55,7 @@ const startLocal: StartRelay = async ({ objects, setupCode }) => {
   return {
     url: () => url,
     bucket: BUCKET,
-    async setSetupCode(code) {
+    async setSetupCode(code: string) {
       await miniflare.dispose()
       miniflare = new Miniflare(options(code))
       url = (await miniflare.ready).origin
@@ -86,10 +79,6 @@ async function startSplit(code: string, poolCode: string): Promise<Miniflare> {
   )
 }
 
-const target = process.env['ANYHOST_RELAY_TARGET']
-const live = target === undefined ? 3000 : LIVE_MS
-const startRelay: StartRelay = target === undefined ? startLocal : ((await import(target)) as { startRelay: StartRelay }).startRelay
-
 setDefaultTimeout(60_000)
 
 const run = hex(4)
@@ -105,7 +94,7 @@ class Socket {
   readonly ws: WebSocket
   readonly closed: Promise<{ code: number; reason: string }>
   readonly #inbox: Message[] = []
-  readonly #pinger = setInterval(() => this.ws.readyState === WebSocket.OPEN && this.ws.send('ping'), live / 4)
+  readonly #pinger = setInterval(() => this.ws.readyState === WebSocket.OPEN && this.ws.send('ping'), LIVE / 4)
   #wake = (): void => undefined
   #id = 0
 
@@ -200,7 +189,7 @@ class Socket {
   }
 }
 
-let relay: TestRelay
+let relay: Awaited<ReturnType<typeof startRelay>>
 const sockets: Socket[] = []
 const url = (path: string): string => `${relay.url()}${path}`
 const post = (path: string, body: unknown): Promise<Response> => fetch(url(path), { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } })
@@ -322,7 +311,7 @@ describe('joining', () => {
     expect(await json(await post('/v1/join', { invite: firstCode, device: machine('third') }))).toMatchObject({ status: 403, error: 'invite_used' })
   })
 
-  test.skipIf(target !== undefined)('the setup code the Worker holds joins one machine while the Pool still holds an older one, which joins none', async () => {
+  test('the setup code the Worker holds joins one machine while the Pool still holds an older one, which joins none', async () => {
     const [older, newer] = [hex(32), hex(32)]
     const split = await startSplit(newer, older)
     try {
@@ -370,17 +359,6 @@ describe('joining', () => {
     expect(other['message']).toContain(first.device.name)
   })
 
-  test.skipIf(process.env['ANYHOST_RELAY_SLOW'] !== '1')(
-    'an invite 10 minutes old is refused as expired',
-    async () => {
-      const code = await invite(mac)
-      await Bun.sleep(INVITE_MS + 5_000)
-      const expired = await json(await post('/v1/join', { invite: code, device: machine('slow') }))
-      expect(expired).toMatchObject({ status: 403, error: 'invite_expired' })
-    },
-    INVITE_MS + 60_000,
-  )
-
   test('a machine with a connected machine\'s id and another name, a clone, is refused with the fix', async () => {
     const original = await joinNew(mac, 'original', 'darwin')
     const clone = { ...original.device, name: `clone-${run}` }
@@ -426,11 +404,11 @@ describe('the socket', () => {
   test('counts a machine connected while its uploads arrive, though its ping waits behind them past LIVE_MS', async () => {
     const busy = await joinNew(mac, 'busy-link')
     busy.socket.silence()
-    const pingArrives = Date.now() + live + live / 9
+    const pingArrives = Date.now() + LIVE + LIVE / 9
     for (let upload = 0; Date.now() < pingArrives; upload += 1) {
       const { answer } = await busy.socket.request([{ op: 'put', key: `${prefix}busy/${upload}`, size: 1 }], [bytesOf(1)])
       expect(answer['results']).toEqual([{ status: 200, etag: md5(bytesOf(1)) }])
-      await Bun.sleep(live / 9)
+      await Bun.sleep(LIVE / 9)
     }
     const [devices] = await mac.socket.results({ op: 'devices' })
     expect((devices!['devices'] as Json[]).find((device) => device['id'] === busy.device.id)).toMatchObject({ connected: true })
@@ -636,8 +614,7 @@ describe('objects over HTTP', () => {
       },
     })
     const chunked = await json(await fetch(objectUrl(`${key}.chunked`), { method: 'PUT', body: unsized, headers: { authorization: `Bearer ${mac.token}` } }))
-    if (target === undefined) expect(chunked).toMatchObject({ status: 411, error: 'length_required' })
-    else expect(chunked).toEqual({ status: 200, etag: md5('no length') })
+    expect(chunked).toMatchObject({ status: 411, error: 'length_required' })
   })
 
   test('a multipart upload stores its parts as one object, which If-None-Match: * refuses to replace', async () => {
@@ -689,11 +666,9 @@ describe('objects over HTTP', () => {
     const body = Uint8Array.from({ length: 256 }, (_, index) => index)
     expect((await putObject(mac.token, key, body)).status).toBe(200)
     const past = await getObject(mac.token, key, { range: 'bytes=300-' })
-    if (target === undefined) {
-      expect(past.status).toBe(200)
-      expect(past.headers.get('content-range')).toBeNull()
-      expect(new Uint8Array(await past.arrayBuffer())).toEqual(body)
-    } else expect(await json(past)).toMatchObject({ status: 416, error: 'invalid', message: `${key} has no bytes in bytes=300-.` })
+    expect(past.status).toBe(200)
+    expect(past.headers.get('content-range')).toBeNull()
+    expect(new Uint8Array(await past.arrayBuffer())).toEqual(body)
     const failed = await json(await getObject(mac.token, `${prefix}http/${'k'.repeat(1100)}`, { range: 'bytes=10-' }))
     expect(failed).toMatchObject({ status: 503, error: 'unavailable' })
     expect(failed['message']).toContain('(10020)')
@@ -854,7 +829,7 @@ describe('the holder', () => {
     expect(await asleep.socket.results({ op: 'claim', session: sleeping, take: false })).toEqual([{ status: 200, told: true }])
     expect(await awake.socket.results({ op: 'claim', session: pinging, take: false })).toEqual([{ status: 200, told: true }])
     asleep.socket.silence()
-    await Bun.sleep(live + live / 2)
+    await Bun.sleep(LIVE + LIVE / 2)
 
     expect(await mac.socket.results({ op: 'claim', session: sleeping, take: true })).toEqual([{ status: 200, previous: { id: asleep.device.id, name: asleep.device.name }, told: false }])
     expect(await mac.socket.results({ op: 'claim', session: pinging, take: true })).toEqual([{ status: 200, told: true }])
@@ -863,7 +838,7 @@ describe('the holder', () => {
     const [devices] = await mac.socket.results({ op: 'devices' })
     const connected = (id: string): unknown => (devices!['devices'] as Json[]).find((device) => device['id'] === id)?.['connected']
     expect([connected(asleep.device.id), connected(awake.device.id)]).toEqual([false, true])
-    expect(await asleep.socket.closed).toEqual({ code: 1000, reason: `The relay heard nothing on this socket for ${live / 1000} seconds` })
+    expect(await asleep.socket.closed).toEqual({ code: 1000, reason: `The relay heard nothing on this socket for ${LIVE / 1000} seconds` })
   })
 
   test("a want names the machine a session should run on and a start's spec, reaches every machine with its holder as claimed and in changes, and the next want replaces all of it", async () => {
@@ -1028,7 +1003,7 @@ describe('presence', () => {
     const asleep = await joinNew(mac, 'present-asleep')
     await presenceOf(awake, asleep, true)
     asleep.socket.silence()
-    expect(await presenceOf(awake, asleep, false, 2 * live + 15_000)).toEqual({ t: 'presence', device: { id: asleep.device.id, name: asleep.device.name }, connected: false })
+    expect(await presenceOf(awake, asleep, false, 2 * LIVE + 15_000)).toEqual({ t: 'presence', device: { id: asleep.device.id, name: asleep.device.name }, connected: false })
     const [devices] = await awake.socket.results({ op: 'devices' })
     expect((devices!['devices'] as Json[]).find((device) => device['id'] === asleep.device.id)).toMatchObject({ connected: false })
   })

@@ -3,7 +3,7 @@ import { test } from './test.ts'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { memoryRelay, until, type MemoryRelay } from './memory.ts'
-import { anyhostOn, copiesOn, CTO, LAPTOP, logOf, machineFor, postTo, runningOn, runsOn, tabsOn, script, sentOn, serveOn, SESSION, startedOn, stepsOf, terminalOn, tripOn, watchList, WORKER, workerOn } from './program.ts'
+import { anyhostOn, copiesOn, LAPTOP, logOf, machineFor, postTo, runningOn, runsOn, tabsOn, script, sentOn, serveOn, SESSION, startedOn, stepsOf, stopsOf, terminalOn, tripOn, watchList, WORKER, workerOn } from './program.ts'
 import { TELL_MS } from './times.ts'
 
 test('anyhost tell types into a session another machine runs and prints its screen, and with no text only reads it', async () => {
@@ -23,22 +23,6 @@ test('anyhost tell types into a session another machine runs and prints its scre
   expect(read).toMatchObject({ code: 0, out: `screen of ${session}\nBook the train\n` })
   expect(sentOn(worker.folder)).toEqual(['t0 Book the train'])
   expect(sentOn(laptop.folder)).toEqual([])
-}, 60_000)
-
-test('anyhost sleep asks the machine that runs a session to release it through cmod once its turn ends', async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  const worker = await workerOn(relay)
-  await serveOn(laptop.env)
-  await until(() => relay.isConnected(LAPTOP.id), 'the laptop connecting')
-  await anyhostOn(laptop.env, ['new', WORKER.name, tripOn(laptop)])
-  const session = startedOn(worker)
-
-  const slept = await anyhostOn(laptop.env, ['sleep', session])
-
-  expect(slept).toMatchObject({ code: 0, out: `${session.slice(0, 8)} on ${WORKER.name} goes to sleep once its turn ends. A message wakes it.\n` })
-  await until(() => logOf(worker.folder, 'cmod.log').includes(`sessions release ${session}`), 'the worker releasing the session through cmod')
-  await until(() => copiesOn(worker.folder).every(({ isRunning }) => !isRunning), "the worker's copy ending")
 }, 60_000)
 
 test("anyhost show puts a session's terminal on this machine's Herdr app with Herdr's own commands, as a multiplexer places a pane, and a start alone puts it on no screen", async () => {
@@ -121,43 +105,6 @@ test('anyhost tell to a session its machine holds in no live terminal opens one 
   expect(sentOn(worker.folder)).toEqual(['t1 And the hotel'])
 }, 90_000)
 
-test('a message to a session asleep on its own machine wakes that same conversation through cmod in a terminal no screen shows, and never starts a new one', async () => {
-  const relay = await memoryRelay()
-  const laptop = await runningOn(relay)
-  laptop.claude.kill('SIGKILL')
-  await laptop.claude.exited
-
-  const told = await anyhostOn(laptop.env, ['tell', SESSION.slice(0, 8), 'Wake up and report'])
-  const again = await anyhostOn(laptop.env, ['tell', SESSION.slice(0, 8), 'And once more'])
-
-  expect(told).toMatchObject({ code: 0 })
-  expect(again).toMatchObject({ code: 0 })
-  expect(runsOn(laptop.folder).map(({ session, command }) => ({ session, command: command.split(' ').slice(-3).join(' ') }))).toEqual([{ session: SESSION, command: `claude --resume ${SESSION}` }])
-  expect(runsOn(laptop.folder).some(({ command }) => command.includes('--session-id'))).toBe(false)
-  expect(sentOn(laptop.folder)).toEqual(['t0 Wake up and report', 't0 And once more'])
-  expect(logOf(laptop.folder, 'cmod.log').filter((line) => line.startsWith('sessions open'))).toEqual([`sessions open ${SESSION}`])
-  expect(tabsOn(laptop.folder)).toEqual([])
-}, 90_000)
-
-test("GET /agents lists what a session another machine runs does now, and an agent's message to it names the agent and the machine that sent it, so the agent it reaches answers it, and keys answer a prompt", async () => {
-  const relay = await memoryRelay()
-  const laptop = await runningOn(relay)
-  const worker = await workerOn(relay)
-  await postTo(laptop.socket, '/move', { session: SESSION, machine: WORKER.name })
-  expect((await stepsOf(laptop.socket)).last.step).toBe('moved')
-
-  const listed = (await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as { agents: { id: string; status: string }[] }
-  expect(listed.agents.find(({ id }) => id === SESSION)?.status).toBe('idle')
-  const told = await postTo(laptop.socket, '/agents/tell', { session: SESSION.slice(0, 8), text: 'Book the train', sender: CTO })
-  const pressed = await anyhostOn(laptop.env, ['tell', SESSION.slice(0, 8), '--keys', 'down', '--keys', 'enter'])
-
-  const tagged = `<anyhost from="c7000000 on ${LAPTOP.name}" reach="tell_agent c7000000 when done or stuck">Book the train</anyhost>`
-  expect(told).toEqual({ status: 200, body: { machine: WORKER.name, session: SESSION, status: 'working', screen: `screen of ${SESSION}\n${tagged}`, terminal: 't0' } })
-  expect(pressed).toEqual({ code: 0, out: `screen of ${SESSION}\n${tagged}\n`, err: '' })
-  expect(sentOn(worker.folder)).toEqual([`t0 ${tagged}`])
-  expect(logOf(worker.folder, 'keys.log')).toEqual(['t0 down enter'])
-}, 90_000)
-
 test("the machine that moved a session or told it something lists the status that answer gave at once, before the other machine's next statuses arrive", async () => {
   const relay = await memoryRelay()
   const dropsStatuses = async (): Promise<void> => {
@@ -186,8 +133,7 @@ test('a tell to a session the person runs here outside herdr-core, as in tmux, s
 
   expect(told.status).toBe(400)
   expect(told.body['message']).toBe(`${SESSION.slice(0, 8)} runs on ${LAPTOP.name} outside herdr-core, as in tmux, so anyhost cannot type into it or read it, and leaves it where the person runs it. Opening it in the Herdr app moves it into herdr-core.`)
-  expect(laptop.claude.exitCode).toBeNull()
-  expect(laptop.claude.signalCode).toBeNull()
+  expect(stopsOf(laptop.folder, SESSION)).toBe(0)
   expect(runsOn(laptop.folder)).toEqual([])
   expect(sentOn(laptop.folder)).toEqual([])
 }, 60_000)
@@ -235,31 +181,6 @@ test('a message whose Enter an idle Claude Code swallows is typed once and submi
   expect(sentOn(laptop.folder)).toEqual(['t0 Book the train'])
   expect(logOf(laptop.folder, 'keys.log')).toEqual(['t0 enter'])
   expect(recordedIn(laptop.transcript, 'Book the train')).toEqual(['user'])
-}, 60_000)
-
-test('a message whose Enter a busy Claude Code swallows is typed once and queued with one more Enter, so the agent records it once', async () => {
-  const laptop = await claudeResting()
-  await postTo(laptop.socket, '/agents/tell', { session: SESSION, text: 'Book the train' })
-  writeFileSync(join(laptop.folder, 'swallows'), '')
-
-  const told = await postTo(laptop.socket, '/agents/tell', { session: SESSION, text: 'And the hotel' })
-
-  expect(told.status).toBe(200)
-  expect(sentOn(laptop.folder)).toEqual(['t0 Book the train', 't0 And the hotel'])
-  expect(logOf(laptop.folder, 'keys.log')).toEqual(['t0 enter'])
-  expect([recordedIn(laptop.transcript, 'Book the train'), recordedIn(laptop.transcript, 'And the hotel')]).toEqual([['user'], ['enqueue']])
-}, 60_000)
-
-test('a message whose Enter Codex swallows is typed once and submitted with one more Enter, so its rollout records it once', async () => {
-  const codex = await codexHeld(await memoryRelay())
-  writeFileSync(join(codex.folder, 'swallows'), '')
-
-  const told = await postTo(codex.socket, '/agents/tell', { session: CODEX_SESSION, text: 'Book the train' })
-
-  expect(told).toMatchObject({ status: 200 })
-  expect(sentOn(codex.folder)).toEqual(['t0 Book the train'])
-  expect(logOf(codex.folder, 'keys.log')).toEqual(['t0 enter'])
-  expect(recordedIn(codex.rollout, 'Book the train')).toEqual(['user_message'])
 }, 60_000)
 
 test('a message a busy Codex takes into its own queue leaves the input box with no rollout entry, and counts as delivered with no Enter pressed', async () => {

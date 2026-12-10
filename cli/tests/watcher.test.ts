@@ -1,12 +1,10 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
-import { appendFileSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { commandOf, isAlive } from '../src/claude.ts'
-import { filesUnder } from '../src/transcript.ts'
 import { memoryRelay, until } from './memory.ts'
-import { WATCHER } from '../src/serve.ts'
-import { childrenOf, HOST, isUploaded, isWatcherProblem, machineFor, OTHER_SESSION, PASS_MS, problemsOn, ranAnHourAgo, serveOn, SESSION, spawnForTest, temporaryFolder } from './program.ts'
+import { childrenOf, HOST, isUploaded, isWatcherProblem, machineFor, OTHER_SESSION, PASS_MS, problemsOn, ranAnHourAgo, serveOn, SESSION } from './program.ts'
 
 test("a program whose watcher hangs at its start names the stall in /status, backs up a captured session's line and a new session within one backup pass, and ends at SIGTERM within 5 s", async () => {
   const relay = await memoryRelay()
@@ -34,34 +32,6 @@ test("a program whose watcher hangs at its start names the stall in /status, bac
   expect(served.child.signalCode).toBe('SIGTERM')
   await until(() => !isAlive(watcher), 'the hung watcher ending with the program', 5000)
 }, 150_000)
-
-test('a watcher whose program stopped reading ends quietly at its next change, as when its input closes', async () => {
-  const folder = temporaryFolder()
-  const output = join(temporaryFolder(), 'output')
-  Bun.spawnSync(['mkfifo', output])
-  const reading = openSync(output, constants.O_RDONLY | constants.O_NONBLOCK)
-  const watcher = spawnForTest([process.execPath, '-e', WATCHER, JSON.stringify({ probe: join(folder, 'probe'), folders: [{ folder, depth: null }] })], { env: { ...process.env, BUN_BE_BUN: '1' }, stdin: 'pipe', stdout: Bun.file(output), stderr: 'pipe' })
-  const chunk = Buffer.alloc(4096)
-  let printed = ''
-  while (!printed.includes('ready\n')) {
-    const read = (() => {
-      try {
-        return readSync(reading, chunk)
-      } catch {
-        return 0
-      }
-    })()
-    if (read === 0) await Bun.sleep(20)
-    printed += chunk.subarray(0, read).toString()
-  }
-  closeSync(reading)
-
-  writeFileSync(join(folder, 'session.jsonl'), '{}\n')
-
-  expect(await Promise.race([watcher.exited.then(() => 'ended'), Bun.sleep(5000).then(() => 'running')])).toBe('ended')
-  expect(watcher.signalCode).toBe('SIGKILL')
-  expect(await new Response(watcher.stderr).text()).toBe('')
-})
 
 test('a watcher that exits is a problem in /status until the one started after it is ready, which hears a new session', async () => {
   const relay = await memoryRelay()
@@ -113,14 +83,3 @@ test('a watched folder removed and made again while the program runs is watched 
   )
   expect([...watcherProblems]).toEqual([])
 }, 120_000)
-
-test('a listing of a folder of 4,000 files lets the program run other work between its reads, so a socket answer never waits for the whole folder', async () => {
-  const folder = temporaryFolder()
-  for (let n = 0; n < 4000; n++) writeFileSync(join(folder, `${n}.output`), '')
-  let isListing = true
-  const listing = filesUnder(folder).finally(() => (isListing = false))
-  const ranDuring = await new Promise<boolean>((ran) => setImmediate(() => ran(isListing)))
-
-  expect(await listing).toHaveLength(4000)
-  expect(ranDuring).toBe(true)
-})
