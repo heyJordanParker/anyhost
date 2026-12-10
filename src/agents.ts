@@ -269,7 +269,7 @@ export function agentTools(mod: Mod<AnyhostState>) {
         const source = found(agents, agent)
         if ((source.holder || source.machine) !== here.name) return await askProgram<{ readonly session: string; readonly machine: string }>(mod, '/agents/fork', { session: source.id, at: at ?? '', prompt, sender: sessions.current.id })
         const id = SessionId.parse(source.id)
-        const started = await sessions.start({ prompt, title, parent: id, fork: at === undefined ? { source: id } : { source: id, at } })
+        const started = await sessions.start({ prompt, title, parent: sessions.current.id, fork: at === undefined ? { source: id } : { source: id, at } })
         return { session: started.id, machine: here.name }
       },
     }),
