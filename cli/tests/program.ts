@@ -166,6 +166,7 @@ sub running {
   my %released = map { my ($id, $policy) = split / /, $_, 2; ($id => decode_json($policy)) } lines_of("$faked/cmod.releases");
   my %unowned = map { ($_ => 1) } lines_of("$faked/cmod.unowned");
   my %parent_of = map { split / /, $_, 2 } lines_of("$faked/cmod.parents");
+  my %runner_of = map { split / /, $_, 2 } lines_of("$faked/cmod.runners");
   my @running;
   for my $path (glob("$ENV{CLAUDE_CONFIG_DIR}/sessions/*.json")) {
     my ($pid) = $path =~ /(\d+)\.json$/;
@@ -180,7 +181,7 @@ sub running {
       device => { id => $ENV{ANYHOST_DEVICE_ID} },
       (exists $parent_of{$id} ? (parent => $parent_of{$id}) : ()),
       release => { idleAfterMs => 120000, %{ $released{$id} // {} } },
-      process => { id => "process-$pid", pid => $pid + 0, startedAt => $since, status => $status_of{$state} // 'running', statusSince => $since, hasBackgroundWork => $state eq 'shell' ? JSON::PP::true : JSON::PP::false, runner => { kind => 'detached' }, isOwned => $unowned{$id} ? JSON::PP::false : JSON::PP::true },
+      process => { id => "process-$pid", pid => $pid + 0, startedAt => $since, status => $status_of{$state} // 'running', statusSince => $since, hasBackgroundWork => $state eq 'shell' ? JSON::PP::true : JSON::PP::false, runner => (exists $runner_of{$id} ? { kind => 'terminal', terminal => $runner_of{$id} } : { kind => 'detached' }), isOwned => $unowned{$id} ? JSON::PP::false : JSON::PP::true },
     };
   }
   return @running;
