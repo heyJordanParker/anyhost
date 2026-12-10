@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.14.4] - 2026-12-11
+
+### Fixed
+- A fork an agent makes with fork_agent reports its answers to that agent again.
+
 ## [0.14.3] - 2026-12-11
 
 ### Fixed
