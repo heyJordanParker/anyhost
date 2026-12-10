@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.14.1] - 2026-12-10
+
+### Changed
+- The Board answers every request at once. A request that asks it to wait or to stream is refused with a note to label a thread `wake=<session>` instead, so no open request bills your relay.
+- Once the Board writes 70,000 rows in a UTC day, it refuses more writes until 00:00 UTC, so your relay stays inside Cloudflare's free plan. Reading the Board and everything else anyhost does keep working.
+
 ## [0.14.0] - 2026-12-10
 
 ### Added
