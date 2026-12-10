@@ -1088,25 +1088,50 @@ describe('the Board', () => {
     expect((await fetch(url('/v1/board/events?wait=0'), { headers })).status).toBe(200)
   })
 
-  test('once a day\'s Board writes reach the limit, the Board refuses writes until 00:00 UTC with budget_exhausted, and reads and the relay\'s own work go on', async () => {
+  const limitedBoard = async (bindings: Record<string, string>) => {
     const code = hex(32)
-    const limited = await startRelay({ objects: {}, setupCode: code, bindings: { BOARD_ROWS_PER_DAY: '1' } })
-    try {
-      const device = machine('budget')
-      const joined = (await (await fetch(`${limited.url()}/v1/join`, { method: 'POST', body: JSON.stringify({ invite: code, device }), headers: { 'content-type': 'application/json' } })).json()) as Json
-      const headers = { authorization: `Bearer ${joined['token']}`, 'content-type': 'application/json' }
-      const post = (text: string) => fetch(`${limited.url()}/v1/board/messages`, { method: 'POST', headers, body: JSON.stringify({ channel: 'budget', text }) })
-      expect((await post('the first write fits')).status).toBe(201)
+    const limited = await startRelay({ objects: {}, setupCode: code, bindings })
+    const joined = (await (await fetch(`${limited.url()}/v1/join`, { method: 'POST', body: JSON.stringify({ invite: code, device: machine('budget') }), headers: { 'content-type': 'application/json' } })).json()) as Json
+    const headers = { authorization: `Bearer ${joined['token']}`, 'content-type': 'application/json' }
+    const refusalOf = async (response: Response) => {
+      const body = (await response.json()) as Json
+      return { status: response.status, code: body['error']?.['code'], message: body['error']?.['message'], retryAfter: Number(response.headers.get('retry-after')) }
+    }
+    return {
+      stop: () => limited.stop(),
+      post: (text: string) => fetch(`${limited.url()}/v1/board/messages`, { method: 'POST', headers, body: JSON.stringify({ channel: 'budget', text }) }),
+      me: () => fetch(`${limited.url()}/v1/board/me`, { headers }),
+      keep: () => fetch(`${limited.url()}/v1/objects/budget/kept`, { method: 'PUT', body: 'kept', headers: { authorization: headers.authorization } }),
+      refusalOf,
+    }
+  }
+  const spent = { status: 429, code: 'budget_exhausted', message: expect.stringContaining('until 00:00 UTC'), retryAfter: expect.any(Number) }
 
-      const refused = await post('the limit is spent')
-      const body = (await refused.json()) as Json
-      expect([refused.status, body['error']['code']]).toEqual([429, 'budget_exhausted'])
-      expect(body['error']['message']).toContain('until 00:00 UTC')
-      expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0)
-      expect((await fetch(`${limited.url()}/v1/board/me`, { headers })).status).toBe(200)
-      expect((await fetch(`${limited.url()}/v1/objects/budget/kept`, { method: 'PUT', body: 'kept', headers: { authorization: headers.authorization } })).status).toBe(200)
+  test("once a day's Board writes reach the limit, the Board refuses writes until 00:00 UTC with budget_exhausted, and reads and the relay's own work go on", async () => {
+    const board = await limitedBoard({ BOARD_ROWS_WRITTEN_PER_DAY: '1' })
+    try {
+      expect((await board.post('the first write fits')).status).toBe(201)
+      expect(await board.refusalOf(await board.post('the limit is spent'))).toEqual({ ...spent, message: expect.stringContaining('Reads still work.') })
+      expect((await board.me()).status).toBe(200)
+      expect((await board.keep()).status).toBe(200)
     } finally {
-      await limited.stop()
+      await board.stop()
+    }
+  })
+
+  test("once a day's Board requests or Board rows read reach their limit, the Board answers no call until 00:00 UTC, and the relay's own work goes on", async () => {
+    const byRequests = await limitedBoard({ BOARD_REQUESTS_PER_DAY: '2' })
+    const byReads = await limitedBoard({ BOARD_ROWS_READ_PER_DAY: '1' })
+    try {
+      expect([(await byRequests.me()).status, (await byRequests.me()).status]).toEqual([200, 200])
+      expect(await byRequests.refusalOf(await byRequests.me())).toEqual({ ...spent, message: expect.stringContaining('requests for today') })
+      expect((await byRequests.keep()).status).toBe(200)
+
+      expect((await byReads.post('reads rows')).status).toBe(201)
+      expect(await byReads.refusalOf(await byReads.me())).toEqual({ ...spent, message: expect.stringContaining('rows for today, so it answers none') })
+      expect((await byReads.keep()).status).toBe(200)
+    } finally {
+      await Promise.all([byRequests.stop(), byReads.stop()])
     }
   })
 

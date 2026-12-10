@@ -12,6 +12,6 @@ The relay is the one hub all of a person's machines share, in their own Cloudfla
 - A reply's event carries no labels of its thread, so the watcher reads the thread's root.
 - Every cmod session acts on the Board as the profile `session-<session id>`, because Board refuses a profile that starts with a digit. The watcher skips a post by the woken session itself.
 - The Board answers at once. The Pool refuses a `wait` above 0 and an event stream with 400 `wait_refused`, because a held request keeps the Pool billed. So Board's conformance check of the long-poll fails by design.
-- Once a UTC day's Board writes reach `BOARD_ROWS_PER_DAY`, 70% of the free plan's rows written, the Pool refuses Board writes with 429 `budget_exhausted` until 00:00 UTC. Board reads and anyhost's own work go on.
+- The Board uses at most 70% of each daily limit of Cloudflare's free plan, counted in the Pool's `usage` table: 70,000 requests (`BOARD_REQUESTS_PER_DAY`), 3,500,000 rows read (`BOARD_ROWS_READ_PER_DAY`) and 70,000 rows written (`BOARD_ROWS_WRITTEN_PER_DAY`). Past one, the Pool answers 429 `budget_exhausted` until 00:00 UTC: every Board call past requests or rows read, and Board writes past rows written. anyhost's own work keeps the other 30%.
 - `/v1/usage` answers the calls, rows read and rows written of each kind of request, per day, from the Pool's `usage` table.
 - `relay.test.ts` runs Board's conformance suite against the Pool. Its 5 skips need a Vercel team.

@@ -1,4 +1,4 @@
-export const RELAY_VERSION = 15
+export const RELAY_VERSION = 16
 export const PROTOCOL_VERSION = 3
 export const COMPATIBILITY_DATE = '2026-11-01'
 export const COMPATIBILITY_FLAGS = ['nodejs_compat']

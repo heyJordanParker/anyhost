@@ -49,7 +49,9 @@ export type Env = {
   readonly SETUP_CODE_SHA256?: string
   readonly LIVE_MS?: string
   readonly BOARD_TIMER_MS?: string
-  readonly BOARD_ROWS_PER_DAY?: string
+  readonly BOARD_REQUESTS_PER_DAY?: string
+  readonly BOARD_ROWS_READ_PER_DAY?: string
+  readonly BOARD_ROWS_WRITTEN_PER_DAY?: string
 }
 
 export type Reply = { readonly status: number; readonly body: object }
@@ -92,7 +94,9 @@ const USAGE_FLUSH_MS = 60_000
 const USAGE_DAYS = 31
 const BOARD_TIMER = 'board_timer_at'
 const BOARD_TIMER_MS = 60_000
-const BOARD_ROWS_PER_DAY = 70_000
+const BOARD_REQUESTS_PER_DAY = 70_000
+const BOARD_ROWS_READ_PER_DAY = 3_500_000
+const BOARD_ROWS_WRITTEN_PER_DAY = 70_000
 const BOARD_ROWS = 'board rows'
 const dayOf = (at: number): string => iso(at).slice(0, 10)
 const INVITE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
@@ -200,6 +204,7 @@ class Write extends RpcTarget {
   }
 }
 
+type BoardDay = { readonly day: string; requests: number; read: number; written: number }
 const boardError = (status: number, code: string, message: string, headers: Record<string, string> = {}): Response => Response.json({ error: { code, message } }, { status, headers })
 
 async function waitOf(request: Request, path: string): Promise<number> {
@@ -220,7 +225,7 @@ export class Pool extends DurableObject<Env> {
   #flushedAt = Date.now()
   #label = 'start'
   #board: ReturnType<typeof hostBoard> | undefined
-  #boardWritten = { day: '', rows: 0 }
+  #boardToday: BoardDay = { day: '', requests: 0, read: 0, written: 0 }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -236,8 +241,9 @@ export class Pool extends DurableObject<Env> {
       const board = this.#countOf(BOARD_ROWS)
       board.read += read
       board.written += written
-      this.#boardRowsToday()
-      this.#boardWritten.rows += written
+      const today = this.#boardDay()
+      today.read += read
+      today.written += written
     }
     bindSqlite({ sql: ctx.storage.sql, abort: (reason) => ctx.abort(reason) as never, count: countBoard })
     bindFiles(env.BUCKET)
@@ -307,10 +313,28 @@ export class Pool extends DurableObject<Env> {
     if (alarm === null || at < alarm) await this.ctx.storage.setAlarm(at)
   }
 
-  #boardRowsToday(): number {
+  #boardDay(): BoardDay {
     const day = dayOf(Date.now())
-    if (this.#boardWritten.day !== day) this.#boardWritten = { day, rows: 0 }
-    return this.#boardWritten.rows
+    if (this.#boardToday.day !== day) this.#boardToday = { day, requests: 0, read: 0, written: 0 }
+    return this.#boardToday
+  }
+
+  #boardRefusal(method: string): Response | undefined {
+    const today = this.#boardDay()
+    today.requests += 1
+    const requests = Number(this.env.BOARD_REQUESTS_PER_DAY ?? BOARD_REQUESTS_PER_DAY)
+    const read = Number(this.env.BOARD_ROWS_READ_PER_DAY ?? BOARD_ROWS_READ_PER_DAY)
+    const written = Number(this.env.BOARD_ROWS_WRITTEN_PER_DAY ?? BOARD_ROWS_WRITTEN_PER_DAY)
+    const spent =
+      today.requests > requests ? `answered its ${requests.toLocaleString('en-US')} requests for today, so it answers none`
+      : today.read >= read ? `read its ${read.toLocaleString('en-US')} rows for today, so it answers none`
+      : method !== 'GET' && method !== 'HEAD' && today.written >= written ? `wrote its ${written.toLocaleString('en-US')} rows for today, so it takes no more writes`
+      : undefined
+    if (spent === undefined) return undefined
+    const resumesAt = Date.parse(`${today.day}T00:00:00.000Z`) + 86_400_000
+    const minutes = Math.ceil((resumesAt - Date.now()) / 60_000)
+    const after = spent.endsWith('writes') ? ' Reads still work.' : ''
+    return boardError(429, 'budget_exhausted', `The Board ${spent} until 00:00 UTC, in ${Math.floor(minutes / 60)} h ${minutes % 60} min, so your relay stays inside Cloudflare's free plan.${after}`, { 'retry-after': String(Math.ceil((resumesAt - Date.now()) / 1000)) })
   }
 
   async #serveBoard(request: Request): Promise<Response> {
@@ -320,12 +344,8 @@ export class Pool extends DurableObject<Env> {
     if ((await waitOf(request, path)) > 0 || (request.headers.get('accept') ?? '').includes('text/event-stream')) {
       return boardError(400, 'wait_refused', 'This Board answers at once and holds no request open, because an open request keeps your relay billed for its time. Ask with wait 0, and label a thread wake=<your session> to be woken when it changes.')
     }
-    const budget = Number(this.env.BOARD_ROWS_PER_DAY ?? BOARD_ROWS_PER_DAY)
-    if (request.method !== 'GET' && request.method !== 'HEAD' && this.#boardRowsToday() >= budget) {
-      const resumesAt = Date.parse(`${dayOf(Date.now())}T00:00:00.000Z`) + 86_400_000
-      const minutes = Math.ceil((resumesAt - Date.now()) / 60_000)
-      return boardError(429, 'budget_exhausted', `The Board wrote its ${budget.toLocaleString('en-US')} rows for today, so it takes no more writes until 00:00 UTC, in ${Math.floor(minutes / 60)} h ${minutes % 60} min. Reads still work.`, { 'retry-after': String(Math.ceil((resumesAt - Date.now()) / 1000)) })
-    }
+    const refused = this.#boardRefusal(request.method)
+    if (refused !== undefined) return refused
     return await this.#hostedBoard(`${url.origin}${BOARD_PATH}`).board.fetch(request)
   }
 
@@ -362,7 +382,9 @@ export class Pool extends DurableObject<Env> {
     this.#sql.exec(CHANGES)
     const today = dayOf(Date.now())
     const counts = jsonOf(this.#sql.exec<{ counts: string }>('select counts from usage where day = ?', today).toArray()[0]?.counts ?? null)
-    this.#boardWritten = { day: today, rows: isRecord(counts) && isRecord(counts[BOARD_ROWS]) ? Number(counts[BOARD_ROWS]['written'] ?? 0) : 0 }
+    const kept = isRecord(counts) ? Object.entries(counts).flatMap(([label, counted]) => (isRecord(counted) ? [{ label, count: Number(counted['count'] ?? 0), read: Number(counted['read'] ?? 0), written: Number(counted['written'] ?? 0) }] : [])) : []
+    const rows = kept.find(({ label }) => label === BOARD_ROWS)
+    this.#boardToday = { day: today, requests: kept.filter(({ label }) => label.startsWith('board ') && label !== BOARD_ROWS).reduce((sum, { count }) => sum + count, 0), read: rows?.read ?? 0, written: rows?.written ?? 0 }
     if (this.#sql.exec('select value from meta where key = ?', 'relay').toArray().length > 0) return
     await this.#importBucket()
     this.#sql.exec('insert into meta (key, value) values (?, ?)', 'relay', String(RELAY_VERSION))
