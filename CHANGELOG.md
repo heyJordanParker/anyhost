@@ -2,6 +2,19 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.13.0] - 2026-12-09
+
+### Changed
+- anyhost needs cmod 17.0.0 or later. It reads which sessions run on a machine, and whether each works, waits for you or runs background tasks, from cmod instead of from Claude Code's own files.
+- A move puts the session to sleep through cmod on the machine it leaves, instead of freezing its Claude Code until the other machine runs it. When the other machine cannot take the session, anyhost opens it again in its tab.
+
+### Fixed
+- A fork an agent starts lists under that agent, as its other subagents do, instead of in your list beside the session it copies. A fork you make yourself still lists beside the session it copies.
+
+### Removed
+- `anyhost copies`, which listed the copies Claude Code's daemon made before 0.11.19. Every machine cleaned those up once already.
+- `anyhost doctor`'s check for a herdr-core started from inside a Claude Code session.
+
 ## [0.12.4] - 2026-12-09
 
 ### Fixed
