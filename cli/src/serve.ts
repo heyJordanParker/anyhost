@@ -30,20 +30,6 @@ const SWEEP_ALL_MS = 60 * 60_000
 const READ_MS = 1000
 const readFailed = (what: string) => (error: unknown) => console.error(`${new Date().toISOString()} anyhost could not read ${what}: ${error instanceof Error ? error.message : String(error)}`)
 const REPOSITORY = 'repositories/'
-const THREAD_FLAGS: Readonly<Record<string, string>> = { re: 're', by: 'by', text: 'text', limit: 'limit', before: 'before' }
-const TASK_FLAGS: Readonly<Record<string, string>> = { state: 'state', for: 'for', cursor: 'after', limit: 'limit' }
-const boardFlags = (query: Readonly<Record<string, unknown>>, flags: Readonly<Record<string, string>>): string[] | undefined => {
-  const args: string[] = []
-  for (const [key, value] of Object.entries(query)) {
-    const flag = flags[key]
-    if (value === undefined) continue
-    if (key === 'label') args.push(...(Array.isArray(value) ? value.map(String) : Object.entries(value as Readonly<Record<string, string>>).map(([name, is]) => `${name}=${is}`)).flatMap((label) => ['--label', label]))
-    else if (key === 'mentions' && value === 'me') args.push('--mentions')
-    else if (flag === undefined) return undefined
-    else args.push(`--${flag}`, String(value))
-  }
-  return args
-}
 type OffBoard = { readonly machine: string; readonly sessions: readonly string[]; readonly store: string; readonly files: number }
 export const WATCHER = `
 const { join, sep } = require('node:path')
@@ -1759,9 +1745,9 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       })
       const placedBoards = new Map<string, { readonly sessions: string; readonly board: Promise<OffBoard> }>()
       const boardsFolder = join(dirname(capture.db.filename), 'boards')
-      const forgetBoard = (machine: string): void => {
+      const forgetBoard = async (machine: string): Promise<void> => {
         placedBoards.delete(machine)
-        void rm(join(boardsFolder, machine), { recursive: true, force: true })
+        await rm(join(boardsFolder, machine), { recursive: true, force: true })
       }
       const placedBoard = async (machine: string, sessions: readonly string[]): Promise<OffBoard> => {
         const folder = join(boardsFolder, machine)
@@ -1773,7 +1759,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         if (relay.state.is !== 'connected') return []
         const on = new Set([device.id, ...relay.connectedMachines().map(({ id }) => id)])
         const off = (await machinesForList()).machines.filter(({ id }) => !on.has(id)).map(({ id }) => id)
-        for (const machine of placedBoards.keys()) if (!off.includes(machine)) forgetBoard(machine)
+        await Promise.all([...placedBoards.keys()].filter((machine) => !off.includes(machine)).map(forgetBoard))
         if (off.length === 0) return []
         const held = await heldSessions()
         const boards = await Promise.all(
@@ -1783,31 +1769,32 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
             if (kept !== undefined && kept.sessions === sessions.join(' ')) return kept.board
             const board = placedBoard(machine, sessions)
             placedBoards.set(machine, { sessions: sessions.join(' '), board })
-            board.catch(() => placedBoards.get(machine)?.board === board && forgetBoard(machine))
+            board.catch(async () => (placedBoards.get(machine)?.board === board ? await forgetBoard(machine) : undefined))
             return board
           }),
         )
         return boards.filter(({ files }) => files > 0)
       }
-      const boardRead = async <Page,>({ machine, store }: OffBoard, as: string | null, args: readonly string[]): Promise<Page> =>
-        JSON.parse(await cmod(['board', ...args, '--store', store, '--device', machine, '--json'], undefined, { ...process.env, CLAUDE_CODE_SESSION_ID: as ?? '' })) as Page
+      const boardRead = async <Page,>({ machine, store }: OffBoard, as: string | null, args: readonly string[], query: object): Promise<Page> =>
+        JSON.parse(await cmod(['board', ...args, '--cli-input-json', JSON.stringify(query), '--store', store, '--device', machine, '--json'], undefined, { ...process.env, CLAUDE_CODE_SESSION_ID: as ?? '' })) as Page
       provide('cmod/Board', {
-        thread: async (as, id, { limit, ...range } = {}) => {
+        thread: async (as, id, range = {}) => {
           const holder = id.slice(0, id.lastIndexOf('-'))
           const board = (await boardsOff()).find(({ machine, sessions }) => machine === holder || sessions.includes(holder))
-          if (board === undefined || Object.values(range).some((value) => value !== undefined)) throw new NotHeld(id)
-          return await boardRead<BoardThread>(board, as, ['read', id, ...(limit === undefined ? [] : ['--limit', String(limit)])])
+          if (board === undefined) throw new NotHeld(id, 'thread')
+          return await boardRead<BoardThread>(board, as, ['read', id], range)
         },
-        threads: async (as, { channel, ...query } = {}) => {
-          const flags = boardFlags(query, THREAD_FLAGS)
-          const pages = flags === undefined ? [] : await Promise.all((await boardsOff()).map((board) => boardRead<BoardThreads>(board, as, ['read', ...(channel === undefined ? [] : [channel]), ...flags])))
+        threads: async (as, query = {}) => {
+          const pages = await Promise.all((await boardsOff()).map((board) => boardRead<BoardThreads>(board, as, ['read'], query)))
           return { threads: pages.flatMap((page) => page.threads), cursor: '', older: pages.find((page) => page.older !== null)?.older ?? null }
         },
-        tasksList: async (as, { channel, ...query } = {}) => {
-          const flags = boardFlags(query, TASK_FLAGS)
-          const pages = flags === undefined ? [] : await Promise.all((await boardsOff()).map((board) => boardRead<BoardTasks>(board, as, ['tasks', 'list', ...(channel === undefined ? [] : [channel]), ...flags])))
+        tasksList: async (as, query = {}) => {
+          const pages = await Promise.all((await boardsOff()).map((board) => boardRead<BoardTasks>(board, as, ['tasks', 'list'], query)))
           return { tasks: pages.flatMap((page) => page.tasks), cursor: null }
         },
+      })
+      relay.on('presence', ({ device: changed, connected }) => {
+        if (connected && placedBoards.has(changed.id)) void forgetBoard(changed.id).catch((error: unknown) => console.error(`${new Date().toISOString()} anyhost could not delete the Board copy of ${changed.name}: ${error instanceof Error ? error.message : String(error)}`))
       })
       relay.on('presence', ({ device: changed }) =>
         void heldSessions().then((held) => {

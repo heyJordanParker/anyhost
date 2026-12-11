@@ -10,7 +10,7 @@ const THREAD = { message: { id: `${SESSION}-1`, text: 'Wake when the fare drops'
 const TASKS = { tasks: [{ id: `${LAPTOP.id}-2`, text: 'Book the train' }], cursor: null }
 const storeOf = (line: string): string => line.split(' ')[line.split(' ').indexOf('--store') + 1] ?? ''
 
-test("cmod/Board reads the Board of a machine that is off from its journals in R2, its own threads and those of each session it holds, through cmod board --store, asks nothing for a query --store cannot carry, and drops the copy once the machine is back", async () => {
+test("cmod/Board reads the Board of a machine that is off from its journals in R2, its own threads and those of each session it holds, through cmod board --store with each query whole, and drops the copy once the machine is back", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP, { uploadEvery: 0 })
   const home = laptop.env['HOME'] ?? ''
@@ -43,21 +43,22 @@ test("cmod/Board reads the Board of a machine that is off from its journals in R
   const thread = await cmod.call('cmod/Board', 'thread', null, `${SESSION}-1`, {})
   const latest = await cmod.call('cmod/Board', 'tasksList', null, { latest: true })
   const tasks = await cmod.call('cmod/Board', 'tasksList', null, { state: 'open', cursor: 'p1' })
-  const [readThreads = '', readThread = '', readTasks = ''] = logOf(seen, 'argv.log')
+  const [readThreads = '', readThread = '', readLatest = '', readTasks = ''] = logOf(seen, 'argv.log')
   reconnect()
   await cmod.once(() => toldOf() === 2)
   const back = await cmod.call('cmod/Board', 'threads', null, {})
 
   expect(threads).toEqual({ threads: THREADS.threads, cursor: '', older: null })
   expect(thread).toEqual(THREAD)
-  expect(latest).toEqual({ tasks: [], cursor: null })
+  expect(latest).toEqual({ tasks: TASKS.tasks, cursor: null })
   expect(tasks).toEqual({ tasks: TASKS.tasks, cursor: null })
-  expect([readThreads, readThread, readTasks]).toEqual([
-    `board read trips --label topic=porto --limit 5 --store ${storeOf(readThreads)} --device ${LAPTOP.id} --json`,
-    `board read ${SESSION}-1 --store ${storeOf(readThreads)} --device ${LAPTOP.id} --json`,
-    `board tasks list --state open --after p1 --store ${storeOf(readThreads)} --device ${LAPTOP.id} --json`,
+  expect([readThreads, readThread, readLatest, readTasks]).toEqual([
+    `board read --cli-input-json {"channel":"trips","label":{"topic":"porto"},"limit":5} --store ${storeOf(readThreads)} --device ${LAPTOP.id} --json`,
+    `board read ${SESSION}-1 --cli-input-json {} --store ${storeOf(readThreads)} --device ${LAPTOP.id} --json`,
+    `board tasks list --cli-input-json {"latest":true} --store ${storeOf(readThreads)} --device ${LAPTOP.id} --json`,
+    `board tasks list --cli-input-json {"state":"open","cursor":"p1"} --store ${storeOf(readThreads)} --device ${LAPTOP.id} --json`,
   ])
-  expect(logOf(seen, 'as.log')).toEqual([OTHER_SESSION, 'person', 'person'])
+  expect(logOf(seen, 'as.log')).toEqual([OTHER_SESSION, 'person', 'person', 'person'])
   for (const [path, text] of Object.entries(board)) expect(readFileSync(join(seen, 'store-1', path), 'utf8')).toBe(text)
   expect(back).toEqual({ threads: [], cursor: '', older: null })
   expect(existsSync(storeOf(readThreads))).toBe(false)
