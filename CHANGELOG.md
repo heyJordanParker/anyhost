@@ -2,6 +2,14 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.16.0] - 2026-12-11
+
+### Added
+- While a computer is off, cmod's Board still lists its threads and tasks and opens its threads, the threads of the sessions it holds included, from the copy anyhost keeps in R2. anyhost reads that copy once when the computer goes off, and drops it when the computer is back.
+
+### Changed
+- anyhost needs cmod 20.2.0. cmod fires a session's Board schedules only on the computer that holds the session, as anyhost names it, and while a computer cannot reach its relay, anyhost names no holder, so the schedules wait instead of running on two computers.
+
 ## [0.15.1] - 2026-12-11
 
 ### Fixed

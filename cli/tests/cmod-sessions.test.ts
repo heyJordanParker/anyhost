@@ -46,6 +46,27 @@ test("cmod's mail to an ended session anyhost lists here resumes that same sessi
   expect(readFileSync(transcript, 'utf8')).toBe(conversation)
 }, 120_000)
 
+test("cmod/Sessions names no holder while this machine cannot reach its relay, whose claims may have changed, so cmod keeps the session's Board schedules waiting, and names the holder once the relay is back", async () => {
+  const relay = await memoryRelay()
+  const worker = await machineFor(relay, WORKER, { uploadEvery: 0 })
+  const cmod = cmodServeOf(worker)
+  const reconnect = relay.disconnect(WORKER.id)
+  await serveOn(withCmod(worker.env))
+  await cmod.provides('cmod/Sessions')
+
+  const unreached = await cmod.call('cmod/Sessions', 'session', OTHER_SESSION).then(
+    () => ({ code: 0, message: 'session answered' }),
+    (error: unknown) => ({ code: (error as Refused).code, message: (error as Refused).message }),
+  )
+  reconnect()
+  await ownSessionOn(worker)
+  const held = (await cmod.call('cmod/Sessions', 'session', OTHER_SESSION)) as Listed
+
+  expect(unreached.message).toBe(`${WORKER.name} cannot reach its relay, so anyhost cannot tell which machine holds ${OTHER_SESSION.slice(0, 8)} now.`)
+  expect(unreached.code).not.toBe(NOT_HELD)
+  expect(held.device).toEqual({ id: WORKER.id, name: WORKER.name })
+}, 120_000)
+
 async function laptopOff() {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay, LAPTOP, { uploadEvery: 0 })

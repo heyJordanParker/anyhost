@@ -8,7 +8,7 @@ import zlib from 'node:zlib'
 import { MAX_KEYS, MAX_MESSAGE_BYTES, MAX_OPS, type Claimed, type DeviceRef, type Listed } from '../../relay/protocol.ts'
 import { claimsOf, followHolders, type Holders } from './claims.ts'
 import { captureCode, restoreCode, type CodeCapture } from './code.ts'
-import { devicesOf, stateFolder, type DataFolder, type Device, type MachineRoots } from './device.ts'
+import { devicesOf, sessionFolders, stateFolder, type DataFolder, type Device, type MachineRoots } from './device.ts'
 import type { Call, RanOf, Read, ReadsKept, Relay } from './relay.ts'
 import { relocate } from './relocate.ts'
 import { Replay } from './sessions.ts'
@@ -74,6 +74,7 @@ export type IndexedSession = {
   readonly source: string
   readonly size: number
   readonly deleted: boolean
+  readonly board?: boolean
 } & Facts
 export type Code = { readonly captureCode: typeof captureCode; readonly restoreCode: typeof restoreCode }
 export type Capture = Code & {
@@ -2154,6 +2155,7 @@ export function parentHere(db: Database, session: string): string {
 
 function indexOf(db: Database): IndexedSession[] {
   const transcripts = transcriptsIn(db)
+  const onBoard = new Set(db.query<{ session: string }, [string]>('select distinct session from files where path >= ?1 and path < ?1 || char(0x10FFFF)').all(`${sessionFolders()}/`).map(({ session }) => session))
   return db
     .query<SessionRow, []>('select * from sessions order by last_activity desc')
     .all()
@@ -2161,6 +2163,7 @@ function indexOf(db: Database): IndexedSession[] {
       id: row.id, tool: row.tool, title: row.title, named: row.title_rank >= NAMED_RANK, firstPrompt: row.first_prompt, cwd: row.cwd, repo: row.repo, repoFolder: row.repo_folder,
       entrypoint: row.entrypoint, lastSaid: row.last_said, lastActivity: row.last_activity, lastPromptAt: row.last_prompt_at, source: row.source, size: row.size, deleted: isGone(transcripts.get(row.id)),
       ...factsOf(row.metadata, row.entrypoint),
+      ...(onBoard.has(row.id) ? { board: true } : {}),
     }))
 }
 
