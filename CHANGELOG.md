@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.14.6] - 2026-12-11
+
+### Changed
+- The Board keeps its messages in your relay's memory, so a post costs one row of storage written and a read costs none, far below every daily limit of Cloudflare's free plan. The caps 0.14.5 added are gone, so the Board never refuses a call for a daily limit. Every message the Board held stays.
+
 ## [0.14.5] - 2026-12-11
 
 ### Changed
