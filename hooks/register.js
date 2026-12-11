@@ -360,8 +360,8 @@ function readHotkeys(hotkeys) {
     throw new Error(`package.json "cmod.hotkeys" is not a map of hotkeys to their title and optional default combo. ${fix}`);
   return { hotkeys: checkHotkeys('package.json "cmod"', hotkeys) };
 }
-var coreVersion = "20.4.0";
-var oldestCmodVersion = "20.4.0";
+var coreVersion = "20.6.0";
+var oldestCmodVersion = "20.6.0";
 function hotkeyCommand(mod, hotkey) {
   return `${mod}--${hotkey}`;
 }
@@ -601,6 +601,7 @@ var searchLimit = 50;
 // node_modules/@cmodjs/core/session/session.js
 var Session = "session";
 var Mail = "mail";
+var Send = "send";
 var Offer = "offer";
 var sessionEvents = {
   Message: "message",
@@ -621,9 +622,10 @@ var sessionEvents = {
   SubagentEnd: "taskEnd",
   UsageChange: "usageChange",
   Mail: "mail",
+  Send: "send",
   Offer: "offer"
 };
-var beforeEvents = ["Prompt", "Note", "Skill", "InstructionFile", "AttachedFile", "Reply", "ToolCall", "ToolResult", "Notice", "SubagentStart", "TurnEnd", "ContextEnd", "Mail", "Offer"];
+var beforeEvents = ["Prompt", "Note", "Skill", "InstructionFile", "AttachedFile", "Reply", "ToolCall", "ToolResult", "Notice", "SubagentStart", "TurnEnd", "ContextEnd", "Mail", "Send", "Offer"];
 var processEvents = {
   ProjectSetup: { on: "Setup", before: "Setup" },
   SessionStart: { on: "SessionStart", before: "SessionStart" },
@@ -891,8 +893,8 @@ function withAnswer(change, answer) {
     return { ...change, message: { ...change.message, text: answer.text } };
   if (change.type === Message && answer.input !== undefined && change.message.type === ToolCall)
     return { ...change, message: { ...change.message, input: answer.input } };
-  if (change.type === Mail)
-    return answer.text === undefined ? change : { ...change, mail: { ...change.mail, text: answer.text } };
+  if (change.type === Mail || change.type === Send)
+    return { ...change, mail: { ...change.mail, ...answer.text === undefined ? {} : { text: answer.text }, ...answer.type === undefined ? {} : { type: answer.type }, ...answer.from === undefined ? {} : { from: answer.from } } };
   if (change.type === SubagentStart) {
     const { agentType, model } = answer.owner ?? {};
     return { ...change, task: { ...change.task, ...answer.title === undefined ? {} : { title: answer.title }, ...agentType === undefined ? {} : { agentType }, ...model === undefined ? {} : { model } } };
@@ -913,7 +915,8 @@ var beforeAnswerKeys = {
   taskStart: ["prompt", "title", "owner", "isAsync", "refuse"],
   turnEnd: ["refuse", "note"],
   contextEnd: ["refuse", "summary"],
-  mail: ["text", "session", "refuse"],
+  mail: ["text", "type", "session", "refuse"],
+  send: ["text", "type", "from", "refuse"],
   offer: ["refuse"]
 };
 function foldBefore(event, change, askers, report) {
@@ -2503,7 +2506,7 @@ function createSessionsClient({ name, claude, report, hearChanges, hookOn, route
       return add(into, scope, event, named, args, subscribe);
     };
     return Object.fromEntries([
-      ...Object.entries(sessionEvents).filter(([named]) => named !== "Offer").map(([named, event]) => [`on${named}`, method(listening, `on${named}`, event)]),
+      ...Object.entries(sessionEvents).filter(([named]) => named !== "Offer" && named !== "Send").map(([named, event]) => [`on${named}`, method(listening, `on${named}`, event)]),
       ...hasBefore ? beforeEvents.map((named) => [`before${named}`, method(deciding, `before${named}`, sessionEvents[named])]) : []
     ]);
   };
@@ -2727,6 +2730,7 @@ function createSessionsClient({ name, claude, report, hearChanges, hookOn, route
         }
         return await act(id(), "send", message, owned) ?? { state: "delivered" };
       },
+      mail: async (options = {}) => call(conversationMethods.mail, { session: id(), ...options }),
       async end(request = {}) {
         await act(id(), "end", request.message === undefined ? null : { message: request.message }, owned);
       },
@@ -3304,8 +3308,12 @@ function createState({ name, initial, session, root, claude, report, changed: re
   const storeKey = (lifetime, key, owner) => lifetime === "global" ? `${name}.${key}` : `${ownersKey(lifetime, key)}${owner}`;
   const read = (lifetime, key, owner) => claude.store.get(storeKey(lifetime, key, owner));
   const write = async (lifetime, key, value, owner) => {
-    if (lifetime !== "project")
-      return claude.store.set(storeKey(lifetime, key, owner), value);
+    if (lifetime !== "project") {
+      const stored = storeKey(lifetime, key, owner);
+      if (JSON.stringify(await claude.store.get(stored)) === JSON.stringify(value))
+        return;
+      return claude.store.set(stored, value);
+    }
     await claude.store.delete(storeKey(lifetime, key, owner));
     await claude.store.set(storeKey(lifetime, key, owner), value);
     const owners = (await claude.store.keys()).filter((stored) => stored.startsWith(ownersKey(lifetime, key)));
@@ -7906,7 +7914,7 @@ function resultOf2(value) {
   return JSON.stringify(value);
 }
 
-// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-2YrBWi/release/src/program.ts
+// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-9Ttc2Q/release/src/program.ts
 var READY_MS = 1e4;
 var FOLLOW_MS = 1000;
 var programs = new WeakMap;
@@ -7946,7 +7954,7 @@ async function askProgram(mod, path, body) {
   return read;
 }
 
-// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-2YrBWi/release/src/agents.ts
+// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-9Ttc2Q/release/src/agents.ts
 var AGENT = { type: "string", description: "The agent id, or its first 8 characters." };
 var WAKES = "An idle agent takes the message at once, works, and rests again on its own.";
 var STARTS_TURN = new Set(["", "idle"]);
@@ -8198,7 +8206,7 @@ function agentTools(mod) {
   ];
 }
 
-// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-2YrBWi/release/src/connect.tsx
+// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-9Ttc2Q/release/src/connect.tsx
 var CONNECT_WAIT_MS = 15000;
 var pause = (mod, ms) => new Promise((resolve) => void mod.after(ms, resolve));
 function follow(mod) {
@@ -8348,12 +8356,12 @@ function ConnectingView({ mod, connecting }) {
   }, connecting.error));
 }
 
-// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-2YrBWi/release/src/state.ts
+// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-9Ttc2Q/release/src/state.ts
 var initialState = {
   memory: { connecting: null, isFollowing: false, joined: null, joining: null, relayState: null, machines: null, isAdding: false, removing: null, problem: null }
 };
 
-// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-2YrBWi/release/src/views/machines.tsx
+// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-9Ttc2Q/release/src/views/machines.tsx
 function momentOf(iso) {
   const at = new Date(iso);
   const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -8487,7 +8495,7 @@ function MachineList({ mod, machines, removing }) {
   }, "[Cancel]"))))));
 }
 
-// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-2YrBWi/release/src/mod.ts
+// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-9Ttc2Q/release/src/mod.ts
 var MACHINES_EVERY_MS = 1e4;
 var MOVING = new Set(["waiting", "uploading", "moving"]);
 var anyhost = defineMod({
@@ -8644,7 +8652,7 @@ var anyhost = defineMod({
   }
 });
 
-// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-2YrBWi/release/hooks/register.ts
+// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-9Ttc2Q/release/hooks/register.ts
 function register(addHook, options) {
   registerMod(addHook, anyhost, options);
 }
