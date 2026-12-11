@@ -192,7 +192,16 @@ const withSessions = (node: Node): Node => {
 const TOASTS: Node = { id: 'toasts', content: { mod: 'anyhost', props: { view: 'toasts' } }, edge: 'top', align: 'end' }
 const CMOD_DOCK: Node = { id: 'cmod', type: 'block', content: { mod: 'cmod', props: { show: 'views', block: 'cmod' } } }
 
-const anyhostLayoutOf = (main: Node): Node => ({ ...withSessions(main), toast: MOD, terminal_menu: MOD })
+type Choice = { readonly value: string } & Record<string, unknown>
+type Options = { readonly sidebar_button?: { readonly choices?: readonly Choice[] } & Record<string, unknown> } & Record<string, unknown>
+
+const sidebarHides = (options: Options | undefined): Options | undefined =>
+  options?.sidebar_button === undefined ? options : { ...options, sidebar_button: { ...options.sidebar_button, default: 'hide', choices: (options.sidebar_button.choices ?? []).filter(({ value }) => value === 'hide') } }
+
+const anyhostLayoutOf = (main: Node): Node => {
+  const options = sidebarHides(main['options'] as Options | undefined)
+  return { ...withSessions(main), ...(options === undefined ? {} : { options }), toast: MOD, terminal_menu: MOD }
+}
 
 const herdrApp = (): string | undefined => Bun.which('herdr-app', { PATH: `${process.env['PATH'] ?? ''}:${join(homedir(), '.local', 'bin')}` }) ?? undefined
 

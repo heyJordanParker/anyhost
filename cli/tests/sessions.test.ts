@@ -81,7 +81,7 @@ const NOW = Date.parse('2026-11-15T12:00:00.000Z')
 const hoursAgo = (hours: number): string => new Date(NOW - hours * 3_600_000).toISOString()
 const idOf = (n: number): string => `aaaaaaaa-0000-0000-0000-00000000000${n}`
 
-async function listedWith(sessions: readonly { readonly lastActivity: string; readonly lastPromptAt?: string; readonly parent?: string; readonly source?: string }[], shared: object, statuses: Readonly<Record<string, AgentStatus>> = {}) {
+async function listedWith(sessions: readonly { readonly lastActivity: string; readonly lastPromptAt?: string; readonly parent?: string; readonly source?: string; readonly cwd?: string }[], shared: object, statuses: Readonly<Record<string, AgentStatus>> = {}) {
   const relay = await memoryRelay()
   const { capture } = captureOn(mac, relay)
   const entry = { tool: 'claude', title: '', firstPrompt: 'Plan the trip', cwd: '/work', repo: '', repoFolder: '', entrypoint: 'cli', size: 10, lastPromptAt: '', source: '' }
@@ -114,6 +114,14 @@ test("a fork you make lists beside the session it copies: an agent's at the top,
   const { capture } = await listedWith([recent, { ...recent, parent: idOf(1) }, { ...recent, source: idOf(1) }, { ...recent, source: idOf(2) }, recent], {})
 
   expect(await parentsIn(capture)).toEqual(['', idOf(1), '', idOf(1), ''])
+})
+
+test("a session an agent runs in a temporary folder, as a probe started outside any agent's tasks, stays off the list, while a task in one lists under its agent", async () => {
+  const { listed } = await listedWith([recent, { ...recent, cwd: '/private/tmp/probe' }, { ...recent, cwd: '/tmp/probe', parent: idOf(1) }], {})
+  expect(listed.agents.map(({ id, parent }) => [id, parent])).toEqual([
+    [idOf(1), ''],
+    [idOf(3), idOf(1)],
+  ])
 })
 
 test('a pin clears a settle and a snooze, and a settle clears a pin and a snooze', async () => {

@@ -1,4 +1,4 @@
-import { View, div, image, svg } from "gpui-kit";
+import { Background, PathBuilder, View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { agents, appHome, closeOverlay, exec, focused, hc, home, keys, layout, machines, nextCommand, notify, openOverlay, panes, pickFolder, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window, writeTextFile } from "herdr";
 import { createHash } from "crypto";
@@ -244,7 +244,6 @@ const isOlderVersion = (version, than) => {
 };
 
 const find = (node, id) => (node?.id === id ? node : (node?.children ?? []).map((child) => find(child, id)).find(Boolean) ?? null);
-const narrow = (tree = layout()) => (find(tree, "sidebar")?.size?.px ?? Infinity) < 160;
 
 const ago = (at) => {
   const minutes = Math.max(0, Math.floor((Date.now() - (typeof at === "number" ? at : Date.parse(at))) / 60_000));
@@ -1274,7 +1273,7 @@ export default class Anyhost extends View {
   }
 
   redrawChanged(cx, isPlaced) {
-    if (this.view === "board" ? this.board === null || this.board.isStart || this.board.loading !== null : this.view === "projects" ? this.projectsView === null || this.projectsView.isNarrow : this.view === "inbox" && this.shown === null) return this.redrawAll(cx);
+    if (this.view === "board" ? this.board === null || this.board.isStart || this.board.loading !== null : this.view === "projects" ? this.projectsView === null : this.view === "inbox" && this.shown === null) return this.redrawAll(cx);
     const drawn = new Map();
     for (const [key, view] of this.partViews) {
       const now = this.drawnOf(key);
@@ -1327,7 +1326,7 @@ export default class Anyhost extends View {
     }
     const shown = this.shown;
     return {
-      root: shown.isNarrow ? JSON.stringify(shown.railed.map((r) => [r.key, r.state, r.label, r.title, r.projectName, r.isUnread, r.address])) : "",
+      root: "",
       list: this.listKeyOf(shown),
       head: JSON.stringify([shown.filterKey, shown.projectName, this.data?.tags]),
     };
@@ -1551,7 +1550,7 @@ export default class Anyhost extends View {
     const focusedTerminal = shown?.terminal ?? null;
     const layouts = machines().map((m) => m.layout).join(",");
     const placed = `${ps.map((p) => `${p.pane}:${p.tab}:${p.terminal ?? ""}`).join(",")}|${allSpaces.map((sp) => sp.id).join(",")}|${layouts}|${at?.space ?? ""}:${at?.pane ?? ""}`;
-    return { all, listed, isLooking, view: shownView(tree), tiles: tileTerminals(tree), paned, isNarrow: narrow(tree), activeSpace: allSpaces.find((sp) => sp.active)?.id ?? null, shown: isLooking ? focusedTerminal : null, focusedTab: shown?.tab ?? null, focusedTerminal, placed, shape: `${at?.tab ?? ""}|${ps.length}|${allSpaces.length}|${layouts}` };
+    return { all, listed, isLooking, view: shownView(tree), tiles: tileTerminals(tree), paned, activeSpace: allSpaces.find((sp) => sp.active)?.id ?? null, shown: isLooking ? focusedTerminal : null, focusedTab: shown?.tab ?? null, focusedTerminal, placed, shape: `${at?.tab ?? ""}|${ps.length}|${allSpaces.length}|${layouts}` };
   }
 
   modelInputsOf(live) {
@@ -1570,7 +1569,7 @@ export default class Anyhost extends View {
   signatureOf(live, filter) {
     const agentPart = live.listed.map((a) => `${a.address}:${a.status}`).join(",");
     const terminalPart = live.all.map((x) => `${x.address}:${x.status ?? ""}:${x.program?.shell ? 1 : 0}:${x.labels?.[SESSION_LABEL] ?? ""}:${x.labels?.[VIEW_LABEL] ?? ""}:${x.labels?.["herdr.space"] ?? ""}:${x.parent ?? ""}:${x.report?.kind ?? ""}`).join(",");
-    return `${this.dataVersion}|${this.pendingVersion}|${this.branchesVersion}|${Math.floor(Date.now() / FRESH_TICK_MS)}|${preference(WORKING_SHELF, true)}|${shared(STICKY) ?? ""}|${live.isNarrow}|${live.shown}|${live.focusedTerminal}|${live.activeSpace}|${live.view}:${live.tiles.join(",")}|${[...live.paned].join(",")}|${JSON.stringify(filter)}|${agentPart}|${terminalPart}`;
+    return `${this.dataVersion}|${this.pendingVersion}|${this.branchesVersion}|${Math.floor(Date.now() / FRESH_TICK_MS)}|${preference(WORKING_SHELF, true)}|${shared(STICKY) ?? ""}|${live.shown}|${live.focusedTerminal}|${live.activeSpace}|${live.view}:${live.tiles.join(",")}|${[...live.paned].join(",")}|${JSON.stringify(filter)}|${agentPart}|${terminalPart}`;
   }
 
   rebuild(live = this.liveInputs(), modelInputs = this.modelInputsOf(live)) {
@@ -1805,8 +1804,11 @@ export default class Anyhost extends View {
       return;
     }
     const answer = await anyhost(step.args, step.timeout, step.on ?? null);
+    if (!step.wants) return;
+    const { session } = JSON.parse(answer);
+    await anyhost(["open", session, "--json"], LONG_MS, step.on ?? null);
     const wanted = wantedOf();
-    if (step.wants && wanted?.id === step.wants) setShared(WANTED, { ...wanted, session: JSON.parse(answer).session, starting: false });
+    if (wanted?.id === step.wants) setShared(WANTED, { ...wanted, session, starting: false, at: Date.now() });
   }
 
   cardsNow() {
@@ -2344,12 +2346,16 @@ export default class Anyhost extends View {
     startSession(chosen, where, on, `anyhost could not start a session in ${name}`, on === null ? null : placedSpace(on, spaceOf(p?.key ?? NONE, where)), name);
   }
 
-  newSession() {
+  newSession(isAdding = false) {
     const pulse = shared(PULSE);
     if (!pulse) return;
     const at = focused();
     const current = Object.values(pulse.sessions).find((s) => s.address && s.address === at?.terminal)?.projectKey ?? pulse.workspaces.find((w) => w.id === at?.space)?.key ?? null;
-    openOverlay({ mod: "anyhost", kind: "dialog", width: 520, props: { view: "new", current, homes: Object.fromEntries(pulse.all.machines.map((m) => [m.name, m.home])) } });
+    openOverlay({ mod: "anyhost", kind: "dialog", width: 520, props: { view: "new", current, isAdding, homes: Object.fromEntries(pulse.all.machines.map((m) => [m.name, m.home])) } });
+  }
+
+  addProject() {
+    this.newSession(true);
   }
 
 
@@ -2690,8 +2696,6 @@ export default class Anyhost extends View {
       filter,
       filterKey,
       terminal: live.focusedTerminal,
-      isNarrow: live.isNarrow,
-      railed: order.filter((r) => r.address || r.state === "blocked" || r.state === "done"),
       sectionKeys,
       onScreen: Object.fromEntries(SHELVES.map(([id]) => [id, (sections[id] ?? []).filter(isOnScreen)])),
       projectName: filter.project === null ? null : (model.rows.find((r) => r.projectKey === filter.project)?.projectName ?? projectNameOf(filter.project, this.cardsNow().names)),
@@ -2719,7 +2723,6 @@ export default class Anyhost extends View {
   }
 
   renderInbox(t, cx) {
-    if (this.shown?.isNarrow) return this.rail(t, this.shown.railed);
     return this.frameOf(t, this.headView ?? this.renderHead(t), this.listView ?? this.renderList(t, cx));
   }
 
@@ -2727,12 +2730,12 @@ export default class Anyhost extends View {
     const shown = this.shown;
     const filter = shown?.filter ?? filterOf();
     const projectName = shown?.projectName ?? null;
-    return v_flex().flex_none().child(this.searchBar(t, filter, projectName)).children(shown === null ? [] : this.filterChips(t, filter, projectName));
+    return v_flex().flex_none().child(this.searchBar(t, filter)).children(shown === null ? [] : this.filterChips(t, filter, projectName));
   }
 
   refreshList() {
     const shown = this.shown;
-    if (shown === null || shown.isNarrow) {
+    if (shown === null) {
       this.laid = null;
       return;
     }
@@ -2762,7 +2765,7 @@ export default class Anyhost extends View {
   renderList(t, cx) {
     const shown = this.shown;
     const laid = this.laid;
-    if (shown === null || shown.isNarrow || !laid) return this.listFrame(t, [this.empty(t, "Reading your sessions…")], []);
+    if (shown === null || !laid) return this.listFrame(t, [this.empty(t, "Reading your sessions…")], []);
     const mounted = new Set();
     const ctx = { t, shown: shown.terminal, model: shown.model, filter: shown.filter, mounted };
     const body = laid.found ? this.foundRows(ctx, laid.found) : this.listRows(ctx, laid);
@@ -2807,6 +2810,7 @@ export default class Anyhost extends View {
       .size_full()
       .min_h(0)
       .child(list)
+      .child(this.fade(t))
       .children(over.map((el) => h_flex().absolute().top(UI.space.xs).left(0).right(0).justify_center().child(el)));
   }
 
@@ -2992,7 +2996,7 @@ export default class Anyhost extends View {
       .child(svg(`${ICON}/chevron-${isOpen ? "down" : "right"}.svg`).size(UI.icon.small).flex_none());
   }
 
-  searchBar(t, filter, projectName) {
+  searchBar(t, filter) {
     return h_flex()
       .px(UI.space.sm)
       .pt(UI.space.sm)
@@ -3030,8 +3034,7 @@ export default class Anyhost extends View {
             this.openFilter();
           })
           .child(svg(iconPath(`${OWN}/list-filter`)).size(UI.icon.body)),
-      )
-      .child(this.iconButton(t, "ah-new", "square-pen", projectName ? `New session in ${projectName}` : "New session", () => this.newHere()));
+      );
   }
 
   filterChips(t, filter, project) {
@@ -3662,27 +3665,6 @@ export default class Anyhost extends View {
       .child(label);
   }
 
-  rail(t, items) {
-    return v_flex()
-      .size_full()
-      .bg(t.chrome)
-      .border_t(1)
-      .border_color(t.border)
-      .pt(UI.space.sm)
-      .children(
-        items.map((r) =>
-          this.item(`ah-rail-${r.key}`)
-            .gap(UI.space.xs)
-            .justify_center()
-            .hover((s) => s.bg(t.hover))
-            .tooltip(r.title)
-            .on_click(() => this.act((cx) => this.open(r, cx)))
-            .child(this.mark(t, r.projectName, false, !hasWorktrees(r.projectKey)))
-            .child(svg(iconPath(STATE[r.state].icon)).size(UI.icon.small).text_color(this.stateColor(r.state))),
-        ),
-      );
-  }
-
   programIcon(program, color) {
     if (!program?.icon) return null;
     return program.tint ? svg(program.icon).size(UI.icon.body).flex_none().text_color(color) : image(program.icon).size(UI.icon.body).flex_none();
@@ -3784,9 +3766,8 @@ export default class Anyhost extends View {
     const pulse = shared(PULSE);
     const filter = filterOf();
     const isHolding = this.isPointerIn || this.keys.is_focused();
-    const isNarrow = narrow();
     const outbox = JSON.stringify(outboxOf());
-    const key = `${JSON.stringify(pulse)}|${JSON.stringify(filter)}|${isHolding}|${isNarrow}|${this.order?.join("\0")}|${outbox}`;
+    const key = `${JSON.stringify(pulse)}|${JSON.stringify(filter)}|${isHolding}|${this.order?.join("\0")}|${outbox}`;
     if (key === this.projectsKey) return false;
     this.projectsKey = key;
     if (!pulse) return false;
@@ -3796,7 +3777,7 @@ export default class Anyhost extends View {
     const byKey = new Map(pulse.projects.map((p) => [p.key, p]));
     const projects = [...this.order.map((key) => byKey.get(key)).filter(Boolean), ...pulse.projects.filter((p) => !this.order.includes(p.key))];
     this.entries = projects.flatMap((p) => [{ id: p.key, project: p, worktree: null }, ...(p.worktrees.length > 1 ? this.worktreesShown(p) : []).map((w) => ({ id: `${p.key}\0${worktreeIdOf(w)}`, project: p, worktree: w }))]);
-    this.projectsView = { pulse, filter, projects, isNarrow, byId: new Map(this.entries.map((entry) => [entry.id, entry])) };
+    this.projectsView = { pulse, filter, projects, byId: new Map(this.entries.map((entry) => [entry.id, entry])) };
     return true;
   }
 
@@ -3808,8 +3789,7 @@ export default class Anyhost extends View {
 
   renderProjects(t) {
     if (this.projectsView === null) return v_flex().size_full().bg(t.chrome).child(this.empty(t, "Reading your projects…"));
-    const { pulse, filter, projects, isNarrow } = this.projectsView;
-    if (isNarrow) return this.projectsRail(t, projects, filter);
+    const { pulse, filter } = this.projectsView;
     const drag = this.pressed?.isMoving ? this.pressed : null;
     return v_flex()
       .id("anyhost-projects")
@@ -3836,8 +3816,9 @@ export default class Anyhost extends View {
         if (!on) this.leaveDrag(cx, false);
       })
       .on_mouse_up("left", (_e, cx) => this.dropProject(cx))
-      .child(div().px(UI.space.sm).pt(UI.space.sm).flex_none().child(this.allCard(t, pulse, filter.project === null)))
-      .child(v_flex().flex_1().min_h(0).child(this.listView))
+      .child(this.projectsHead(t, filter))
+      .child(div().px(UI.space.sm).flex_none().child(this.allCard(t, pulse, filter.project === null)))
+      .child(v_flex().relative().flex_1().min_h(0).child(this.listView).child(this.fade(t)))
       .when(drag !== null, (el) => el.child(this.liftedView).child(this.dragCatcher()));
   }
 
@@ -3957,33 +3938,23 @@ export default class Anyhost extends View {
     return h_flex().flex_none().gap(UI.space.sm).items_center().children(Object.keys(STATE).filter((state) => counts[state] > 0).map(count));
   }
 
-  projectsRail(t, projects, filter) {
-    const tile = (id, project, child) =>
-      div()
-        .id(id)
-        .size(UI.height.row)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded(UI.radius.control)
-        .cursor_pointer()
-        .map((el) => this.surface(el, t, { isSelected: filter.project === (project?.key ?? null) }))
-        .tooltip(project ? project.name : "All projects")
-        .on_click(() => (project ? this.pickProject(project) : setFilter({ project: null })))
-        .child(child);
-    return v_flex()
-      .id("anyhost-projects")
-      .size_full()
+  projectsHead(t, filter) {
+    const current = filter.project === null || filter.project === NONE ? null : this.projectsView.pulse.projects.find((p) => p.key === filter.project);
+    return h_flex()
+      .px(UI.space.sm)
       .pt(UI.space.sm)
+      .pb(UI.space.xs)
       .gap(UI.space.xs)
+      .flex_none()
       .items_center()
-      .bg(t.chrome)
-      .border_t(1)
-      .border_color(t.border)
-      .child(tile("ah-rail-all", null, this.leadIcon("layers").text_color(t.muted)))
-      .overflow_y_scrollbar()
-      .children(projects.map((p) => tile(`ah-rail-${p.key}`, p, this.mark(t, p.name, false, p.key === NONE))));
+      .child(div().flex_1().min_w(0).pl(UI.space.sm).truncate().text_size(UI.text.caption).font_medium().text_color(t.dim).child("Projects"))
+      .child(this.iconButton(t, "ah-add-project", "folder-plus", "Add project", () => this.addProject()))
+      .child(this.iconButton(t, "ah-new", "square-pen", current ? `New session in ${current.name}` : "New session", () => this.newHere()));
+  }
+
+  fade(t) {
+    const area = PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
+    return div().absolute().bottom(0).left(0).right(0).h(UI.space.lg).child(globalThis.window.paint_path(area, Background.linear_gradient(180, `${t.chrome}00`, t.chrome)).absolute().top(0).left(0).size_full());
   }
 
   leadIcon(icon) {
@@ -4131,26 +4102,24 @@ export default class Anyhost extends View {
     const offline = machinesList.filter((m) => !m.connected).length;
     const footer = {
       label: machinesList.length <= 1 ? "Add a machine" : offline > 0 ? `${machinesList.length} machines · ${offline} offline` : `${machinesList.length} machines`,
-      collapsed: narrow(),
       isUpdateReady: Boolean(updates().app.ready),
     };
-    if (this.footer !== null && footer.label === this.footer.label && footer.collapsed === this.footer.collapsed && footer.isUpdateReady === this.footer.isUpdateReady) return false;
+    if (this.footer !== null && footer.label === this.footer.label && footer.isUpdateReady === this.footer.isUpdateReady) return false;
     this.footer = footer;
     return true;
   }
 
   renderFooter(t) {
-    const { label, collapsed, isUpdateReady } = this.footer;
+    const { label, isUpdateReady } = this.footer;
     const row = (id, icon, text, action, extra = null) =>
       this.item(id)
         .text_color(t.muted)
         .cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .when(collapsed, (el) => el.w(UI.height.row).px(0).justify_center().tooltip(text))
         .on_click(action)
         .child(this.leadIcon(icon))
-        .when(!collapsed, (el) => el.child(div().flex_1().min_w(0).truncate().child(text)))
-        .when(extra !== null && !collapsed, (el) => el.child(extra));
+        .child(div().flex_1().min_w(0).truncate().child(text))
+        .when(extra !== null, (el) => el.child(extra));
     return v_flex()
       .size_full()
       .bg(t.chrome)
@@ -4160,7 +4129,6 @@ export default class Anyhost extends View {
       .pt(UI.space.xs)
       .pb(UI.space.sm)
       .text_size(UI.text.body)
-      .when(collapsed, (el) => el.px(0).items_center())
       .child(row("ah-footer-machines", "server", label, () => openOverlay({ mod: "anyhost", kind: "dialog", width: 460, props: { view: "machines" } })))
       .child(row("ah-footer-settings", "settings", "Settings", () => this.openSettings(), isUpdateReady ? this.dot(t.accent) : null));
   }
@@ -5389,8 +5357,12 @@ export default class Anyhost extends View {
     this.cursorAt = 0;
     this.newScroll = ScrollHandle.new();
     this.listing = null;
-    this.where = InputState.new({ placeholder: "Search projects, or type a folder: ~/Developer/app" });
+    this.where = InputState.new({ placeholder: props().isAdding ? "Type a folder: ~/Developer/app" : "Search projects, or type a folder: ~/Developer/app" });
     this.where.on("change", (_e, cx) => this.whereChanged(cx));
+    if (props().isAdding) {
+      this.where.set_value("~/");
+      this.listFolders(cx, this.machine, this.typedFolder().dir);
+    }
     this.where.on("submit", () => {
       const choice = this.newChoices()[this.cursorAt];
       if (choice) this.startChosen(choice);
@@ -5441,10 +5413,12 @@ export default class Anyhost extends View {
     const list = (shared(PULSE)?.projects ?? []).filter((project) => (project.checkouts?.[this.machine] ?? []).length > 0 && project.key !== NONE);
     const current = list.find((project) => project.key === props().current);
     const ordered = [...(current ? [current] : []), ...list.filter((project) => project !== current).sort((a, b) => b.newest - a.newest)];
-    return ordered
+    const projects = ordered
       .flatMap((project) => (project.checkouts[this.machine] ?? []).map((folder) => ({ project, folder, isCurrent: project === current })))
       .filter((choice) => text === "" || choice.project.name.toLowerCase().includes(text) || tildeOf(choice.folder, homeFolder).toLowerCase().includes(text))
       .map((choice, n, shown) => ({ ...choice, isFirst: n === 0 || shown[n - 1].project !== choice.project }));
+    const isNoProject = homeFolder !== "" && (text === "" || "no project".includes(text));
+    return [...projects, ...(isNoProject ? [{ folder: homeFolder, isNoProject: true }] : [])];
   }
 
   startChosen({ project = null, folder }) {
@@ -5510,7 +5484,13 @@ export default class Anyhost extends View {
                   }
                 })
                 .on_click(() => this.startChosen(choice))
-                .when(!choice.project, (el) => el.child(this.leadIcon("folder").text_color(t.dim)).child(div().flex_1().min_w(0).truncate().text_size(UI.text.body).child(tildeOf(choice.folder, homeFolder))))
+                .when(Boolean(choice.isNoProject), (el) =>
+                  el
+                    .child(this.mark(t, "No project", false, true))
+                    .child(div().flex_none().text_size(UI.text.body).text_color(t.foreground).child("No project"))
+                    .child(div().flex_1().min_w(0).truncate().text_size(UI.text.caption).text_color(t.dim).child(tildeOf(choice.folder, homeFolder))),
+                )
+                .when(!choice.project && !choice.isNoProject, (el) => el.child(this.leadIcon("folder").text_color(t.dim)).child(div().flex_1().min_w(0).truncate().text_size(UI.text.body).child(tildeOf(choice.folder, homeFolder))))
                 .when(Boolean(choice.project), (el) =>
                   el
                     .child(choice.isFirst ? this.mark(t, choice.project.name) : this.leadIcon("git-branch").text_color(t.dim))
@@ -6401,9 +6381,11 @@ export default class Anyhost extends View {
     }
     const pane = panes().find((p) => p.terminal === x.address && (!w.terminal || spaceOfTab(p.tab) === w.space));
     if (!pane) {
-      if (w.session && !x.labels?.["herdr.space"] && w.space && this.adoptedFor !== w.id) {
+      const row = this.model?.byKey.get(w.session);
+      const space = w.space ?? row?.space ?? null;
+      if (w.session && !x.labels?.["herdr.space"] && space && this.adoptedFor !== w.id) {
         this.adoptedFor = w.id;
-        void hc(["label", x.address, `herdr.space=${w.space.split("/").pop()}`, `herdr.tab=${w.session.slice(0, 8)}`]);
+        void hc(["label", x.address, `herdr.space=${space.split("/").pop()}`, `herdr.tab=${w.session.slice(0, 8)}`]);
       }
       return;
     }

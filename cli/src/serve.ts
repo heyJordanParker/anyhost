@@ -12,7 +12,7 @@ import { changedFiles, countedRelay, forgetUnstarted, indexForkStarts, recordNam
 import { pausedSessions } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
 import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, sessionFolders, endSession, endedInCmod, stateFolder, type Running, type DataFolder, type Device } from './device.ts'
-import { closeTerminal, followTerminals, hcPath, isKeptShell, isTab, shownAt, label, machinesReached, sendTo, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SPACE_LABEL, type Terminal, type TerminalChange } from './hc.ts'
+import { closeTerminal, followTerminals, hcPath, isAttach, isKeptShell, isTab, shownAt, label, machinesReached, sendTo, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SPACE_LABEL, type Terminal, type TerminalChange } from './hc.ts'
 import { PLACES, type Place } from './herdr.ts'
 import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machines.ts'
 import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiveFork, receiveList, receiveReleased, receiveTell, openHere, showAgent, startNew, statusesElsewhere, tell, type MoveHere, type Moving, type Task } from './move.ts'
@@ -87,6 +87,7 @@ const STOP_MS = Number(process.env['ANYHOST_STOP_MS'] ?? 24 * 60 * 60_000)
 const RESTING: ReadonlySet<AgentState> = new Set(['snoozed', 'settled', 'archived'])
 const GONE: ReadonlySet<AgentState> = new Set(['deleted', 'purged'])
 const ATTACH_IN_PLACE_MS = 60_000
+const ASLEEP_TAB_MS = Number(process.env['ANYHOST_ASLEEP_TAB_MS'] ?? 10_000)
 const CMOD_SESSION_LABEL = 'cmod.session'
 const UPDATE_FIRST_MS = 60_000
 const UPDATE_MOST_MS = 60 * 60_000
@@ -693,6 +694,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     activityChanged()
     noteChildren(runningNow)
     labelNow()
+    closeAsleepNow()
     releasePoliciesNow()
     archiveQuitsNow()
     sessionsChanged()
@@ -797,6 +799,21 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     }
   }
   const attachNow = (): void => void settle('attached', attachInPlace)
+  const asleepSince = new Map<string, number>()
+  const closeAsleepTabs = async (): Promise<void> => {
+    const runs = new Set(runningNow.map(({ id }) => id))
+    const now = Date.now()
+    const tabs = [...terminals].filter(([address, terminal]) => isHere(address) && terminal.state === 'live' && isAttach(terminal) && sessionIn(address) !== '')
+    const asleep = new Set(tabs.map(([address]) => sessionIn(address)).filter((session) => !runs.has(session) && !openingTabs.has(session)))
+    for (const session of asleepSince.keys()) if (!asleep.has(session)) asleepSince.delete(session)
+    for (const session of asleep) {
+      if (asleepSince.has(session)) continue
+      asleepSince.set(session, now)
+      setTimeout(refreshRunning, ASLEEP_TAB_MS)
+    }
+    for (const [address] of tabs) if (now - (asleepSince.get(sessionIn(address)) ?? now) >= ASLEEP_TAB_MS) await closeTerminal(address)
+  }
+  const closeAsleepNow = (): void => void settle('asleep tabs', closeAsleepTabs)
   const isClosedByPerson = (terminal: Terminal | undefined): boolean => terminal !== undefined && isTab(terminal) && (terminal.reason === 'killed' || (terminal.reason === 'exited' && terminal.exitCode === 0))
   const archiveClosed = (change: TerminalChange): void => {
     const session = sessionIn(change.address)

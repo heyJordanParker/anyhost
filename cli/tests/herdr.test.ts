@@ -34,7 +34,7 @@ test("the Herdr app's Claude Code starts through cmod, which releases it once id
   expect(jsonOf(join(herdr, 'programs.json'))).toEqual({ programs: { claude: { name: 'Claude', run: ['claude', '--model', 'opus'] } } })
 })
 
-test("the Herdr app's sidebar shows the inbox over the projects, split by a divider the person drags, its panes wear anyhost's header, anyhost draws its notifications at the top right and its terminals' right-click menu, the right panel holds cmod's views beside Files and Changes, and the rest of its layout is as the app ships it", async () => {
+test("the Herdr app's sidebar shows the inbox over the projects and its button hides it, never folding it to a rail, split by a divider the person drags, its panes wear anyhost's header, anyhost draws its notifications at the top right and its terminals' right-click menu, the right panel holds cmod's views beside Files and Changes, and the rest of its layout is as the app ships it", async () => {
   const herdr = join(temporaryFolder(), 'herdr-app')
   mkdirSync(join(herdr, 'layouts'), { recursive: true })
   const lists = { id: 'sidebar-lists', type: 'column', children: [{ id: 'spaces', type: 'block', content: { mod: 'spaces' } }, { id: 'agents', type: 'block', content: { mod: 'agents' } }] }
@@ -42,13 +42,15 @@ test("the Herdr app's sidebar shows the inbox over the projects, split by a divi
   const files = { id: 'files', type: 'block', content: { mod: 'files' } }
   const changes = { id: 'changes', type: 'block', content: { mod: 'changes' } }
   const panel = { id: 'panel', type: 'column', hidden: true, children: [{ id: 'panel-body', type: 'stack', active: 'files', children: [files, changes] }] }
-  const main = { id: 'root', type: 'row', children: [{ id: 'sidebar', type: 'column', children: [{ id: 'brand', type: 'block' }, lists] }, { id: 'work', type: 'column', children: [{ id: 'tabs', type: 'block', size: { px: 30 }, content: { mod: 'tabs' } }, tab] }, panel] }
+  const options = { sidebar_button: { kind: 'choice', label: 'Sidebar button', default: 'rail', choices: [{ value: 'rail', label: 'Fold to rail' }, { value: 'hide', label: 'Hide' }] } }
+  const main = { id: 'root', type: 'row', options, children: [{ id: 'sidebar', type: 'column', children: [{ id: 'brand', type: 'block' }, lists] }, { id: 'work', type: 'column', children: [{ id: 'tabs', type: 'block', size: { px: 30 }, content: { mod: 'tabs' } }, tab] }, panel] }
   writeFileSync(join(herdr, 'layouts', 'main.json'), JSON.stringify(main))
 
   await installHerdr(join(herdr, 'herdr.json'), herdr)
 
-  const written = JSON.parse(readFileSync(join(herdr, 'layouts', 'anyhost.json'), 'utf8')) as { toast: string; terminal_menu: string; children: Record<string, unknown>[] & { children?: unknown[] }[] }
+  const written = JSON.parse(readFileSync(join(herdr, 'layouts', 'anyhost.json'), 'utf8')) as { toast: string; terminal_menu: string; options: unknown; children: Record<string, unknown>[] & { children?: unknown[] }[] }
   expect([written.toast, written.terminal_menu]).toEqual(['anyhost', 'anyhost'])
+  expect(written.options).toEqual({ sidebar_button: { kind: 'choice', label: 'Sidebar button', default: 'hide', choices: [{ value: 'hide', label: 'Hide' }] } })
   expect(written.children[0]?.children?.[1]).toEqual({
     id: 'sidebar-lists',
     type: 'column',

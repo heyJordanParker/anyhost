@@ -72,21 +72,26 @@ test("each session running here tells cmod when to release it: a pinned one neve
   expect((await sharedIn(relay)).archived?.[OTHER_SESSION]).toBeUndefined()
 }, 60_000)
 
-test('Sleep releases a session through cmod, which ends its Claude Code and leaves its tab', async () => {
+test('Sleep releases a session through cmod, which ends its Claude Code, and then its tab closes, so a sleeping session holds no process and stays unarchived', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   const cwd = transcriptIn(laptop)
   const { copy, terminal } = runnerIn(laptop, 't0', SESSION, 'idle')
-  coreSays(laptop.folder, { seq: 1, terminals: [terminal, terminalIn('t1', ['cmod', 'sessions', 'attach', SESSION], { 'anyhost.session': SESSION })] })
-  await serveOn(laptop.env)
+  const tab = terminalIn('t1', ['cmod', 'sessions', 'attach', SESSION], { 'anyhost.session': SESSION })
+  coreSays(laptop.folder, { seq: 1, terminals: [terminal, tab] })
+  await serveOn({ ...laptop.env, ANYHOST_ASLEEP_TAB_MS: '1000' })
   await hookOn(laptop.socket, 'started', cwd)
 
   const slept = await postTo(laptop.socket, '/agents/tell', { session: SESSION, sleep: true })
   await copy.exited
+  await until(() => logOf(laptop.folder, 'calls.log').includes('kill t1'), 'the sleeping session closing its tab', 15_000)
+  coreSays(laptop.folder, { seq: 2, terminals: [{ ...tab, labels: { 'anyhost.session': '' }, state: 'finished', reason: 'killed', exitCode: null }] })
+  await until(() => logOf(laptop.folder, 'calls.log').some((call) => call.startsWith('label t1')), 'the tab losing its session label', 15_000)
 
   expect(slept.status).toBe(200)
   expect(logOf(laptop.folder, 'cmod.log')).toContain(`sessions release ${SESSION}`)
-  expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('kill'))).toEqual([])
+  expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('kill'))).toEqual(['kill t1'])
+  expect((await sharedIn(relay)).archived?.[SESSION]).toBeUndefined()
 }, 60_000)
 
 test("after a herdr-core restart gives a session's kept terminal a shell, the shell attaches to the session through cmod, so its tab and split stay, once", async () => {

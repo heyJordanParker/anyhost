@@ -5,6 +5,7 @@ import type * as Protocol from '../../relay/protocol.ts'
 import { NOTHING_SHOWN, type Shown } from './activity.ts'
 import { bytesOfChunks, indexEntriesOf, chainOf, chunkReader, chunksIn, decompressDelta, downloadBase, framesOf, journalPrefix, ownIndex, type Capture, type ChunkReader, type IndexedSession, type RecordHeader } from './capture.ts'
 import { devicesOf } from './device.ts'
+import { isTemporary } from './transcript.ts'
 import type { Read, Relay } from './relay.ts'
 import { ruleOf, sharedOf, stateOf, tagsOf, windowsIn, windowsKeyOf, type AgentState, type Rule, type Shared, type Stage, type Tag, type Windows, type Worktree } from './shared.ts'
 
@@ -157,9 +158,10 @@ export async function agentsOf(
   ])
   const sessions = (await listSessions(capture, { devices, indexes: new Map([...indexes, [capture.device.id, own]]), holders })).map((session) => (session.parent === '' ? { ...session, parent: shown.parents[session.id] ?? '' } : session))
   const background = new Set(shown.background)
-  const listed = sessions.filter((session) => session.firstPrompt !== '' || session.named === true || (shown.statuses[session.id] ?? '') !== '')
-  const byId = new Map(listed.map((session) => [session.id, session]))
   const parents = parentsOf(sessions)
+  const isProbe = (session: IndexedSession): boolean => (parents.get(session.id) ?? '') === '' && isTemporary(session.cwd, capture.roots)
+  const listed = sessions.filter((session) => (session.firstPrompt !== '' || session.named === true || (shown.statuses[session.id] ?? '') !== '') && !isProbe(session))
+  const byId = new Map(listed.map((session) => [session.id, session]))
   const parentOf = (id: string): string => parents.get(id) ?? ''
   const childrenOf = new Map<string, string[]>()
   for (const { id, parent } of listed) if (parent !== '' && parent !== id) childrenOf.set(parent, [...(childrenOf.get(parent) ?? []), id])
