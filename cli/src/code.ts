@@ -3,11 +3,15 @@ import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat,
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { stateFolder } from './device.ts'
+import { chanceOf } from './transcript.ts'
 
 const PUSH_GAP_MS = 10_000
 const LARGEST_CODE_FILE = 100 * 1024 * 1024
 const NETWORK_MS = 10 * 60_000
 const PART_LIMIT = 64 * 1024
+const GROUP_BYTES = 2 ** 20
+const LARGEST_GROUP = 4 * GROUP_BYTES
+const GROUP_PATH_BYTES = 2 ** 17
 const EMPTY_TREE: Readonly<Record<string, string>> = {
   sha1: '4b825dc642cb6eb9a060e54bf8d69288fbee4904',
   sha256: '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321',
@@ -162,10 +166,10 @@ async function resetToHead(repo: Repository, head: string | null, paths: readonl
 
 type Changes = { readonly conflicts: Stage[]; readonly staged: { readonly path: string; readonly id: string; readonly isOnDisk: boolean }[]; readonly changed: string[] }
 
-async function changesOf(repo: Repository, env: Readonly<Record<string, string>>): Promise<Changes> {
+async function changesOf(repo: Repository, env: Readonly<Record<string, string>>, untracked: 'all' | 'no'): Promise<Changes> {
   const changes: Changes = { conflicts: [], staged: [], changed: [] }
   const zero = /^0+$/
-  for (const entry of textOf(await git(repo, ['status', '--porcelain=v2', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'], { env })).split('\0')) {
+  for (const entry of textOf(await git(repo, ['status', '--porcelain=v2', '-z', `--untracked-files=${untracked}`, '--no-renames', '--ignore-submodules=all'], { env })).split('\0')) {
     const fields = entry.split(' ')
     if (fields[0] === '?') changes.changed.push(entry.slice(2))
     if (fields[0] === 'u') {
@@ -181,35 +185,90 @@ async function changesOf(repo: Repository, env: Readonly<Record<string, string>>
   return changes
 }
 
+type Env = Readonly<Record<string, string>>
+
+const pathsOf = (bytes: Uint8Array): string[] => textOf(bytes).split('\0').filter((path) => path !== '')
+const pathOfEntry = (entry: string): string => entry.slice(entry.indexOf('\t') + 1)
+const keptIndexOf = (repo: Repository): string => (repo.kind === 'folder' ? repo.index : join(stateFolder(), 'indexes', sha256(repo.index).slice(0, 16)))
+const indexTurns = new Map<string, Promise<unknown>>()
+const checkedIgnores = new Map<string, string>()
+
+async function copyEntries(repo: Repository, paths: readonly string[], from: Env, to: Env): Promise<void> {
+  const zero = '0'.repeat(repo.emptyTree.length)
+  const entries = pathsOf(await git(repo, ['ls-files', '-z', '-s', '--', ...paths], { env: { ...from, GIT_LITERAL_PATHSPECS: '1' } }))
+  await git(repo, ['update-index', '-z', '--index-info'], { env: to, input: [...paths.map((path) => `0 ${zero}\t${path}`), ...entries].map((line) => `${line}\0`).join('') })
+}
+
+async function ignoreRulesOf(repo: Repository, kept: readonly string[]): Promise<string> {
+  const configured = await run(repo, ['config', '--path', '--get', 'core.excludesFile'])
+  const global = configured.code === 0 ? textOf(configured.out).trim() : join(process.env['XDG_CONFIG_HOME'] || join(homedir(), '.config'), 'git', 'ignore')
+  const files = [join(repo.commonDir, 'info', 'exclude'), global, ...kept.filter((path) => path === '.gitignore' || path.endsWith('/.gitignore')).map((path) => join(repo.cwd, path))]
+  const stamps = await Promise.all(files.map(async (file) => [file, (await stat(file).catch(() => undefined))?.mtimeMs ?? '-'].join(' ')))
+  return stamps.join('\n')
+}
+
+async function forgetIgnored(repo: Repository, kept: string, keptPaths: readonly string[], tracked: ReadonlySet<string>): Promise<void> {
+  const rules = `${await ignoreRulesOf(repo, keptPaths)}\n${sha256([...tracked].join('\0'))}`
+  if (checkedIgnores.get(kept) === rules) return
+  const ignored = pathsOf(await git(repo, ['ls-files', '-z', '-c', '-i', '--exclude-standard'], { env: { GIT_INDEX_FILE: kept } })).filter((path) => !tracked.has(path))
+  if (ignored.length > 0) await git(repo, ['update-index', '-z', '--force-remove', '--stdin'], { env: { GIT_INDEX_FILE: kept }, input: ignored.map((path) => `${path}\0`).join('') })
+  checkedIgnores.set(kept, rules)
+}
+
 async function treesOf(repo: Repository, head: string | null): Promise<Trees> {
+  const kept = keptIndexOf(repo)
+  const read = (): Promise<Trees> => treesIn(repo, head, kept, false)
+  const turn = (indexTurns.get(kept) ?? Promise.resolve()).then(read, read)
+  indexTurns.set(kept, turn)
+  try {
+    return await turn
+  } finally {
+    if (indexTurns.get(kept) === turn) indexTurns.delete(kept)
+  }
+}
+
+async function treesIn(repo: Repository, head: string | null, kept: string, isRebuilt: boolean): Promise<Trees> {
   const temp = await mkdtemp(join(tmpdir(), 'anyhost-code-'))
   try {
     const index = join(temp, 'index')
-    if (await exists(repo.index)) await copyIndex(repo.index, index)
     const env = { GIT_INDEX_FILE: index }
-    const rebuilt = repo.kind === 'folder' ? await git(repo, ['ls-files', '-z', '-c', '-i', '--exclude-standard'], { env }) : new Uint8Array()
-    if (rebuilt.length > 0) await git(repo, ['update-index', '-z', '--force-remove', '--stdin'], { env, input: rebuilt })
-    const { conflicts, staged: stagedFiles, changed } = await changesOf(repo, env)
+    const keptEnv = { GIT_INDEX_FILE: kept }
+    const isRepo = repo.kind === 'repo'
+    if (isRepo && (await exists(repo.index))) await copyIndex(repo.index, index)
+    const { conflicts, staged: stagedFiles } = isRepo ? await changesOf(repo, env, 'no') : { conflicts: [], staged: [] }
     if (conflicts.length > 0) await resetToHead(repo, head, [...new Set(conflicts.map(({ path }) => path))], env)
     const sizeOnDisk = async (path: string): Promise<number> => (await lstat(join(repo.cwd, path)).catch(() => undefined))?.size ?? 0
-    const isFolder = repo.kind === 'folder'
-    const sizes = await sizesOf(repo, isFolder ? [] : [...new Set(stagedFiles.filter(({ isOnDisk }) => !isOnDisk).map(({ id }) => id))])
-    const stagedSized = await Promise.all(stagedFiles.filter(({ isOnDisk }) => isOnDisk || !isFolder).map(async ({ path, id, isOnDisk }) => ({ path, size: isOnDisk ? await sizeOnDisk(path) : (sizes.get(id) ?? 0) })))
+    const sizes = await sizesOf(repo, [...new Set(stagedFiles.filter(({ isOnDisk }) => !isOnDisk).map(({ id }) => id))])
+    const stagedSized = await Promise.all(stagedFiles.map(async ({ path, id, isOnDisk }) => ({ path, size: isOnDisk ? await sizeOnDisk(path) : (sizes.get(id) ?? 0) })))
     const largeStaged = stagedSized.filter(({ size }) => size > LARGEST_CODE_FILE)
     if (largeStaged.length > 0) await resetToHead(repo, head, largeStaged.map(({ path }) => path), env)
-    const staged = isFolder ? repo.emptyTree : await valueOf(repo, ['write-tree'], { env })
+    const staged = isRepo ? await valueOf(repo, ['write-tree'], { env }) : repo.emptyTree
+    if (!(await exists(kept)) && (await exists(index))) {
+      await mkdir(dirname(kept), { recursive: true })
+      await copyIndex(index, kept)
+    }
+    const tracked = pathsOf(await git(repo, ['ls-files', '-z', '-s'], { env }))
+    const keptPaths = pathsOf(await git(repo, ['ls-files', '-z'], { env: keptEnv }))
+    const inKept = new Set(keptPaths)
+    const missing = tracked.filter((entry) => !inKept.has(pathOfEntry(entry)))
+    if (missing.length > 0) await git(repo, ['update-index', '-z', '--index-info'], { env: keptEnv, input: missing.map((entry) => `${entry}\0`).join('') })
+    await forgetIgnored(repo, kept, keptPaths, new Set(tracked.map(pathOfEntry)))
+    const { changed } = await changesOf(repo, keptEnv, 'all')
     const onDisk = await Promise.all([...new Set([...changed, ...largeStaged.map(({ path }) => path)])].map(async (path) => ({ path, size: await sizeOnDisk(path) })))
     const largeChanges = onDisk.filter(({ size }) => size > LARGEST_CODE_FILE)
-    const stillIndexed = largeChanges.filter(({ path }) => !largeStaged.some((file) => file.path === path))
-    if (isFolder && stillIndexed.length > 0) await resetToHead(repo, null, stillIndexed.map(({ path }) => path), env)
+    if (largeChanges.length > 0) await copyEntries(repo, largeChanges.map(({ path }) => path), env, keptEnv)
     const nestedRepositories = changed.filter((path) => path.endsWith('/'))
-    await git(repo, ['add', '-A', '--', ':/', ...[...largeChanges.map(({ path }) => path), ...nestedRepositories].map((path) => `:(exclude,literal)${path}`)], { env })
-    const worktree = await valueOf(repo, ['write-tree'], { env })
-    if (repo.kind === 'folder') {
-      await copyIndex(index, repo.index)
-      await git(repo, ['-c', 'gc.autoDetach=false', 'gc', '--auto', '--quiet', '--prune=1.hour.ago'])
+    await git(repo, ['add', '-A', '--', ':/', ...[...largeChanges.map(({ path }) => path), ...nestedRepositories].map((path) => `:(exclude,literal)${path}`)], { env: keptEnv })
+    const worktree = await run(repo, ['write-tree'], { env: keptEnv })
+    if (worktree.code !== 0 && !isRebuilt) {
+      console.error(`${new Date().toISOString()} anyhost rebuilds its index of ${repo.cwd}, as git write-tree refused it: ${worktree.err}`)
+      await rm(kept, { force: true })
+      checkedIgnores.delete(kept)
+      return await treesIn(repo, head, kept, true)
     }
-    return { index: staged, worktree, conflicts, leftOut: [...new Map([...largeStaged, ...largeChanges].map((file) => [file.path, file])).values()] }
+    if (worktree.code !== 0) throw new Error(`git write-tree in ${repo.cwd} exited ${worktree.code}: ${worktree.err}`)
+    if (!isRepo) await git(repo, ['-c', 'gc.autoDetach=false', 'gc', '--auto', '--quiet', '--prune=1.hour.ago'])
+    return { index: staged, worktree: textOf(worktree.out).trim(), conflicts, leftOut: [...new Map([...largeStaged, ...largeChanges].map((file) => [file.path, file])).values()] }
   } finally {
     await rm(temp, { recursive: true, force: true })
   }
@@ -343,12 +402,12 @@ async function pushKeep(repo: Repository, remote: Remote, session: string, keep:
 const partOf = (bytes: Uint8Array): Part => ({ hash: sha256(bytes), size: bytes.length, bytes })
 const partPath = (session: string, hash: string): string => `anyhost:code/${session}/parts/${hash}`
 
-type Journaled = { readonly parts: readonly string[]; readonly bundles: readonly Part[]; readonly bundled: string | null }
+type Journaled = { readonly parts: readonly string[]; readonly bundles: readonly Part[]; readonly bundled: string | null; readonly patches: Readonly<Record<string, readonly [string, number]>> }
 const journaledPath = (repo: Repository, session: string): string => join(stateFolder(), 'code', session, `${sha256(repo.commonDir).slice(0, 16)}.json`)
 
 async function journaledOf(repo: Repository, session: string): Promise<Journaled> {
   const found = await readFile(journaledPath(repo, session), 'utf8').catch(() => undefined)
-  return found === undefined ? { parts: [], bundles: [], bundled: null } : (JSON.parse(found) as Journaled)
+  return { parts: [], bundles: [], bundled: null, patches: {}, ...(found === undefined ? {} : (JSON.parse(found) as Partial<Journaled>)) }
 }
 
 async function saveJournaled(repo: Repository, session: string, journaled: Journaled): Promise<void> {
@@ -356,24 +415,41 @@ async function saveJournaled(repo: Repository, session: string, journaled: Journ
   await writeFile(journaledPath(repo, session), JSON.stringify(journaled))
 }
 
-const bigPatches = new Map<string, Part>()
+type Entry = { readonly key: string; readonly path: string; readonly size: number }
 
-async function patchesOf(repo: Repository, from: string, to: string, journaled: ReadonlySet<string>): Promise<Part[]> {
+function groupsOf(entries: readonly Entry[]): Entry[][] {
+  const groups: Entry[][] = []
+  let bytes = 0
+  let pathBytes = 0
+  for (const entry of entries.filter(({ size }) => size <= PART_LIMIT)) {
+    const spec = Buffer.byteLength(entry.path) + ':(literal)'.length + 1
+    if (groups.length === 0 || bytes + entry.size > LARGEST_GROUP || pathBytes + spec > GROUP_PATH_BYTES || (bytes >= PART_LIMIT && chanceOf(entry.path) < entry.size / GROUP_BYTES)) {
+      groups.push([])
+      bytes = 0
+      pathBytes = 0
+    }
+    groups.at(-1)?.push(entry)
+    bytes += entry.size
+    pathBytes += spec
+  }
+  return [...groups, ...entries.filter(({ size }) => size > PART_LIMIT).map((entry) => [entry])]
+}
+
+async function patchesOf(repo: Repository, from: string, to: string, held: ReadonlySet<string>, known: ReadonlyMap<string, Part>, used: Map<string, Part>): Promise<Part[]> {
   if (from === to) return []
   const raw = textOf(await git(repo, ['diff-tree', '-r', '-z', '--no-renames', from, to])).split('\0')
-  const entries: { readonly key: string; readonly path: string; readonly ids: readonly string[] }[] = []
+  const listed: { readonly key: string; readonly path: string; readonly ids: readonly string[] }[] = []
   for (let at = 0; at + 1 < raw.length; at += 2) {
     const [oldMode = '', newMode = '', oldId = '', newId = ''] = (raw[at] ?? '').slice(1).split(' ')
-    entries.push({ key: [raw[at + 1], oldMode, newMode, oldId, newId].join('\0'), path: raw[at + 1] ?? '', ids: [oldId, newId].filter((id) => !/^0+$/.test(id)) })
+    listed.push({ key: [raw[at + 1], oldMode, newMode, oldId, newId].join('\0'), path: raw[at + 1] ?? '', ids: [oldId, newId].filter((id) => !/^0+$/.test(id)) })
   }
-  const sizes = await sizesOf(repo, [...new Set(entries.flatMap((entry) => entry.ids))])
-  const big = entries.filter((entry) => entry.ids.some((id) => (sizes.get(id) ?? 0) > PART_LIMIT))
-  const patch = async (pathspecs: readonly string[]): Promise<Part> => partOf(await git(repo, ['diff-tree', '-p', '--binary', '--full-index', '--no-renames', from, to, '--', ...pathspecs]))
-  const parts = big.length < entries.length ? [await patch(big.map((entry) => `:(exclude,literal)${entry.path}`))] : []
-  for (const entry of big) {
-    const known = bigPatches.get(entry.key)
-    const part = known !== undefined && journaled.has(known.hash) ? known : await patch([`:(literal)${entry.path}`])
-    bigPatches.set(entry.key, { hash: part.hash, size: part.size })
+  const sizes = await sizesOf(repo, [...new Set(listed.flatMap((entry) => entry.ids))])
+  const parts: Part[] = []
+  for (const group of groupsOf(listed.map(({ key, path, ids }) => ({ key, path, size: Math.max(0, ...ids.map((id) => sizes.get(id) ?? 0)) })))) {
+    const key = sha256(JSON.stringify(group.map((entry) => entry.key)))
+    const found = known.get(key)
+    const part = found !== undefined && held.has(found.hash) ? found : partOf(await git(repo, ['diff-tree', '-p', '--binary', '--full-index', '--no-renames', from, to, '--', ...group.map((entry) => `:(literal)${entry.path}`)]))
+    used.set(key, part)
     parts.push(part)
   }
   return parts
@@ -430,14 +506,23 @@ export async function captureCode(folder: string, session: string): Promise<Code
   const journaled = await journaledOf(repo, session)
   const held = new Set(journaled.parts)
   const headTree = refs.head === null ? repo.emptyTree : await valueOf(repo, ['rev-parse', `${refs.head}^{tree}`])
-  const staged = await patchesOf(repo, headTree, trees.index, held)
-  const unstaged = await patchesOf(repo, trees.index, trees.worktree, held)
+  const known = new Map(Object.entries(journaled.patches).map(([key, [hash, size]]) => [key, { hash, size }]))
+  const used = new Map<string, Part>()
+  const staged = await patchesOf(repo, headTree, trees.index, held, known, used)
+  const unstaged = await patchesOf(repo, trees.index, trees.worktree, held, known, used)
   const blobs = new Map<string, Part>()
   for (const { id } of trees.conflicts) blobs.set(id, partOf(await git(repo, ['cat-file', 'blob', id])))
   const files = operation.map(([name, bytes]) => [name, partOf(bytes)] as const)
   const { bundles, bundled } = await bundlesOf(repo, session, keep, refs.remote, journaled)
   const parts = new Map([...staged, ...unstaged, ...blobs.values(), ...files.map(([, part]) => part), ...bundles].map((part) => [part.hash, part]))
-  const records = new Set([...[...parts.values()].filter((part) => part.size > PART_LIMIT), ...bundles].map((part) => part.hash))
+  const inline = new Set<string>()
+  let inlineBytes = 0
+  for (const part of parts.values()) {
+    if (bundles.includes(part) || inlineBytes + part.size > PART_LIMIT) continue
+    inline.add(part.hash)
+    inlineBytes += part.size
+  }
+  const records = new Set([...parts.keys()].filter((hash) => !inline.has(hash)))
   const header = encode(
     {
       ...record,
@@ -451,7 +536,8 @@ export async function captureCode(folder: string, session: string): Promise<Code
     records,
   )
   const fresh = [...parts.values()].filter((part) => records.has(part.hash) && !held.has(part.hash))
-  await saveJournaled(repo, session, { parts: [...held, ...fresh.map((part) => part.hash)], bundles: bundles.map(({ hash, size }) => ({ hash, size })), bundled })
+  const patches = Object.fromEntries([...used].filter(([, part]) => records.has(part.hash)).map(([key, part]) => [key, [part.hash, part.size] as const]))
+  await saveJournaled(repo, session, { parts: [...held, ...fresh.map((part) => part.hash)], bundles: bundles.map(({ hash, size }) => ({ hash, size })), bundled, patches })
   recorded.set(session, fingerprint)
   return { header, parts: fresh.map((part) => ({ path: partPath(session, part.hash), bytes: part.bytes ?? new Uint8Array() })) }
 }
@@ -510,7 +596,7 @@ async function rememberJournaled(repo: Repository, record: CodeRecord): Promise<
   const sizes = new Map(record.parts.map(([hash, size]) => [hash, size]))
   const bundles = record.bundles.map((hash) => ({ hash, size: sizes.get(hash) ?? 0 }))
   const parts = record.parts.filter(([, , where]) => where === 'record').map(([hash]) => hash)
-  await saveJournaled(repo, record.session, { parts, bundles, bundled: bundles.length === 0 ? null : record.keep })
+  await saveJournaled(repo, record.session, { parts, bundles, bundled: bundles.length === 0 ? null : record.keep, patches: {} })
 }
 
 export function httpsRemoteOf(url: string): string | undefined {

@@ -496,11 +496,12 @@ export const LARGEST_CHUNK = 16 * 2 ** 20
 const UUID_KEY = Buffer.from('"uuid":"')
 const UUID_LENGTH = 36
 
+export const chanceOf = (key: Uint8Array | string): number => Number(BigInt.asUintN(32, BigInt(Bun.hash(key)))) / 2 ** 32
+
 function cutChance(line: Buffer): number {
   const at = line.indexOf(UUID_KEY)
   const from = at + UUID_KEY.length
-  const key = at >= 0 && from + UUID_LENGTH <= line.length ? line.subarray(from, from + UUID_LENGTH) : line
-  return Number(BigInt.asUintN(32, BigInt(Bun.hash(key)))) / 2 ** 32
+  return chanceOf(at >= 0 && from + UUID_LENGTH <= line.length ? line.subarray(from, from + UUID_LENGTH) : line)
 }
 
 const PIECE_READ_BYTES = 4 * 2 ** 20

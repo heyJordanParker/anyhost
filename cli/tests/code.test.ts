@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn } from 'bun:test'
 import { test } from './test.ts'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join, relative } from 'node:path'
 import { captureCode, cloneRemote, restoreCode } from '../src/code.ts'
@@ -245,6 +245,55 @@ test('a part over 64 KiB is its own record, returned once, so the next change re
   expect(second?.parts).toEqual([])
   expect(second?.header.length).toBeLessThan(4096)
   expect(filesOf(restored)).toEqual(filesOf(work))
+})
+
+test('a small edit beside 15 MB of new files returns only the part around it, and the checkout restores whole', async () => {
+  const { base, work } = repository()
+  for (let at = 0; at < 300; at += 1) write(join(work, `corpus/${String(at).padStart(3, '0')}.txt`), `${createHash('sha512').update(String(at)).digest('hex').repeat(400)}\n`)
+  const journal = journalOf()
+  await journal.capture(work)
+  write(join(work, 'corpus/150.txt'), 'the session edits one file\n')
+
+  const second = await captureCode(work, SESSION)
+  for (const part of second?.parts ?? []) journal.records.set(part.path, part.bytes)
+  const restored = await journal.restore(second?.header ?? new Uint8Array(), join(base, 'restored'))
+
+  expect(second?.parts.length).toBe(1)
+  expect(second?.parts[0]?.bytes.length).toBeLessThan(4 * 2 ** 20)
+  expect(filesOf(restored)).toEqual(filesOf(work))
+})
+
+test('a file the person ignores after a capture, or stops tracking while it is ignored, leaves the code anyhost keeps', async () => {
+  const { base, work } = repository()
+  write(join(work, 'out/build.log'), 'built\n')
+  const journal = journalOf()
+  await journal.capture(work)
+  write(join(work, '.gitignore'), '.env\nnode_modules/\nout/\ngone.txt\n')
+  await journal.capture(work)
+  sh(work, ['rm', '-q', '--cached', 'gone.txt'])
+
+  const restored = await journal.restore(await journal.capture(work), join(base, 'restored'))
+
+  expect(filesOf(restored)).toEqual(filesOf(work).filter((line) => !line.startsWith('out') && !line.startsWith('gone.txt')))
+})
+
+test("a capture after the person's git gc pruned the objects of new files records them again, and says so", async () => {
+  const { base, work } = repository()
+  write(join(work, 'notes/new.txt'), 'new and untracked\n')
+  const hourAgo = new Date(Date.now() - 3_600_000)
+  utimesSync(join(work, 'notes/new.txt'), hourAgo, hourAgo)
+  const journal = journalOf()
+  await journal.capture(work)
+  sh(work, ['gc', '-q', '--prune=now'])
+  write(join(work, 'a.txt'), 'an edit after the gc\n')
+  const logged = spyOn(console, 'error').mockImplementation(() => undefined)
+
+  const restored = await journal.restore(await journal.capture(work), join(base, 'restored'))
+  const said = logged.mock.calls.map(([line]) => String(line))
+  logged.mockRestore()
+
+  expect(filesOf(restored)).toEqual(filesOf(work))
+  expect(said).toEqual([expect.stringMatching(/anyhost rebuilds its index of \S*\/work, as git write-tree refused it: error: invalid object/)])
 })
 
 test('a file over 100 MiB in a folder outside git, as a database a session copied there, stays out of the code anyhost keeps, the rest restores, and anyhost says so once', async () => {
