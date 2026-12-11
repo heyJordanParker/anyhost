@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.17.1] - 2026-12-11
+
+### Fixed
+- A new or forked session's first prompt reaches anyhost's hooks, and a fork no longer waits about a minute for anyhost to load. anyhost now runs on cmod 20.9.0, which fixes both.
+
 ## [0.17.0] - 2026-12-11
 
 ### Added

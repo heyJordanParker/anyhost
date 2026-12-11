@@ -360,7 +360,7 @@ function readHotkeys(hotkeys) {
     throw new Error(`package.json "cmod.hotkeys" is not a map of hotkeys to their title and optional default combo. ${fix}`);
   return { hotkeys: checkHotkeys('package.json "cmod"', hotkeys) };
 }
-var coreVersion = "20.6.0";
+var coreVersion = "20.9.0";
 var oldestCmodVersion = "20.6.0";
 function hotkeyCommand(mod, hotkey) {
   return `${mod}--${hotkey}`;
@@ -2404,11 +2404,12 @@ function createSessionsClient({ name, claude, report, hearChanges, hookOn, route
     relist(next);
   };
   const keyOf = (scope) => scope.session ?? current.id;
+  const tellings = new Set;
   const subscribe = (key) => {
     if (queued.has(key))
       return;
     queued.add(key);
-    Promise.resolve().then(async () => {
+    const telling = Promise.resolve().then(async () => {
       queued.delete(key);
       const heard = (from) => [...from.get(key) ?? []].map(({ event, matcher, options, scope }) => ({ event, matcher: matcher === undefined ? undefined : sentMatcher(matcher), scope, ...options.onFailure === "refuse" ? { onFailure: "refuse" } : {}, ...options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs } }));
       const tracksTasks = [...listening.get(key) ?? [], ...deciding.get(key) ?? []].some(({ scope }) => scope.task !== undefined || scope.isEveryAgent === true);
@@ -2418,6 +2419,12 @@ function createSessionsClient({ name, claude, report, hearChanges, hookOn, route
       if (tracksTasks)
         await Promise.resolve(parentsOf(SessionId.parse(key))).catch((error) => report(`tasks:${key}`, "Could not read the tasks it listens under", error));
     });
+    tellings.add(telling);
+    telling.finally(() => tellings.delete(telling));
+  };
+  const subscribed = async () => {
+    while (tellings.size > 0)
+      await Promise.all(tellings);
   };
   const parentsOf = (session) => {
     const known = parents.get(session);
@@ -2965,6 +2972,7 @@ function createSessionsClient({ name, claude, report, hearChanges, hookOn, route
     return currentSession;
   };
   return {
+    subscribed,
     sessions: {
       get current() {
         return currentSession;
@@ -7258,8 +7266,10 @@ async function createMod(definition, runtime) {
   agentType = await failsAs("its session info did not load", async () => (await claude.session.info()).agentType);
   await failsAs("the details of its session did not load", () => followCurrent(session, undefined));
   const returned = await failsAs("its setup function threw", () => definition.setup(mod));
+  conversations?.ready();
   api = apiOf(definition.name, returned);
   await failsAs("its open panes did not load", () => area.restorePanes());
+  await client.subscribed();
   area.started();
   removeUndeclaredServices().catch((error) => report({ id: "program:services", message: "Could not stop a service it no longer runs", error }));
   return { mod, added, imports, raise: client.raise, settingsLoaded, area };
@@ -7914,7 +7924,7 @@ function resultOf2(value) {
   return JSON.stringify(value);
 }
 
-// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-9Ttc2Q/release/src/program.ts
+// ../../../../../tmp/cmod-publish-anyhost-u8LfRK/release/src/program.ts
 var READY_MS = 1e4;
 var FOLLOW_MS = 1000;
 var programs = new WeakMap;
@@ -7954,7 +7964,7 @@ async function askProgram(mod, path, body) {
   return read;
 }
 
-// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-9Ttc2Q/release/src/agents.ts
+// ../../../../../tmp/cmod-publish-anyhost-u8LfRK/release/src/agents.ts
 var AGENT = { type: "string", description: "The agent id, or its first 8 characters." };
 var WAKES = "An idle agent takes the message at once, works, and rests again on its own.";
 var STARTS_TURN = new Set(["", "idle"]);
@@ -8206,7 +8216,7 @@ function agentTools(mod) {
   ];
 }
 
-// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-9Ttc2Q/release/src/connect.tsx
+// ../../../../../tmp/cmod-publish-anyhost-u8LfRK/release/src/connect.tsx
 var CONNECT_WAIT_MS = 15000;
 var pause = (mod, ms) => new Promise((resolve) => void mod.after(ms, resolve));
 function follow(mod) {
@@ -8356,12 +8366,12 @@ function ConnectingView({ mod, connecting }) {
   }, connecting.error));
 }
 
-// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-9Ttc2Q/release/src/state.ts
+// ../../../../../tmp/cmod-publish-anyhost-u8LfRK/release/src/state.ts
 var initialState = {
   memory: { connecting: null, isFollowing: false, joined: null, joining: null, relayState: null, machines: null, isAdding: false, removing: null, problem: null }
 };
 
-// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-9Ttc2Q/release/src/views/machines.tsx
+// ../../../../../tmp/cmod-publish-anyhost-u8LfRK/release/src/views/machines.tsx
 function momentOf(iso) {
   const at = new Date(iso);
   const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -8495,7 +8505,7 @@ function MachineList({ mod, machines, removing }) {
   }, "[Cancel]"))))));
 }
 
-// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-9Ttc2Q/release/src/mod.ts
+// ../../../../../tmp/cmod-publish-anyhost-u8LfRK/release/src/mod.ts
 var MACHINES_EVERY_MS = 1e4;
 var MOVING = new Set(["waiting", "uploading", "moving"]);
 var anyhost = defineMod({
@@ -8652,7 +8662,7 @@ var anyhost = defineMod({
   }
 });
 
-// ../../../../../private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/cmod-publish-anyhost-9Ttc2Q/release/hooks/register.ts
+// ../../../../../tmp/cmod-publish-anyhost-u8LfRK/release/hooks/register.ts
 function register(addHook, options) {
   registerMod(addHook, anyhost, options);
 }
