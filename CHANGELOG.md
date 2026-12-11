@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.16.1] - 2026-12-11
+
+### Fixed
+- While a computer is off, cmod's Board lists its tasks for every query, the latest tasks and a person's tasks included, and opens a thread from any reply. anyhost needs cmod 20.3.0 for it.
+- anyhost deletes its copy of a computer's Board as soon as that computer is back, not at the next Board read.
+
 ## [0.16.0] - 2026-12-11
 
 ### Added
