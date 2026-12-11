@@ -2,6 +2,15 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.16.2] - 2026-12-11
+
+### Fixed
+- anyhost no longer slows your computer in a project with many uncommitted files. It keeps a git index for each checkout, so each look at a session's code reads only the files that changed since the last look, and sends only the part of the code record around an edit. In a checkout with 104,665 new files, a look that ran git for minutes now takes seconds, and a one-file edit sends 0.6 MiB instead of the whole 1.66 GB patch.
+- Two sessions in one checkout no longer read it at the same time.
+
+### Changed
+- anyhost needs cmod 20.4.0.
+
 ## [0.16.1] - 2026-12-11
 
 ### Fixed
