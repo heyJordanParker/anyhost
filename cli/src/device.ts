@@ -13,8 +13,12 @@ export type MachineRoots = Omit<Roots, 'checkout'>
 
 export const stateFolder = (): string => join(process.env['XDG_STATE_HOME'] || join(homedir(), '.local', 'state'), 'anyhost')
 const dataHome = (): string => process.env['XDG_DATA_HOME'] || join(homedir(), '.local', 'share')
-const cmodProgram = (): string => join(dataHome(), 'cmod', 'programs', 'cmod')
-export const dataRoot = (): string => join(dataHome(), 'cmod', 'data')
+const cmodStore = (): string => join(dataHome(), 'cmod')
+const cmodProgram = (): string => join(cmodStore(), 'programs', 'cmod')
+export const dataRoot = (): string => join(cmodStore(), 'data')
+export const boardFolder = (): string => join(cmodStore(), 'board')
+export const sessionFolders = (): string => join(cmodStore(), 'sessions')
+export const boardData = (): DataFolder => ({ mod: 'cmod-board', folder: boardFolder() })
 
 export const rootsHere = (home = homedir()): MachineRoots => ({
   home,
@@ -124,7 +128,7 @@ export async function dataFolders(): Promise<readonly DataFolder[]> {
     const folders = cmod(['data', '--json']).then((text) => {
       const answer = JSON.parse(text) as unknown
       if (!Array.isArray(answer) || !answer.every(isDataFolder)) throw new Error(`cmod data --json answered ${text.trim().slice(0, 200)}, not a list of { mod, folder }.`)
-      return answer
+      return [...answer, boardData()]
     })
     dataRead = { write, folders }
   }

@@ -11,14 +11,14 @@ import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './
 import { changedFiles, countedRelay, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordSource, recordSummaryFrom, relistSessions, openDatabase, QUIET_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Changed, type Fleet, type Problems } from './capture.ts'
 import { pausedSessions } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
-import { cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, endSession, endedInCmod, stateFolder, type Running, type DataFolder, type Device } from './device.ts'
+import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, sessionFolders, endSession, endedInCmod, stateFolder, type Running, type DataFolder, type Device } from './device.ts'
 import { closeTerminal, followTerminals, hcPath, isKeptShell, isTab, shownAt, label, machinesReached, sendTo, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SPACE_LABEL, type Terminal, type TerminalChange } from './hc.ts'
 import { PLACES, type Place } from './herdr.ts'
 import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machines.ts'
 import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiveFork, receiveList, receiveReleased, receiveTell, openHere, showAgent, startNew, statusesElsewhere, tell, type MoveHere, type Moving, type Task } from './move.ts'
 import { connectRelay, isRowsLimit, ROWS_LIMIT, waitAfter, type Login, type Read, type Relay, type RelayState, type Written } from './relay.ts'
 import { readSession } from './resume.ts'
-import { BOARD_PATH, HOOK_EVENTS, MAX_KEYS, RELAY_VERSION, type DeviceRef, type Routed } from '../../relay/protocol.ts'
+import { HOOK_EVENTS, MAX_KEYS, type DeviceRef, type Mail, type Mailed, type Routed } from '../../relay/protocol.ts'
 import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listingOf, listSessions, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
 import { hasCopyHere, markOldDeletesOnce, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
 import { anyhostEntryOf, archive, askPurge, markDeleted, tagsOf, taggedMetadata, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, LEFT_SCREEN_MS, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
@@ -649,6 +649,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         })
       }
     },
+    mail: (session, text, mail) => mailToCmod(session, text, mail),
     tabOf: async (session, open) => {
       await following.read
       const tab = sessionTerminals().get(session)
@@ -871,13 +872,16 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   })
   setInterval(() => void showNow(), SHOWN_EVERY_MS)
   let showToCmod: (session: string) => Promise<unknown> = async () => undefined
+  let mailToCmod: (session: string, text: string, mail: Mail) => Promise<Mailed> = async (session) => {
+    throw new Error(`anyhost is not connected to cmod yet, so it hands ${session.slice(0, 8)} no mail.`)
+  }
   const tellCmodShown = (): void => {
     const now = Date.now()
     const sessions = new Set(sessionTerminalsOf(new Set([...windows.values()].filter((window) => now - window.at <= SHOWN_MS).flatMap((window) => window.terminals))).values())
     for (const session of sessions) void showToCmod(session).catch(readFailed(`whether cmod heard that ${session.slice(0, 8)} shows`))
   }
   setInterval(tellCmodShown, CMOD_SHOWN_EVERY_MS)
-  const watchable: readonly { readonly folder: string; readonly depth: number }[] = [...watchedFolders(roots), { folder: dataRoot(), depth: Infinity }]
+  const watchable: readonly { readonly folder: string; readonly depth: number }[] = [...watchedFolders(roots), ...[dataRoot(), boardFolder(), sessionFolders()].map((folder) => ({ folder, depth: Infinity }))]
   const heard = (path: string): void => {
     if (watchable.some(({ folder }) => folder === path)) void watchFolders()
     if (path.startsWith(`${join(roots.codexHome, 'sessions')}/`) && [...terminals].some(([address, terminal]) => isHere(address) && sessionIn(address) === '' && isCodexRun(terminal.foreground?.argv ?? []))) labelNow()
@@ -1078,7 +1082,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       capture.dataFolders = await dataFolders()
       dataFailure = ''
     } catch (error) {
-      capture.dataFolders = []
+      capture.dataFolders = [boardData()]
       const reason = error instanceof Error ? error.message : String(error)
       if (reason !== dataFailure) console.error(`${new Date().toISOString()} anyhost keeps no mod's data folder, as cmod data --json, which names each folder, failed: ${reason}`)
       dataFailure = reason
@@ -1609,24 +1613,8 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       })
       relay.on('presence', (presence) => devices.tell('Change', { device: presence.device.id }))
       relay.on('cmod', ({ from, message }) => devices.tell('Message', { device: from.id, message }))
-      let isHostingBoard = false
-      const hostBoard = (): void => {
-        if (isHostingBoard || relay.state.is !== 'connected' || relay.state.welcome.relay < RELAY_VERSION) return
-        isHostingBoard = true
-        provide('cmod/BoardHost', {
-          host: async () => {
-            const login = await relayLogin()
-            if (login === undefined) throw new Error(`${device.name} has left its relay, so it hosts no Board.`)
-            return { url: `${login.url}${BOARD_PATH}`, token: login.token }
-          },
-        })
-      }
-      relay.on('welcome', hostBoard)
-      hostBoard()
-      relay.on('wake', ({ session, text }) =>
-        void connection.call('cmod/Sessions', 'send', [session, { type: 'note', text }]).catch((error: unknown) => console.error(`${new Date().toISOString()} The Board woke ${session}, and cmod refused its note: ${error instanceof Error ? error.message : String(error)}`)),
-      )
       showToCmod = (session) => connection.call('cmod/UI', 'show', [session, 'anyhost', [], { isVisible: true }])
+    mailToCmod = (session, text, mail) => connection.call('cmod/Sessions', 'send', [session, { text, ...mail }]) as Promise<Mailed>
       provide('cmod/Repository', {
         list: async (prefix) => (await relay.list(`${REPOSITORY}${prefix}`)).map(({ key, size, etag = '' }) => ({ name: key.slice(REPOSITORY.length), size, etag })),
         read: async (name, { path, range }) => {
@@ -1696,11 +1684,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           throw new Error('anyhost keeps the sessions of machines that are off as journals in R2, with no index of their messages, so it searches none of them.')
         },
         read: async (session, part, options = {}) => await readOff(session, part, options),
-        send: async (session, { type, text, from }) => {
-          const { machine } = await ownedSession(session)
-          if (type === 'note') throw new Error(`anyhost types prompts into a session's terminal and keeps no note for its next prompt, so ${session.slice(0, 8)} of ${machine.name} gets none.`)
-          await tell(capture, session, { text, keys: [], lines: 0, sender: from?.session ?? '' }, mover)
-          return { state: 'delivered' }
+        send: async (session, { text, ...mail }) => {
+          await ownedSession(session)
+          const { mailed } = await tell(capture, session, { text, keys: [], lines: 0, sender: mail.from?.session ?? '', mail }, mover)
+          if (mailed === undefined) throw new Error(`The machine that holds ${session.slice(0, 8)} runs an anyhost older than 0.15.0, which hands cmod no mail.`)
+          return mailed
         },
         abort: async (session) => {
           await offSession(session)

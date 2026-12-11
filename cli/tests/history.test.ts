@@ -32,6 +32,7 @@ function moverOf(capture: Capture): MoveHere {
     onStatusElsewhere: () => undefined,
     runnerNow: async () => undefined,
     tabOf: (...[, open]) => open(),
+    mail: async () => ({ state: 'delivered' }),
     queue: (session, _tool, path) => void queued.set(session, (queued.get(session) ?? new Set()).add(path)),
     flush: async (session) => {
       const paths = queued.get(session) ?? new Set()

@@ -1,10 +1,6 @@
 import { DurableObject, RpcTarget } from 'cloudflare:workers'
-import { hostBoard, nextTimerAt, runDueTimers } from './board.ts'
-import { bindFiles } from './files.ts'
-import { exportBoardDatabase, openBoardDatabase } from './sqlite.ts'
 import {
   ANSWER,
-  BOARD_PATH,
   CLOSE_DEVICE_LIVE,
   CLOSE_OLDER_PROGRAM,
   CLOSE_REMOVED,
@@ -38,7 +34,6 @@ import {
   type TakeCondition,
   type Result,
   type Roots,
-  type Wake,
   type Welcome,
 } from './protocol.ts'
 
@@ -48,8 +43,6 @@ export type Env = {
   readonly BUCKET_NAME: string
   readonly SETUP_CODE_SHA256?: string
   readonly LIVE_MS?: string
-  readonly BOARD_TIMER_MS?: string
-  readonly BOARD_SNAPSHOT_EVERY?: string
 }
 
 export type Reply = { readonly status: number; readonly body: object }
@@ -79,9 +72,9 @@ create table if not exists claims (session text primary key, device text not nul
   wanted text not null default '', spec text not null default '', error text not null default '', borrowed integer not null default 0);
 drop table if exists waiting;
 create table if not exists meta (key text primary key, value text not null);
-create table if not exists wakes (id integer primary key, device text not null, session text not null, text text not null);
 create table if not exists usage (day text primary key, counts text not null);
-create table if not exists board_log (seq integer primary key, entry text not null);`
+drop table if exists wakes;
+delete from meta where key = 'board_timer_at';`
 
 const CHANGES = `
 create index if not exists claims_by_changed on claims (changed);
@@ -91,11 +84,7 @@ const IMPORT_READS = 50
 const HEAVY_ROWS = 100
 const USAGE_FLUSH_MS = 60_000
 const USAGE_DAYS = 31
-const BOARD_TIMER = 'board_timer_at'
-const BOARD_TIMER_MS = 60_000
 const BOARD_SNAPSHOT = 'board.sqlite'
-const BOARD_SNAPSHOT_EVERY = 500
-const POOL_TABLES = new Set(['devices', 'invites', 'claims', 'meta', 'wakes', 'usage', 'board_log'])
 const dayOf = (at: number): string => iso(at).slice(0, 10)
 const INVITE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 
@@ -202,16 +191,6 @@ class Write extends RpcTarget {
   }
 }
 
-const boardError = (status: number, code: string, message: string, headers: Record<string, string> = {}): Response => Response.json({ error: { code, message } }, { status, headers })
-
-async function waitOf(request: Request, path: string): Promise<number> {
-  const asked = new URL(request.url).searchParams.get('wait')
-  if (asked !== null) return Number(asked)
-  if (request.method !== 'POST' || path !== '/tasks/claim') return 0
-  const body = jsonOf(await request.clone().text())
-  return isRecord(body) ? Number(body['wait'] ?? 0) : 0
-}
-
 export class Pool extends DurableObject<Env> {
   readonly #sql: Sql
   readonly #writes = new Map<string, Set<Promise<void>>>()
@@ -221,13 +200,6 @@ export class Pool extends DurableObject<Env> {
   readonly #usage = new Map<string, Counted>()
   #flushedAt = Date.now()
   #label = 'start'
-  #board: Promise<ReturnType<typeof hostBoard>> | undefined
-  #boardWrites = 0
-  #boardPending: string[] = []
-  #boardServing = 0
-  #boardFlush: ReturnType<typeof setTimeout> | undefined
-  #isSnapshotting = false
-  #boardTimer: number | undefined
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -238,7 +210,6 @@ export class Pool extends DurableObject<Env> {
       counted.written += written
     }
     this.#sql = loggedSql(ctx.storage.sql, count)
-    bindFiles(env.BUCKET)
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'))
     void ctx.blockConcurrencyWhile(() => this.#start())
   }
@@ -284,139 +255,6 @@ export class Pool extends DurableObject<Env> {
     return row === undefined ? undefined : { id: row.id, name: row.name }
   }
 
-  #hostedBoard(url?: string): Promise<ReturnType<typeof hostBoard>> {
-    this.#board ??= this.#loadBoard().then(() => hostBoard({
-      url,
-      deviceOf: async (authorization) => {
-        if (authorization === null) return undefined
-        return this.#tokenDevice(await sha256(tokenOf(authorization))) ?? reply(refuse(401, 'unknown_token', 'The relay knows no machine with this token. Join it with a link from Add a machine.'))
-      },
-      wake: (session, text) => this.#wake(session, text),
-      armAt: (at) => void this.#armBoardTimer(at),
-      longTimerMs: Number(this.env.BOARD_TIMER_MS ?? BOARD_TIMER_MS),
-    }))
-    return this.#board
-  }
-
-  async #loadBoard(): Promise<void> {
-    const snapshot = await this.env.BUCKET.get(BOARD_SNAPSHOT)
-    const seq = Number(snapshot?.customMetadata?.['seq'] ?? 0)
-    const kept = this.#sql.exec<{ entry: string }>('select entry from board_log where seq > ? order by seq', seq).toArray()
-    const moved = snapshot === null && kept.length === 0 ? this.#boardTablesEntry() : undefined
-    this.#boardWrites = kept.length
-    await openBoardDatabase({
-      snapshot: snapshot === null ? undefined : new Uint8Array(await snapshot.arrayBuffer()),
-      journal: [...(moved === undefined ? [] : [moved.entry]), ...kept.map(({ entry }) => entry)],
-      write: (entry) => this.#keepBoardWrite(entry),
-    })
-    if (moved === undefined) return
-    this.#sql.exec('insert into board_log (entry) values (?)', moved.entry)
-    await this.#snapshotBoard()
-    for (const table of moved.tables) this.#sql.exec(`drop table if exists "${table}"`)
-  }
-
-  #boardTablesEntry(): { readonly entry: string; readonly tables: readonly string[] } | undefined {
-    const schema = this.#sql
-      .exec<{ type: string; name: string; tbl_name: string; sql: string | null }>("select type, name, tbl_name, sql from sqlite_master where name not like 'sqlite_%' and name not like '_cf_%' order by type = 'table' desc, rowid")
-      .toArray()
-      .filter(({ tbl_name, sql }) => !POOL_TABLES.has(tbl_name) && sql !== null)
-    const tables = schema.filter(({ type }) => type === 'table').map(({ name }) => name)
-    if (tables.length === 0) return undefined
-    const rows = tables.flatMap((table) =>
-      this.#sql.exec<Record<string, SqlStorageValue>>(`select * from "${table}"`).toArray().map((row) => {
-        const columns = Object.keys(row)
-        const values = Object.values(row).map((value) => (value instanceof ArrayBuffer ? { $bytes: btoa(String.fromCharCode(...new Uint8Array(value))) } : value))
-        return [`insert into "${table}" (${columns.map((column) => `"${column}"`).join(', ')}) values (${columns.map(() => '?').join(', ')})`, values]
-      }),
-    )
-    return { entry: JSON.stringify([...schema.map(({ sql }) => [sql, []]), ...rows]), tables }
-  }
-
-  #keepBoardWrite(entry: string): void {
-    this.#boardPending.push(entry)
-    if (this.#boardServing === 0) this.#boardFlush ??= setTimeout(() => this.#flushBoard(), 0)
-  }
-
-  #flushBoard(): void {
-    clearTimeout(this.#boardFlush)
-    this.#boardFlush = undefined
-    if (this.#boardPending.length === 0) return
-    const entry = JSON.stringify(this.#boardPending.flatMap((pending) => JSON.parse(pending) as unknown[]))
-    this.#boardPending = []
-    try {
-      this.#sql.exec('insert into board_log (entry) values (?)', entry)
-    } catch (error) {
-      this.ctx.abort(`The relay could not keep a Board write, so it restarts from what it kept: ${String(error)}`)
-    }
-    this.#boardWrites += 1
-    if (this.#boardWrites < Number(this.env.BOARD_SNAPSHOT_EVERY ?? BOARD_SNAPSHOT_EVERY)) return
-    this.ctx.waitUntil(Promise.resolve().then(() => this.#snapshotBoard()))
-  }
-
-  async #snapshotBoard(): Promise<void> {
-    if (this.#isSnapshotting) return
-    this.#isSnapshotting = true
-    try {
-      this.#flushBoard()
-      const seq = Number(this.#sql.exec<{ seq: number | null }>('select max(seq) as seq from board_log').toArray()[0]?.seq ?? 0)
-      const written = this.#boardWrites
-      await this.env.BUCKET.put(BOARD_SNAPSHOT, exportBoardDatabase(), { customMetadata: { seq: String(seq) } })
-      this.#sql.exec('delete from board_log where seq < ?', seq)
-      this.#boardWrites -= written
-    } catch (error) {
-      console.error(`The relay could not keep a snapshot of the Board, so it keeps its log until the next one: ${String(error)}`)
-    } finally {
-      this.#isSnapshotting = false
-    }
-  }
-
-  #boardTimerAt(): number {
-    this.#boardTimer ??= Number(this.#sql.exec<{ value: string }>('select value from meta where key = ?', BOARD_TIMER).toArray()[0]?.value ?? Infinity)
-    return this.#boardTimer
-  }
-
-  async #armBoardTimer(at: number): Promise<void> {
-    if (at < this.#boardTimerAt()) {
-      this.#sql.exec('insert into meta (key, value) values (?, ?) on conflict (key) do update set value = excluded.value', BOARD_TIMER, String(at))
-      this.#boardTimer = at
-    }
-    const alarm = await this.ctx.storage.getAlarm()
-    if (alarm === null || at < alarm) await this.ctx.storage.setAlarm(at)
-  }
-
-  async #serveBoard(request: Request): Promise<Response> {
-    const url = new URL(request.url)
-    const path = url.pathname.slice(BOARD_PATH.length)
-    this.#counted(`board ${request.method} /${path.split('/')[1] ?? ''}`)
-    if ((await waitOf(request, path)) > 0 || (request.headers.get('accept') ?? '').includes('text/event-stream')) {
-      return boardError(400, 'wait_refused', 'This Board answers at once and holds no request open, because an open request keeps your relay billed for its time. Ask with wait 0, and label a thread wake=<your session> to be woken when it changes.')
-    }
-    this.#boardServing += 1
-    try {
-      return await (await this.#hostedBoard(`${url.origin}${BOARD_PATH}`)).board.fetch(request)
-    } finally {
-      this.#boardServing -= 1
-      this.#flushBoard()
-    }
-  }
-
-  #wake(session: string, text: string): void {
-    const message = JSON.stringify({ t: 'wake', session, text } satisfies Wake)
-    const holder = this.#holderOf(session)
-    if (holder === undefined) {
-      const [live] = this.#liveDevices()
-      if (live === undefined || !this.#deliver(live.id, message)) console.warn(`The relay woke no machine for ${session}: no machine holds it, and none is connected.`)
-      return
-    }
-    if (!this.#deliver(holder.id, message)) this.#sql.exec('insert into wakes (device, session, text) values (?, ?, ?)', holder.id, session, text)
-  }
-
-  #deliverWakes(device: string, socket: WebSocket): void {
-    const rows = this.#sql.exec<{ id: number; session: string; text: string }>('select id, session, text from wakes where device = ? order by id', device).toArray()
-    for (const { session, text } of rows) socket.send(JSON.stringify({ t: 'wake', session, text } satisfies Wake))
-    if (rows.length > 0) this.#sql.exec('delete from wakes where device = ?', device)
-  }
-
   async #start(): Promise<void> {
     this.#sql.exec(SCHEMA)
     const claimColumns = new Set(this.#sql.exec<{ name: string }>("select name from pragma_table_info('claims')").toArray().map(({ name }) => name))
@@ -429,6 +267,10 @@ export class Pool extends DurableObject<Env> {
     if (claimColumns.has('at')) this.#sql.exec('alter table claims drop column at')
     if (this.#sql.exec("select name from pragma_table_info('devices') where name = 'program'").toArray().length === 0) {
       this.#sql.exec("alter table devices add column program text not null default ''")
+    }
+    if (this.#sql.exec("select name from sqlite_master where type = 'table' and name = 'board_log'").toArray().length > 0) {
+      await this.env.BUCKET.delete(BOARD_SNAPSHOT)
+      this.#sql.exec('drop table board_log')
     }
     this.#sql.exec(CHANGES)
     if (this.#sql.exec('select value from meta where key = ?', 'relay').toArray().length > 0) return
@@ -581,17 +423,7 @@ export class Pool extends DurableObject<Env> {
   override async alarm(): Promise<void> {
     this.#counted('alarm')
     this.#closeSilent(this.ctx.getWebSockets())
-    if (this.#boardTimerAt() <= Date.now()) {
-      this.#sql.exec('delete from meta where key = ?', BOARD_TIMER)
-      this.#boardTimer = Infinity
-      await (await this.#hostedBoard()).open()
-      runDueTimers(Date.now())
-      this.#flushBoard()
-    }
-    const next = Math.min(nextTimerAt() ?? Infinity, this.#liveDevices().length > 1 ? Date.now() + this.#liveMs : Infinity)
-    if (next === Infinity) return
-    if (next === nextTimerAt()) await this.#armBoardTimer(next)
-    else await this.ctx.storage.setAlarm(next)
+    if (this.#liveDevices().length > 1) await this.ctx.storage.setAlarm(Date.now() + this.#liveMs)
   }
 
   #deliver(device: string, message: string | Uint8Array, sockets = this.ctx.getWebSockets(device).filter(isLink)): boolean {
@@ -666,7 +498,6 @@ export class Pool extends DurableObject<Env> {
   }
 
   override async fetch(request: Request): Promise<Response> {
-    if (new URL(request.url).pathname.startsWith(BOARD_PATH)) return await this.#serveBoard(request)
     this.#counted('connect')
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket]
     const opened = new Response(null, { status: 101, webSocket: client })
@@ -693,7 +524,6 @@ export class Pool extends DurableObject<Env> {
     server.send(JSON.stringify(welcome))
     if (!isLink(server)) return opened
     for (const device of this.#liveDevices()) if (device.id !== row.id) server.send(JSON.stringify({ t: 'presence', device, connected: true } satisfies Presence))
-    this.#deliverWakes(row.id, server)
     this.#tellPresence(welcome.device, true)
     await this.#watchLinks()
     return opened
@@ -733,7 +563,7 @@ export class Pool extends DurableObject<Env> {
     const own = ws.deserializeAttachment() as Attachment
     const from = { id: own.device, name: own.name }
     const { t, to } = message
-    if (t === 'welcome' || t === 'claimed' || t === 'offline' || t === 'invalid' || t === 'presence' || t === 'wake') return invalid(`Only the relay sends ${t}.`)
+    if (t === 'welcome' || t === 'claimed' || t === 'offline' || t === 'invalid' || t === 'presence') return invalid(`Only the relay sends ${t}.`)
     if (!isText(to)) return invalid(`A ${t} message names the machine it goes to in to.`)
     if (!this.#deliver(to, JSON.stringify({ ...message, from }))) ws.send(JSON.stringify({ t: 'offline', ...('id' in message ? { id: message['id'] } : {}), to }))
   }

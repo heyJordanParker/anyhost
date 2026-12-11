@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, join, sep } from 'node:path'
 import type { Message } from '../../relay/protocol.ts'
 import { openFilesOf, processes } from './claude.ts'
-import type { DataFolder, MachineRoots } from './device.ts'
+import { sessionFolders, type DataFolder, type MachineRoots } from './device.ts'
 import { sessionMetadataFrom, sessionMetadataOf, type Metadata } from '@cmodjs/core/records.js'
 
 export type Tool = 'claude' | 'codex' | 'mod'
@@ -83,6 +83,8 @@ export const historyOf = (mod: string, device: string): string => `${mod}@${devi
 export function ownerOf(path: string, roots: MachineRoots, folders: readonly DataFolder[] = []): Owner | undefined {
   const data = folders.find(({ folder }) => path.startsWith(folder + sep))
   if (data !== undefined) return { mod: data.mod }
+  const [owned = '', ...inSession] = path.startsWith(sessionFolders() + sep) ? path.slice(sessionFolders().length + 1).split(sep) : []
+  if (ID.test(owned) && inSession.length > 0) return { session: owned, tool: 'claude', isTranscript: false }
   const lines = linesFiles(roots).get(path)
   if (lines !== undefined) return lines
   if (isTransient(path)) return undefined

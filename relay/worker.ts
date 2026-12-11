@@ -1,5 +1,5 @@
 import { Pool, conditionalPut, healthOf, refuse, reply, type Env } from './pool.ts'
-import { BOARD_PATH, tokenOf } from './protocol.ts'
+import { tokenOf } from './protocol.ts'
 
 export { Pool }
 
@@ -81,7 +81,6 @@ async function route(request: Request, env: Env): Promise<Response> {
     const body: unknown = await request.json().catch(() => undefined)
     return reply(await pool.join(body, env.SETUP_CODE_SHA256))
   }
-  if (pathname === BOARD_PATH || pathname.startsWith(`${BOARD_PATH}/`)) return await pool.fetch(request)
   if (pathname === '/v1/usage' && request.method === 'GET') return reply(await pool.usage(tokenOf(request.headers.get('authorization'))))
   if (pathname === '/v1/connect' && request.method === 'GET') {
     if (request.headers.get('upgrade') !== 'websocket') return reply(refuse(426, 'invalid', '/v1/connect opens a WebSocket.'))

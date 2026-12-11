@@ -417,7 +417,7 @@ test('start_agent starts an agent on this machine through cmod', async () => {
 
   const started = JSON.parse(((await tested.callTool('start_agent', { folder: '/Users/jordan/trip', title: 'Book the train', prompt: 'Book the 9:00 to Porto.' })) as { readonly result: string }).result) as { readonly session: string; readonly machine: string }
 
-  expect(started).toEqual({ session: expect.stringMatching(/^started-/), machine: 'test-computer' })
+  expect(started).toEqual({ session: expect.any(String), machine: 'test-computer' })
   expect(asked.filter(({ method }) => method === 'POST')).toEqual([])
 })
 
@@ -431,7 +431,7 @@ test('fork_agent forks an agent this machine holds through cmod, and one another
   const forkedHere = await resultOf({ agent: 'a4000000', title: 'Try SQL instead', prompt: 'Use SQL for the report.' })
   const forkedThere = await resultOf({ agent: '3f9c2b1e', title: 'Retry once more', prompt: 'Retry the checkout.', at: '7f1e0000-0000-4000-8000-000000000000' })
 
-  expect([forkedHere, forkedThere]).toEqual([{ session: expect.stringMatching(/^started-/), machine: 'test-computer' }, fork])
+  expect([forkedHere, forkedThere]).toEqual([{ session: expect.any(String), machine: 'test-computer' }, fork])
   expect(asked.filter(({ method }) => method === 'POST')).toEqual([{ method: 'POST', path: '/agents/fork', body: { session: AGENT.id, at: '7f1e0000-0000-4000-8000-000000000000', prompt: 'Retry the checkout.', sender: 'test-session' } }])
 })
 

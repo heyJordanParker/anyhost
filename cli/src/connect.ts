@@ -1,8 +1,7 @@
 import { existsSync, mkdirSync } from 'node:fs'
 import { join as joinPath } from 'node:path'
-import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, PROTOCOL_VERSION, RELAY_VERSION, SQLITE_WASM, type Health, type JoinRequest, type Joined, type Refusal } from '../../relay/protocol.ts'
+import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, PROTOCOL_VERSION, RELAY_VERSION, type Health, type JoinRequest, type Joined, type Refusal } from '../../relay/protocol.ts'
 import relayModule from '../../relay/dist/relay.js' with { type: 'text' }
-import relaySqlite from '../../relay/dist/sqlite.wasm' with { type: 'file' }
 import { rootsHere, saveRelayLogin, stateFolder, type Device } from './device.ts'
 
 export type RelayNames = { readonly worker: string; readonly bucket: string }
@@ -323,7 +322,6 @@ async function deploy(cloudflare: Cloudflare, login: Login, account: Account, na
   const form = new FormData()
   form.set('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }))
   form.set('relay.js', new Blob([relayModule], { type: 'application/javascript+module' }), 'relay.js')
-  form.set(SQLITE_WASM, new Blob([await Bun.file(relaySqlite).bytes()], { type: 'application/wasm' }), SQLITE_WASM)
   login.say(`Uploading the relay as the Worker ${names.worker}`)
   resultOf(await call(cloudflare, login, 'PUT', `/accounts/${account.id}/workers/scripts/${names.worker}`, { form }), `Uploading the Worker ${names.worker}`)
 }

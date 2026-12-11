@@ -1,9 +1,7 @@
-export const RELAY_VERSION = 17
+export const RELAY_VERSION = 18
 export const PROTOCOL_VERSION = 3
 export const COMPATIBILITY_DATE = '2026-11-01'
 export const COMPATIBILITY_FLAGS = ['nodejs_compat']
-export const SQLITE_WASM = 'sqlite.wasm'
-export const BOARD_PATH = '/v1/board'
 
 export const MAX_OPS = 100
 export const MAX_MESSAGE_BYTES = 1024 * 1024
@@ -108,8 +106,8 @@ export type Welcome = Health & { readonly t: 'welcome'; readonly device: DeviceR
 export type Claimed = { readonly t: 'claimed'; readonly changed: number; readonly session: string; readonly device: string; readonly wanted: string; readonly spec?: Readonly<Record<string, unknown>>; readonly error?: string }
 
 export type Routed =
-  | { readonly t: 'tell'; readonly id: string; readonly to: string; readonly session: string; readonly text: string; readonly keys: readonly string[]; readonly lines: number; readonly sender: string; readonly messages?: number; readonly skip?: number; readonly sleep?: boolean }
-  | { readonly t: 'told'; readonly id: string; readonly to: string; readonly status: AgentStatus; readonly screen: string; readonly messages?: readonly Message[]; readonly terminal?: string }
+  | { readonly t: 'tell'; readonly id: string; readonly to: string; readonly session: string; readonly text: string; readonly keys: readonly string[]; readonly lines: number; readonly sender: string; readonly messages?: number; readonly skip?: number; readonly sleep?: boolean; readonly mail?: Mail }
+  | { readonly t: 'told'; readonly id: string; readonly to: string; readonly status: AgentStatus; readonly screen: string; readonly messages?: readonly Message[]; readonly terminal?: string; readonly mailed?: Mailed }
   | { readonly t: 'told'; readonly id: string; readonly to: string; readonly error: string }
   | { readonly t: 'fork'; readonly id: string; readonly to: string; readonly session: string; readonly message: string }
   | { readonly t: 'forked'; readonly id: string; readonly to: string; readonly session: string }
@@ -120,6 +118,8 @@ export type Routed =
   | { readonly t: 'statuses'; readonly to: string; readonly statuses: Readonly<Record<string, AgentStatus>>; readonly since?: Readonly<Record<string, number>>; readonly background?: readonly string[]; readonly parents?: Readonly<Record<string, string>> }
   | { readonly t: 'cmod'; readonly to: string; readonly message: unknown }
 export type AgentStatus = 'working' | 'idle' | 'waiting'
+export type Mail = { readonly type: 'prompt' | 'note'; readonly as?: 'person'; readonly from?: { readonly session: string; readonly title: string }; readonly replyTo?: number }
+export type Mailed = { readonly id?: number; readonly state: 'queued' | 'delivered' }
 export const HOOK_EVENTS = ['started', 'turnStart', 'asked', 'turnEnd', 'ended', 'moved', 'renamed'] as const
 export type HookEvent = (typeof HOOK_EVENTS)[number]
 export type Message = { readonly role: 'user' | 'assistant'; readonly at: string; readonly text: string }
@@ -127,8 +127,7 @@ export type Delivered = Routed & { readonly from: DeviceRef }
 export type Offline = { readonly t: 'offline'; readonly id?: string; readonly to: string }
 export type Invalid = { readonly t: 'invalid'; readonly message: string }
 export type Presence = { readonly t: 'presence'; readonly device: DeviceRef; readonly connected: boolean }
-export type Wake = { readonly t: 'wake'; readonly session: string; readonly text: string }
-export type FromPool = Welcome | Claimed | Delivered | Offline | Invalid | Presence | Wake
+export type FromPool = Welcome | Claimed | Delivered | Offline | Invalid | Presence
 
 export function cloneFixFor(os: string): string {
   return os === 'darwin'

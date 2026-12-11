@@ -8,7 +8,7 @@ import { WAIT_HOLD_MS } from './times.ts'
 type Status = Running['process']['status']
 const runningAs = (status: Status, since: number, hasBackgroundWork = false): Running => ({
   id: SESSION,
-  process: { id: 'process-1', pid: 1, startedAt: new Date(0).toISOString(), status, statusSince: new Date(since).toISOString(), hasBackgroundWork, runner: { kind: 'detached' }, isOwned: true },
+  process: { id: 'process-1', pid: 1, startedAt: new Date(0).toISOString(), status, statusSince: new Date(since).toISOString(), jobs: [], hasBackgroundWork, runner: { kind: 'detached' }, isOwned: true },
 })
 const shownAs = (shown: Shown) => [shown.statuses[SESSION], shown.since[SESSION], shown.background.includes(SESSION)]
 

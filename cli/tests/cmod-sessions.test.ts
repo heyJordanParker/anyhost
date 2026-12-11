@@ -25,7 +25,7 @@ async function ownSessionOn(worker: { readonly env: Record<string, string>; read
   return transcript
 }
 
-test("cmod's wake of an ended session anyhost lists here resumes that same session id in a terminal of herdr-core, with its whole conversation, and types cmod's message into it", async () => {
+test("cmod's mail to an ended session anyhost lists here resumes that same session id in a terminal of herdr-core, with its whole conversation, and hands the mail to cmod, typing nothing", async () => {
   const relay = await memoryRelay()
   const worker = await machineFor(relay, WORKER, { uploadEvery: 0 })
   const cmod = cmodServeOf(worker)
@@ -36,14 +36,14 @@ test("cmod's wake of an ended session anyhost lists here resumes that same sessi
   const mail = `<cmod-message from="${SESSION}" title="Plan">Go on</cmod-message>`
 
   const owned = (await cmod.call('cmod/Sessions', 'session', OTHER_SESSION)) as Listed
-  await cmod.call('cmod/Sessions', 'send', OTHER_SESSION, { type: 'prompt', text: mail }, {})
+  const answer = await cmod.call('cmod/Sessions', 'send', OTHER_SESSION, { type: 'prompt', text: mail, from: { session: SESSION, title: 'Plan' }, replyTo: 7 }, {})
 
   expect({ id: owned.id, isRunning: owned.isRunning, device: owned.device }).toEqual({ id: OTHER_SESSION, isRunning: false, device: { id: WORKER.id, name: WORKER.name } })
   expect(runsOn(worker.folder).map(({ session, command }) => ({ session, command: command.split(' ').slice(-3).join(' ') }))).toEqual([{ session: OTHER_SESSION, command: `claude --resume ${OTHER_SESSION}` }])
-  expect(sentOn(worker.folder)).toEqual([`t0 ${mail}`])
-  const after = readFileSync(transcript, 'utf8')
-  expect(after.slice(0, conversation.length)).toBe(conversation)
-  expect(JSON.parse(after.slice(conversation.length))).toMatchObject({ type: 'user', sessionId: OTHER_SESSION, message: { role: 'user', content: mail } })
+  expect(cmod.sent).toEqual([[OTHER_SESSION, { text: mail, type: 'prompt', from: { session: SESSION, title: 'Plan' }, replyTo: 7 }]])
+  expect(answer).toEqual({ state: 'queued' })
+  expect(sentOn(worker.folder)).toEqual([])
+  expect(readFileSync(transcript, 'utf8')).toBe(conversation)
 }, 120_000)
 
 async function laptopOff() {
@@ -121,7 +121,7 @@ test("cmod/Sessions answers each action on a session of a machine that is off as
 
   expect(Object.fromEntries(Object.entries(refused).map(([method, { message }]) => [method, message]))).toEqual({
     send: offline,
-    note: `anyhost types prompts into a session's terminal and keeps no note for its next prompt, so ${SESSION.slice(0, 8)} of ${LAPTOP.name} gets none.`,
+    note: offline,
     abort: offline,
     end: offline,
     callTool: `${SESSION.slice(0, 8)} is a session of ${LAPTOP.name}, which is off, and anyhost calls no tool in a session.`,

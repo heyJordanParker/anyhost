@@ -2,7 +2,7 @@ import { readdirSync, rmSync } from 'node:fs'
 import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import type { AgentStatus, Delivered, DeviceRef, Message, Offline, Routed } from '../../relay/protocol.ts'
+import type { AgentStatus, Delivered, DeviceRef, Mail, Mailed, Message, Offline, Routed } from '../../relay/protocol.ts'
 import { shownFrom, statusOf, WAIT_HOLD_MS, type Shown } from './activity.ts'
 import { captureAgainFrom, chainOf, changedFiles, checkoutOf, checkoutOfEntry, framesOf, holdHere, journalOf, journalPrefix, parentHere, recordSummaryFrom, sealJournal, startCode, stopJournal, uploadedSizeOf, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim, type Placement } from './claims.ts'
@@ -42,6 +42,7 @@ export type MoveHere = {
   readonly onStatusElsewhere: (machine: string, session: string, status: AgentStatus) => void
   readonly runnerNow: (session: string, waitMs?: number) => Promise<string | undefined>
   readonly tabOf: (session: string, open: () => Promise<string>) => Promise<string>
+  readonly mail: (session: string, text: string, mail: Mail) => Promise<Mailed>
 }
 
 type Reply = Extract<Routed, { readonly t: 'told' | 'listed' | 'forked' }>
@@ -422,8 +423,8 @@ async function heldOf(capture: Capture, asked: string): Promise<{ readonly sessi
   return { session, holder: held.get(session) }
 }
 
-export type Tell = { readonly text: string; readonly keys: readonly string[]; readonly lines: number; readonly sender: string; readonly messages?: number; readonly skip?: number; readonly sleep?: boolean }
-export type Told = { readonly machine: string; readonly session: string; readonly status: AgentStatus; readonly screen: string; readonly messages?: readonly Message[]; readonly terminal?: string }
+export type Tell = { readonly text: string; readonly keys: readonly string[]; readonly lines: number; readonly sender: string; readonly messages?: number; readonly skip?: number; readonly sleep?: boolean; readonly mail?: Mail }
+export type Told = { readonly machine: string; readonly session: string; readonly status: AgentStatus; readonly screen: string; readonly messages?: readonly Message[]; readonly terminal?: string; readonly mailed?: Mailed }
 
 async function newestOf(paths: readonly string[]): Promise<string | undefined> {
   const found = await Promise.all(paths.map(async (path) => ({ path, at: (await stat(path).catch(() => undefined))?.mtimeMs })))
@@ -615,6 +616,11 @@ async function tellHere(capture: Capture, session: string, told: Tell, here: Mov
         .catch((error: unknown) => console.error(`${stamp()} anyhost could not put ${id} to sleep: ${reasonOf(error)}`))
     return { status: await activityOf(here, session), screen: running === undefined ? '' : await readTerminal(running, 0) }
   }
+  if (told.mail !== undefined) {
+    const address = await terminalOf(capture, session, here, { movesCopy: false })
+    const mailed = await here.mail(session, told.text, told.mail)
+    return { status: await activityOf(here, session), screen: await readTerminal(address, told.lines), terminal: address, mailed }
+  }
   const isRead = told.text === '' && told.keys.length === 0
   const address = isRead ? await runnerHere(capture, session, here) : await terminalOf(capture, session, here, { movesCopy: false })
   if (address === undefined) throw new Error(`${id} runs in no terminal of herdr-core on ${device.name}. Tell it something to start it again.`)
@@ -634,7 +640,7 @@ export async function tell(capture: Capture, asked: string, told: Tell, here: Mo
   if (answer.t === 'offline') throw new Error(`${holder.name}, which holds ${session.slice(0, 8)}, is offline. open_agent continues it on another machine.`)
   if ('error' in answer) throw new Error(`${holder.name}: ${answer.error}`)
   here.onStatusElsewhere(holder.id, session, answer.status)
-  return { machine: holder.name, session, status: answer.status, screen: answer.screen, ...(answer.messages === undefined ? {} : { messages: answer.messages }), ...(answer.terminal === undefined ? {} : { terminal: answer.terminal }) }
+  return { machine: holder.name, session, status: answer.status, screen: answer.screen, ...(answer.messages === undefined ? {} : { messages: answer.messages }), ...(answer.terminal === undefined ? {} : { terminal: answer.terminal }), ...(answer.mailed === undefined ? {} : { mailed: answer.mailed }) }
 }
 
 const PLACING: ReadonlySet<Place> = new Set(['focus', 'tab'])
@@ -696,7 +702,7 @@ export const receiveTell = async (capture: Capture, asked: Extract<Delivered, { 
     capture.relay,
     asked,
     await tellHere(capture, asked.session, asked, here, asked.from.name).then(
-      ({ status, screen, messages, terminal }): Reply => ({ t: 'told', id: asked.id, to: asked.from.id, status, screen, ...(messages === undefined ? {} : { messages }), ...(terminal === undefined ? {} : { terminal }) }),
+      ({ status, screen, messages, terminal, mailed }): Reply => ({ t: 'told', id: asked.id, to: asked.from.id, status, screen, ...(messages === undefined ? {} : { messages }), ...(terminal === undefined ? {} : { terminal }), ...(mailed === undefined ? {} : { mailed }) }),
       (error: unknown): Reply => ({ t: 'told', id: asked.id, to: asked.from.id, error: messageOf(error) }),
     ),
   )
