@@ -231,6 +231,7 @@ F='${folder}'
 mkdir -p "$F/terminals"
 echo "$*" >> "$F/calls.log"
 if [ -n "$CLAUDECODE$CLAUDE_CODE_CHILD_SESSION$CLAUDE_CODE_SESSION_ID" ]; then echo "$1" >> "$F/marked.log"; fi
+if [ "$1" = run ] && [ -n "$CMOD_MOD$CMOD_PROGRAM$CMOD_DATA$CMOD_CACHE" ]; then echo "$*" >> "$F/identity.log"; fi
 entry() {
   perl -MJSON::PP -MPOSIX=strftime -e 'my ($kind, $session, $text) = @ARGV; my $at = strftime("%Y-%m-%dT%H:%M:%S.000Z", gmtime); print encode_json($kind eq "codex" ? { timestamp => $at, type => "event_msg", payload => { type => "user_message", message => $text } } : $kind eq "enqueue" ? { type => "queue-operation", operation => "enqueue", timestamp => $at, sessionId => $session, content => $text } : { type => "user", isSidechain => JSON::PP::false, sessionId => $session, timestamp => $at, message => { role => "user", content => $text } }), "\\n"' "$@"
 }

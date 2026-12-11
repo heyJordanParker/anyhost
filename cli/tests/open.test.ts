@@ -5,13 +5,15 @@ import { join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
 import { hookOn, isIndexed, killMachine, LAPTOP, logOf, machineFor, postTo, runningOn, runsOn, script, serveOn, SESSION, tripOn, WORKER, workerOn } from './program.ts'
 
-test("an open runs Claude Code through cmod, resumed in the folder it last ran in, with no anyhost process in between", async () => {
+test("an open runs Claude Code through cmod, resumed in the folder it last ran in, with no anyhost process in between, and its tab carries none of anyhost's cmod identity", async () => {
   const relay = await memoryRelay()
-  const laptop = await runningOn(relay)
+  const laptop = await runningOn(relay, LAPTOP, {}, ['sleep', '600'], { CMOD_MOD: 'anyhost', CMOD_PROGRAM: 'anyhost', CMOD_DATA: '/data/anyhost', CMOD_CACHE: '/cache/anyhost' })
 
   const opened = await postTo(laptop.socket, '/agents/open', { session: SESSION.slice(0, 8) })
 
   expect(opened.status).toBe(200)
+  expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('run ') && call.includes('anyhost.session=')).length).toBe(1)
+  expect(logOf(laptop.folder, 'identity.log').filter((call) => call.includes('anyhost.session='))).toEqual([])
   expect(runsOn(laptop.folder).map(({ cwd, command }) => ({ cwd, command: command.split(' ').slice(-3).join(' ') }))).toEqual([{ cwd: laptop.cwd, command: `claude --resume ${SESSION}` }])
   expect(runsOn(laptop.folder)[0]?.command).not.toContain(' run ')
 }, 60_000)

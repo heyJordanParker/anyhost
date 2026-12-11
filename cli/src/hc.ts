@@ -21,8 +21,13 @@ const hex12 = (text: string): string => new Bun.CryptoHasher('sha256').update(te
 
 export const spaceOf = (checkout: string): string => (checkout === '' ? 'anyhost-none' : `anyhost-w-${hex12(checkout)}`)
 
+const CMOD_IDENTITY = new Set(['CMOD_MOD', 'CMOD_PROGRAM', 'CMOD_SESSION', 'CMOD_DATA', 'CMOD_CACHE', 'CMOD_TAILNET_NAME', 'CMOD_TAILNET_LOGIN'])
+
+const terminalEnvironment = (): Record<string, string> =>
+  Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined && !CMOD_IDENTITY.has(entry[0])))
+
 export async function openTerminal(cwd: string, session: string, argv: readonly string[]): Promise<string> {
-  const { address } = JSON.parse(await run(inScope([hcHere(), 'run', '--bg', '--json', '--no-parent', '--cwd', cwd, '--label', `${SESSION_LABEL}=${session}`, '--', ...argv]), { cwd })) as { readonly address: string }
+  const { address } = JSON.parse(await run(inScope([hcHere(), 'run', '--bg', '--json', '--no-parent', '--cwd', cwd, '--label', `${SESSION_LABEL}=${session}`, '--', ...argv]), { cwd, env: terminalEnvironment() })) as { readonly address: string }
   return address
 }
 

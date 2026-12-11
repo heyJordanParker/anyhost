@@ -13,6 +13,7 @@ What changed in each version of anyhost, for the people who use it. cmod publish
 - A sleeping session no longer keeps a process running. Once cmod puts a session to sleep, its tab closes, and opening it from the sidebar brings both back. A pinned session keeps its place in the tab bar.
 - Sessions an agent runs as probes in a temporary folder stay off your list.
 - The session and project lists fade into the edge they scroll under, instead of cutting a row off.
+- A session's tab no longer carries anyhost's own cmod identity, so the sessions and tools started from it no longer read as anyhost.
 
 ### Changed
 - The sidebar button hides the sidebar. The folded rail is gone.
