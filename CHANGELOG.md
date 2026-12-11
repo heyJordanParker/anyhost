@@ -2,6 +2,22 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.17.0] - 2026-12-11
+
+### Added
+- The projects sidebar opens with a Projects heading that holds Add project and New session. Add project opens the folder picker at your home folder, and the folder you choose starts its first session.
+- The New session dialog offers No project, which starts a session in your home folder.
+
+### Fixed
+- New session opens the new session's tab and shows it, where before it started the session and showed nothing.
+- A sleeping session no longer keeps a process running. Once cmod puts a session to sleep, its tab closes, and opening it from the sidebar brings both back. A pinned session keeps its place in the tab bar.
+- Sessions an agent runs as probes in a temporary folder stay off your list.
+- The session and project lists fade into the edge they scroll under, instead of cutting a row off.
+
+### Changed
+- The sidebar button hides the sidebar. The folded rail is gone.
+- anyhost needs cmod 20.6.0.
+
 ## [0.16.2] - 2026-12-11
 
 ### Fixed
