@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.15.1] - 2026-12-11
+
+### Fixed
+- The Board files and the session threads and schedules a computer held before 0.15.0 go to R2 as soon as anyhost starts, without waiting for them to change.
+
 ## [0.15.0] - 2026-12-11
 
 ### Changed
