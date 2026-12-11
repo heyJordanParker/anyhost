@@ -2,6 +2,10 @@ declare module '*/relay/dist/relay.js' {
   const relay: string
   export default relay
 }
+declare module '*/relay/dist/sqlite.wasm' {
+  const path: string
+  export default path
+}
 declare module '*/herdr/anyhost/main.js' {
   const pane: string
   export default pane

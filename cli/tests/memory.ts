@@ -1,6 +1,6 @@
 import type { ServerWebSocket } from 'bun'
 import { Miniflare, convertV4MiniflareOptions } from '../../relay/node_modules/miniflare'
-import { bundleRelay } from '../../relay/build.ts'
+import { relayModules, type RelayModules } from '../../relay/build.ts'
 import { ANSWER, COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, REQUEST, decodeMessage, encodeMessage, type Answer, type Op, type Request, type Result } from '../../relay/protocol.ts'
 import type { Code, Problems } from '../src/capture.ts'
 import type { Device, MachineRoots } from '../src/device.ts'
@@ -104,7 +104,7 @@ export async function eventLoopDuring<T>(work: () => Promise<T>): Promise<{ read
 
 export const statusOn = async (socket: string): Promise<Status> => (await (await fetch('http://localhost/status', { unix: socket })).json()) as Status
 
-let relayCode: Promise<string> | undefined
+let relayCode: Promise<RelayModules> | undefined
 const sha256 = (text: string): string => new Bun.CryptoHasher('sha256').update(text).digest('hex')
 const cut = (bytes: Uint8Array): ReadableStream<Uint8Array> =>
   new ReadableStream({
@@ -126,7 +126,7 @@ export async function memoryRelay(bucket = MEMORY): Promise<MemoryRelay> {
   const miniflare = new Miniflare(
     convertV4MiniflareOptions({
       name: WORKER,
-      modules: [{ type: 'ESModule', path: 'relay.js', contents: await (relayCode ??= bundleRelay()) }],
+      modules: await (relayCode ??= relayModules()),
       compatibilityDate: COMPATIBILITY_DATE,
     compatibilityFlags: COMPATIBILITY_FLAGS,
       durableObjects: { POOL: { className: 'Pool', useSQLite: true } },

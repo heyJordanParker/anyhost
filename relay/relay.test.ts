@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
 import { board as boardOf, type Backend } from '@vercel/board'
 import { conformance } from '@vercel/board/conformance'
-import { bundleRelay } from './build.ts'
+import { relayModules } from './build.ts'
 import {
   ANSWER,
   CLOSE_DEVICE_LIVE,
@@ -44,10 +44,10 @@ const { c: http } = (await import(HTTP_BACKEND)) as { readonly c: (url: string, 
 
 const startRelay = async ({ objects, setupCode, bindings = {} }: { readonly objects: Readonly<Record<string, string>>; readonly setupCode: string; readonly bindings?: Readonly<Record<string, string>> }) => {
   const folder = mkdtempSync(join(tmpdir(), 'anyhost-relay-'))
-  const contents = await bundleRelay()
+  const modules = await relayModules()
   const options = (code: string) =>
     convertV4MiniflareOptions({
-      modules: [{ type: 'ESModule', path: 'relay.js', contents }],
+      modules,
       compatibilityDate: COMPATIBILITY_DATE,
       compatibilityFlags: COMPATIBILITY_FLAGS,
       durableObjects: { POOL: { className: 'Pool', useSQLite: true } },
@@ -62,9 +62,15 @@ const startRelay = async ({ objects, setupCode, bindings = {} }: { readonly obje
   return {
     url: () => url,
     bucket: BUCKET,
+    objects: () => miniflare.getR2Bucket('BUCKET'),
     async setSetupCode(code: string) {
       await miniflare.dispose()
       miniflare = new Miniflare(options(code))
+      url = (await miniflare.ready).origin
+    },
+    async restart() {
+      await miniflare.dispose()
+      miniflare = new Miniflare(options(setupCode))
       url = (await miniflare.ready).origin
     },
     async stop() {
@@ -75,7 +81,7 @@ const startRelay = async ({ objects, setupCode, bindings = {} }: { readonly obje
 }
 
 async function startSplit(code: string, poolCode: string): Promise<Miniflare> {
-  const shared = { modules: [{ type: 'ESModule' as const, path: 'relay.js', contents: await bundleRelay() }], compatibilityDate: COMPATIBILITY_DATE, compatibilityFlags: COMPATIBILITY_FLAGS, r2Buckets: { BUCKET } }
+  const shared = { modules: await relayModules(), compatibilityDate: COMPATIBILITY_DATE, compatibilityFlags: COMPATIBILITY_FLAGS, r2Buckets: { BUCKET } }
   return new Miniflare(
     convertV4MiniflareOptions({
       workers: [
@@ -1043,7 +1049,7 @@ describe('the Board', () => {
     const body = JSON.parse(await request.text()) as Json
     return new Request(url.toString(), { method: 'POST', headers: request.headers, body: JSON.stringify({ ...body, wait: 0 }) })
   }
-  const boardFor = (token: string, headers: Record<string, string> = {}, isAtOnce = false) => {
+  const boardFor = (token: string, headers: Record<string, string> = {}, isAtOnce = false, base = url('/v1/board')) => {
     const sent = async (input: string, init?: RequestInit): Promise<Response> => {
       const asked = new Request(input, init)
       const request = isAtOnce ? await atOnce(asked) : asked
@@ -1051,7 +1057,7 @@ describe('the Board', () => {
       for (const [name, value] of Object.entries(headers)) request.headers.set(name, value)
       return fetch(request)
     }
-    return boardOf({ backend: http(url('/v1/board'), { fetch: sent as typeof fetch }) })
+    return boardOf({ backend: http(base, { fetch: sent as typeof fetch }) })
   }
 
   test("the Pool serves Vercel Board's HTTP protocol to a joined machine, and passes Board's conformance suite but for the long-poll it refuses to hold", async () => {
@@ -1088,50 +1094,40 @@ describe('the Board', () => {
     expect((await fetch(url('/v1/board/events?wait=0'), { headers })).status).toBe(200)
   })
 
-  const limitedBoard = async (bindings: Record<string, string>) => {
+  const keptBoard = async (bindings: Record<string, string> = {}) => {
     const code = hex(32)
-    const limited = await startRelay({ objects: {}, setupCode: code, bindings })
-    const joined = (await (await fetch(`${limited.url()}/v1/join`, { method: 'POST', body: JSON.stringify({ invite: code, device: machine('budget') }), headers: { 'content-type': 'application/json' } })).json()) as Json
-    const headers = { authorization: `Bearer ${joined['token']}`, 'content-type': 'application/json' }
-    const refusalOf = async (response: Response) => {
-      const body = (await response.json()) as Json
-      return { status: response.status, code: body['error']?.['code'], message: body['error']?.['message'], retryAfter: Number(response.headers.get('retry-after')) }
-    }
-    return {
-      stop: () => limited.stop(),
-      post: (text: string) => fetch(`${limited.url()}/v1/board/messages`, { method: 'POST', headers, body: JSON.stringify({ channel: 'budget', text }) }),
-      me: () => fetch(`${limited.url()}/v1/board/me`, { headers }),
-      keep: () => fetch(`${limited.url()}/v1/objects/budget/kept`, { method: 'PUT', body: 'kept', headers: { authorization: headers.authorization } }),
-      refusalOf,
-    }
+    const relayed = await startRelay({ objects: {}, setupCode: code, bindings })
+    const joined = (await (await fetch(`${relayed.url()}/v1/join`, { method: 'POST', body: JSON.stringify({ invite: code, device: machine('kept') }), headers: { 'content-type': 'application/json' } })).json()) as Json
+    const token = String(joined['token'])
+    const usage = async () => ((await (await fetch(`${relayed.url()}/v1/usage`, { headers: { authorization: `Bearer ${token}` } })).json()) as Json)['unflushed']['board POST /messages'] ?? { count: 0, read: 0, written: 0 }
+    return { relayed, usage, board: () => boardFor(token, {}, false, `${relayed.url()}/v1/board`).as(null) }
   }
-  const spent = { status: 429, code: 'budget_exhausted', message: expect.stringContaining('until 00:00 UTC'), retryAfter: expect.any(Number) }
 
-  test("once a day's Board writes reach the limit, the Board refuses writes until 00:00 UTC with budget_exhausted, and reads and the relay's own work go on", async () => {
-    const board = await limitedBoard({ BOARD_ROWS_WRITTEN_PER_DAY: '1' })
+  test("each Board write costs the Pool's storage one row written and one row read, the token's, however many rows Board changes", async () => {
+    const { relayed, usage, board } = await keptBoard()
     try {
-      expect((await board.post('the first write fits')).status).toBe(201)
-      expect(await board.refusalOf(await board.post('the limit is spent'))).toEqual({ ...spent, message: expect.stringContaining('Reads still work.') })
-      expect((await board.me()).status).toBe(200)
-      expect((await board.keep()).status).toBe(200)
+      await board().post('kept', 'opens the Board')
+      const before = await usage()
+      for (const text of ['one', 'two', 'three', 'four', 'five']) await board().post('kept', text)
+      const after = await usage()
+      expect({ count: after.count - before.count, read: after.read - before.read, written: after.written - before.written }).toEqual({ count: 5, read: 5, written: 5 })
     } finally {
-      await board.stop()
+      await relayed.stop()
     }
   })
 
-  test("once a day's Board requests or Board rows read reach their limit, the Board answers no call until 00:00 UTC, and the relay's own work goes on", async () => {
-    const byRequests = await limitedBoard({ BOARD_REQUESTS_PER_DAY: '2' })
-    const byReads = await limitedBoard({ BOARD_ROWS_READ_PER_DAY: '1' })
+  test('the Board keeps every message through a snapshot to R2 and a restart of the Pool', async () => {
+    const { relayed, board } = await keptBoard({ BOARD_SNAPSHOT_EVERY: '3' })
     try {
-      expect([(await byRequests.me()).status, (await byRequests.me()).status]).toEqual([200, 200])
-      expect(await byRequests.refusalOf(await byRequests.me())).toEqual({ ...spent, message: expect.stringContaining('requests for today') })
-      expect((await byRequests.keep()).status).toBe(200)
+      const posted = []
+      for (const text of ['one', 'two', 'three', 'four', 'five']) posted.push(await board().post('kept', text))
+      expect(await (await relayed.objects()).head('board.sqlite')).not.toBeNull()
 
-      expect((await byReads.post('reads rows')).status).toBe(201)
-      expect(await byReads.refusalOf(await byReads.me())).toEqual({ ...spent, message: expect.stringContaining('rows for today, so it answers none') })
-      expect((await byReads.keep()).status).toBe(200)
+      await relayed.restart()
+      expect(await Promise.all(posted.map(async ({ id }) => (await board().thread(id)).message.text))).toEqual(['one', 'two', 'three', 'four', 'five'])
+      expect((await board().post('kept', 'six')).id).toBeString()
     } finally {
-      await Promise.all([byRequests.stop(), byReads.stop()])
+      await relayed.stop()
     }
   })
 

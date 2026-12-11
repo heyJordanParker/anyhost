@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect } from 'bun:test'
 import { test } from './test.ts'
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, PROTOCOL_VERSION, RELAY_VERSION } from '../../relay/protocol.ts'
+import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, PROTOCOL_VERSION, RELAY_VERSION, SQLITE_WASM } from '../../relay/protocol.ts'
 import { connectCloudflare, connectForStep, runCf, updateRelay, type Account, type Cloudflare, type Progress } from '../src/connect.ts'
 import { forgetRelayLogin, relayToken, relayUrl, saveRelayLogin } from '../src/device.ts'
 import { connectRelay, type Relay } from '../src/relay.ts'
@@ -59,7 +59,7 @@ const sha256 = (text: string): string => new Bun.CryptoHasher('sha256').update(t
 const CLOUDFLARE_404 = '<!DOCTYPE html><html><body>404</body></html>'
 const cloudflare404 = (): Response => new Response(CLOUDFLARE_404, { status: 404, headers: { 'content-type': 'text/html; charset=UTF-8' } })
 
-type Worker = { metadata: Record<string, unknown>; module: string; secret: string | undefined; route: boolean; relay: number; protocol: number }
+type Worker = { metadata: Record<string, unknown>; module: string; sqlite: string | undefined; secret: string | undefined; route: boolean; relay: number; protocol: number }
 type Envelope = { success: boolean; errors: { code: number; message: string }[]; result: unknown }
 
 function standIn(account: { r2: boolean; subdomain?: string; taken?: string[]; buckets?: Record<string, string>; objects?: Record<string, Record<string, string>>; keyring?: boolean; apiToken?: boolean; loggedIn?: boolean; expired?: 403 | 401; notFound?: number; unavailable?: number; resets?: number; timeouts?: number; others?: Account[]; othersRefuse?: { status: number; code: number; message: string }; relay?: number; protocol?: number; relayBucket?: string; health?: { status: number; body: string }; secretLag?: number; upload?: Promise<void>; loseBucketMake?: boolean } = { r2: true, subdomain: 'parker-labs', buckets: { 'anyhost-test': 'eu' } }) {
@@ -80,7 +80,7 @@ function standIn(account: { r2: boolean; subdomain?: string; taken?: string[]; b
   const workers = new Map<string, Worker>()
   if (account.relay !== undefined) {
     const metadata = { bindings: [{ type: 'plain_text', name: 'BUCKET_NAME', text: account.relayBucket ?? 'anyhost-test' }] }
-    workers.set(NAMES.worker, { metadata, module: 'class Pool {}', secret: sha256('an earlier setup code'), route: true, relay: account.relay, protocol: account.protocol ?? PROTOCOL_VERSION })
+    workers.set(NAMES.worker, { metadata, module: 'class Pool {}', sqlite: 'application/wasm', secret: sha256('an earlier setup code'), route: true, relay: account.relay, protocol: account.protocol ?? PROTOCOL_VERSION })
   }
   const joined = new Map<string, string>()
   const calls: string[] = []
@@ -142,7 +142,7 @@ function standIn(account: { r2: boolean; subdomain?: string; taken?: string[]; b
       const secret = metadata.bindings.find(({ type }) => type === 'secret_text')?.text ?? (metadata.keep_bindings?.includes('secret_text') === true ? workers.get(worker)?.secret : undefined)
       await account.upload
       if (workers.has(worker)) lagging = account.secretLag ?? 0
-      workers.set(worker, { metadata, module: await (form.get('relay.js') as Blob).text(), secret, route: workers.get(worker)?.route ?? false, relay: RELAY_VERSION, protocol: PROTOCOL_VERSION })
+      workers.set(worker, { metadata, module: await (form.get('relay.js') as Blob).text(), sqlite: (form.get(SQLITE_WASM) as Blob | null)?.type, secret, route: workers.get(worker)?.route ?? false, relay: RELAY_VERSION, protocol: PROTOCOL_VERSION })
       return envelope(200, {})
     }
     if (worker !== undefined && method === 'PUT' && rest === '/secrets') {
@@ -297,6 +297,7 @@ test('deploys the relay from nothing into the bucket it finds in the EU and join
     code_update_strategy: { mode: 'immediate' },
   })
   expect(worker?.module).toContain('class Pool')
+  expect(worker?.sqlite).toBe('application/wasm')
   expect(storedToken()).toBe('token-of-macbook')
   expect(JSON.parse(readFileSync(stateFile('relay.json'), 'utf8'))).toEqual({ url: relayUrl })
   expect(cloudflare.said.at(-1)).toBe(`Joined this machine to ${relayUrl}`)

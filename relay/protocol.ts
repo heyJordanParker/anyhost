@@ -1,7 +1,8 @@
-export const RELAY_VERSION = 16
+export const RELAY_VERSION = 17
 export const PROTOCOL_VERSION = 3
 export const COMPATIBILITY_DATE = '2026-11-01'
 export const COMPATIBILITY_FLAGS = ['nodejs_compat']
+export const SQLITE_WASM = 'sqlite.wasm'
 export const BOARD_PATH = '/v1/board'
 
 export const MAX_OPS = 100
