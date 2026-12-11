@@ -2,6 +2,13 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.15.0] - 2026-12-11
+
+### Changed
+- anyhost needs cmod 20.1.0, which holds the Board on each of your computers. Your relay no longer hosts a Board, so the Board costs your Cloudflare account no request and no row. The relay deletes the old Board's database once.
+- anyhost keeps each computer's Board files in R2 with its other history, and a session's threads and schedules with that session, so moving a session to another machine carries its threads and schedules with it.
+- A message cmod sends to a session that ended goes to cmod on the machine that holds the session, as mail, and is no longer typed into its terminal. A note now reaches such a session too.
+
 ## [0.14.6] - 2026-12-11
 
 ### Changed
