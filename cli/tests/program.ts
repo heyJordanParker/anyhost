@@ -429,6 +429,16 @@ export const OTHER_SESSION = '22222222-3333-4444-5555-666666666666'
 export const CTO = 'c7000000-0000-4000-8000-000000000000'
 export const isUploaded = (relay: MemoryRelay, session: string, text: string): boolean =>
   relay.puts.some(({ key, body }) => key.startsWith(`journals/${session}/hot/`) && textOfFrame(body).includes(text))
+export const whenUploaded = (relay: MemoryRelay, isDone: () => boolean): Promise<void> => {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  const held = relay.holdAnswer
+  relay.holdAnswer = (op) => {
+    if (isDone()) resolve()
+    return held(op)
+  }
+  if (isDone()) resolve()
+  return promise
+}
 export const isIndexed = async (relay: MemoryRelay, device: Device, session: string): Promise<boolean> =>
   decoder.decode((await relay.read(`sessions/${device.id}/index.json`)) ?? new Uint8Array()).includes(session)
 export const problemsOn = async (socket: string): Promise<readonly string[]> => (await statusOn(socket)).problems
@@ -469,7 +479,7 @@ export const postTo = async (socket: string, path: string, body: object): Promis
   const answer = await fetch(`http://localhost${path}`, { unix: socket, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
   return { status: answer.status, body: (await answer.json()) as Record<string, unknown> }
 }
-export type ListedAgent = { readonly id: string; readonly status: string; readonly holder: string; readonly deleted: boolean; readonly parent: string }
+export type ListedAgent = { readonly id: string; readonly status: string; readonly holder: string; readonly deleted: boolean; readonly parent: string; readonly board?: boolean }
 export async function watchList(socket: string, isDone: (agents: readonly ListedAgent[]) => boolean | Promise<boolean>): Promise<void> {
   for (let version = ''; ; ) {
     const listed = (await (await fetch(`http://localhost/agents?after=${version}`, { unix: socket })).json()) as { readonly agents: readonly ListedAgent[]; readonly version: string }
@@ -560,6 +570,15 @@ export const transcriptsReadOn = (machine: { readonly env: Record<string, string
   const cmod = join(machine.env['XDG_DATA_HOME'] ?? '', 'cmod', 'programs', 'cmod')
   const read = `echo "$*" >> '${seen}/argv.log'; part="$3"; while [ $# -gt 0 ]; do [ "$1" = --transcripts ] && cp -R "$2/projects" '${seen}/'"$part"; shift; done; cat '${seen}/'"$part.json"`
   writeFileSync(cmod, readFileSync(cmod, 'utf8').replace(UNKNOWN_CMOD_COMMAND, `"sessions read "*) ${read} ;;\n  ${UNKNOWN_CMOD_COMMAND}`))
+  return seen
+}
+
+export const boardReadOn = (machine: { readonly env: Record<string, string> }, answers: Readonly<Record<string, unknown>>): string => {
+  const seen = temporaryFolder()
+  for (const [command, answer] of Object.entries(answers)) writeFileSync(join(seen, `${command}.json`), JSON.stringify(answer))
+  const cmod = join(machine.env['XDG_DATA_HOME'] ?? '', 'cmod', 'programs', 'cmod')
+  const read = `echo "$*" >> '${seen}/argv.log'; echo "\${CLAUDE_CODE_SESSION_ID:-person}" >> '${seen}/as.log'; command="$2"; read=$(wc -l < '${seen}/argv.log' | tr -d ' '); while [ $# -gt 0 ]; do [ "$1" = --store ] && cp -R "$2" '${seen}/store-'"$read"; shift; done; cat '${seen}/'"$command.json"`
+  writeFileSync(cmod, readFileSync(cmod, 'utf8').replace(UNKNOWN_CMOD_COMMAND, `"board "*) ${read} ;;\n  ${UNKNOWN_CMOD_COMMAND}`))
   return seen
 }
 

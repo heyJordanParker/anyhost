@@ -39,8 +39,8 @@ export async function cmodPath(): Promise<string> {
   return program
 }
 
-export async function cmod(args: readonly string[], stdin?: string): Promise<string> {
-  const child = Bun.spawn([await cmodPath(), ...args], { env: process.env, stdin: stdin === undefined ? 'ignore' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' })
+export async function cmod(args: readonly string[], stdin?: string, env: Readonly<Record<string, string | undefined>> = process.env): Promise<string> {
+  const child = Bun.spawn([await cmodPath(), ...args], { env, stdin: stdin === undefined ? 'ignore' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' })
   const [output, error, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
   if (code !== 0) throw new Error(error.trim().split('\n')[0] || `cmod ${args.slice(0, 2).join(' ')} exited with ${code}.`)
   return output
