@@ -3,7 +3,7 @@ import { test } from './test.ts'
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
-import { anyhostOn, dataFolderOn, HOST, isUploaded, LAPTOP, machineFor, runningOn, serveOn, SESSION } from './program.ts'
+import { anyhostOn, dataFolderOn, HOST, isUploaded, LAPTOP, machineFor, serveOn, SESSION } from './program.ts'
 
 const MOD = 'diary'
 const FIRST = '{"said":"Plan the trip"}\n'
@@ -44,21 +44,24 @@ test("anyhost resume --data places another machine's copy of a mod's data folder
   expect((await relay.claims()).get(`${MOD}@${LAPTOP.id}`)).toBe(LAPTOP.id)
 }, 90_000)
 
-test("cmod's Board files upload as this machine's own history, and the threads and schedules of a session upload in that session's journal, so a move carries them", async () => {
+test("cmod's Board files that predate the program upload as this machine's own history, and a session's threads and schedules upload in that session's journal, so a move carries them", async () => {
   const relay = await memoryRelay()
-  const laptop = await runningOn(relay, LAPTOP, { uploadEvery: 0 }, undefined, { ANYHOST_BACKUP_MS: '1000' })
+  const laptop = await machineFor(relay, LAPTOP, { uploadEvery: 0 })
+  const home = laptop.env['HOME'] ?? ''
   const store = join(laptop.env['XDG_DATA_HOME'] ?? '', 'cmod')
   const files = {
+    [join(home, '.claude', 'projects', '-work', `${SESSION}.jsonl`)]: `{"type":"user","cwd":"${join(home, 'work')}","sessionId":"${SESSION}","message":{"role":"user","content":"Plan the trip"}}\n`,
     [join(store, 'board', 'trips', '6649fe37-1.jsonl')]: '{"text":"Who books Porto?"}\n',
     [join(store, 'board', 'schedules.jsonl')]: '{"every":"30m","text":"Check the fares"}\n',
     [join(store, 'sessions', SESSION, 'threads', `${SESSION}-1.jsonl`)]: '{"text":"Wake when the fare drops"}\n',
     [join(store, 'sessions', SESSION, 'schedules.jsonl')]: '{"in":"5m","text":"Look at the fares again"}\n',
   }
-
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, text)
   }
+
+  await serveOn(laptop.env)
   await until(
     () => ['Who books Porto?', 'Check the fares'].every((text) => isUploaded(relay, `cmod-board@${LAPTOP.id}`, text)) && ['Wake when the fare drops', 'Look at the fares again'].every((text) => isUploaded(relay, SESSION, text)),
     'the Board and the session folder uploaded',

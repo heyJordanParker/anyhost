@@ -978,6 +978,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     })()
     return settled.promise
   }
+  const holdsFileUnder = (folder: string): boolean => capture.db.query<{ found: number }, [string]>("select 1 as found from files where path >= ?1 and path < ?1 || char(0x10FFFF) limit 1").get(`${folder}/`) !== null
   const watchFolders = async (isStart = false): Promise<void> => {
     let isNew = false
     for (const { folder } of watchable) {
@@ -988,7 +989,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         continue
       }
       watched.set(folder, found)
-      if (!isStart) unheardFrom(0, [folder])
+      if (!isStart || !holdsFileUnder(folder)) unheardFrom(0, [folder])
       isNew = true
     }
     if (isNew) await startWatcher()

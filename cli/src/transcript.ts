@@ -176,7 +176,7 @@ export async function filesOf(session: string, tool: Tool, roots: MachineRoots):
   const projects = await foldersIn(claudeFolder(roots, 'projects'))
   const found = await Promise.all([
     ...projects.map(async (project) => [...((await Bun.file(join(project, `${session}.jsonl`)).exists()) ? [join(project, `${session}.jsonl`)] : []), ...(await sessionFilesUnder(join(project, session)))]),
-    ...[claudeFolder(roots, 'file-history', session), claudeFolder(roots, 'tasks', session), claudeFolder(roots, 'tasks', `session-${short}`), claudeFolder(roots, 'session-env', session)].map(sessionFilesUnder),
+    ...[claudeFolder(roots, 'file-history', session), claudeFolder(roots, 'tasks', session), claudeFolder(roots, 'tasks', `session-${short}`), claudeFolder(roots, 'session-env', session), join(sessionFolders(), session)].map(sessionFilesUnder),
   ])
   return [...found.flat(), ...lines]
 }
