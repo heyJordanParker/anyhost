@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.17.3] - 2026-12-12
+
+### Fixed
+- anyhost builds your session list from its database only when a session or its files changed, so listing stays cheap however much history you keep.
+- A machine that comes back online drops its offline Board copy before anyhost answers the next Board read.
+
 ## [0.17.2] - 2026-12-12
 
 ### Fixed
