@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.2] - 2026-12-12
+
+### Fixed
+- Restart and Sleep of an idle session ask cmod to stop it at once, with no wait first.
+- A restore opens a session before the history segments cmod 20.12.0 keeps arrive, as it does for `summarized.jsonl`.
+
 ## [0.19.1] - 2026-12-12
 
 ### Fixed
