@@ -128,7 +128,9 @@ async function continueHere(capture: Capture, session: string, tool: Tool, here:
 
 const runningOf = async (here: MoveHere, session: string): Promise<Running | undefined> => (await here.running()).find(({ id }) => id === session)
 
-const untilIdle = async (session: string, signal?: AbortSignal): Promise<void> => void (await waitFor(session, ['ready', 'stopped', 'error', 'ended'], signal === undefined ? {} : { signal }))
+const IDLE = ['ready', 'stopped', 'error'] as const
+
+const untilIdle = async (session: string, signal?: AbortSignal): Promise<void> => void (await waitFor(session, [...IDLE, 'ended'], signal === undefined ? {} : { signal }))
 
 const pausedFolder = (): string => join(stateFolder(), 'paused')
 const pausedFile = (session: string): string => join(pausedFolder(), `${session}.json`)
@@ -159,13 +161,15 @@ async function stopHere(here: MoveHere, session: string, message = ''): Promise<
 
 async function endOnceIdle(here: MoveHere, session: string, signal?: AbortSignal): Promise<void> {
   for (;;) {
-    await untilIdle(session, signal)
-    signal?.throwIfAborted()
     const running = await runningOf(here, session)
     if (running === undefined) return
+    if (!IDLE.some((status) => status === running.process.status)) {
+      await untilIdle(session, signal)
+      signal?.throwIfAborted()
+      continue
+    }
     await releaseRun(running)
     await waitFor(session, ['ended', 'running', 'waiting'], signal === undefined ? {} : { signal })
-    if ((await runningOf(here, session)) === undefined) return
   }
 }
 
