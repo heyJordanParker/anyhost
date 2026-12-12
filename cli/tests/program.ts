@@ -89,6 +89,8 @@ afterAll(async () => {
   if (left.length > 0) throw new Error(`The tests of this file left ${left.length} processes running, which are killed now: ${named.join('; ')}`)
 }, LEAK_CHECK_MS)
 
+export const STANDIN = [process.execPath, join(import.meta.dir, 'standin.ts')]
+const STANDIN_SH = STANDIN.map((part) => `'${part}'`).join(' ')
 const UNKNOWN_CMOD_COMMAND = `*) printf 'cmod: "%s" is not a command.\\n\\nUsage: cmod <command> [arguments]\\n\\n  install     Install any plugin through Claude Code.\\n' "$1" >&2; exit 1 ;;`
 const FAKE_CMOD_SESSIONS = `faked="$(dirname "$(command -v hc)")/.."
 if [ "$1 $2 $4" = "sessions update --release" ]; then
@@ -106,8 +108,8 @@ case "$1 $2 $3" in
     cat "$faked/cmod.ended" 2>/dev/null || echo '[]'
     exit 0 ;;
 esac
-if [ "$1 $2" = "sessions list" ]; then exec perl "$faked/bin/cmod-sessions.pl" "$faked" list; fi
-if [ "$1 $2" = "sessions wait" ]; then shift 2; exec perl "$faked/bin/cmod-sessions.pl" "$faked" wait "$@"; fi
+if [ "$1 $2" = "sessions list" ]; then exec ${STANDIN_SH} list "$faked"; fi
+if [ "$1 $2" = "sessions wait" ]; then shift 2; exec ${STANDIN_SH} wait "$faked" "$@"; fi
 if [ "$1 $2 $3" = "sessions current --json" ]; then
   if [ -z "$CLAUDE_CODE_SESSION_ID" ]; then echo 'cmod sessions: this command runs in no Claude Code session.' >&2; exit 1; fi
   printf '{"id":"%s"}' "$CLAUDE_CODE_SESSION_ID"
@@ -150,57 +152,10 @@ if [ "$1 $2" = "sessions start" ] || [ "$1 $2" = "sessions open" ] || [ "$1 $2" 
   if [ -n "$parent" ]; then printf '{"type":"system","subtype":"informational","content":"<cmod_session_metadata>{\\\\"harness\\\\":\\\\"claude-code\\\\",\\\\"parent\\\\":\\\\"%s\\\\",\\\\"isHeadless\\\\":false,\\\\"metadata\\\\":{}}</cmod_session_metadata>"}\\n' "$parent" >> "$projects/$session.jsonl"; fi
   if [ -n "$prompt" ]; then
     export FAKE_STARTS_BUSY=1
-    perl -MJSON::PP -MPOSIX=strftime -e 'print encode_json({ type => "user", isSidechain => JSON::PP::false, sessionId => $ARGV[0], cwd => $ARGV[1], timestamp => strftime("%Y-%m-%dT%H:%M:%S.000Z", gmtime), message => { role => "user", content => $ARGV[2] } }), "\\n"' "$session" "$cwd" "$prompt" >> "$projects/$session.jsonl"
+    ${STANDIN_SH} entry user "$session" "$prompt" "$cwd" >> "$projects/$session.jsonl"
   fi
   exec hc run --bg --json --no-parent --label "cmod.session=$session" --cwd "$cwd" -- claude$rest --session-id "$session" \${prompt:+"$prompt"} > /dev/null
 fi`
-const CMOD_SESSIONS_PL = String.raw`use strict;
-use warnings;
-use JSON::PP;
-use POSIX qw(strftime);
-use Time::HiRes qw(time sleep);
-my ($faked, $verb, $session, %option) = @ARGV;
-my %status_of = (busy => 'running', idle => 'ready', shell => 'ready', waiting => 'waiting');
-sub iso { my ($ms) = @_; strftime('%Y-%m-%dT%H:%M:%S', gmtime(int($ms / 1000))) . sprintf('.%03dZ', $ms % 1000) }
-sub lines_of { my ($path) = @_; open my $in, '<', $path or return (); chomp(my @lines = <$in>); return @lines }
-sub running {
-  my %released = map { my ($id, $policy) = split / /, $_, 2; ($id => decode_json($policy)) } lines_of("$faked/cmod.releases");
-  my %unowned = map { ($_ => 1) } lines_of("$faked/cmod.unowned");
-  my %parent_of = map { split / /, $_, 2 } lines_of("$faked/cmod.parents");
-  my %runner_of = map { split / /, $_, 2 } lines_of("$faked/cmod.runners");
-  my @running;
-  for my $path (glob("$ENV{CLAUDE_CONFIG_DIR}/sessions/*.json")) {
-    my ($pid) = $path =~ /(\d+)\.json$/;
-    next unless kill 0, $pid;
-    open my $in, '<', $path or next;
-    my $record = eval { decode_json(do { local $/; <$in> }) } or next;
-    my $id = $record->{sessionId} or next;
-    my $state = defined $record->{parkedJobId} ? 'idle' : ($record->{status} // 'idle');
-    my $since = iso($record->{statusUpdatedAt} // (stat $path)[9] * 1000);
-    push @running, {
-      id => $id,
-      device => { id => $ENV{ANYHOST_DEVICE_ID} },
-      (exists $parent_of{$id} ? (parent => $parent_of{$id}) : ()),
-      release => { idleAfterMs => 120000, %{ $released{$id} // {} } },
-      process => { id => "process-$pid", pid => $pid + 0, startedAt => $since, status => $status_of{$state} // 'running', statusSince => $since, hasBackgroundWork => $state eq 'shell' ? JSON::PP::true : JSON::PP::false, runner => (exists $runner_of{$id} ? { kind => 'terminal', terminal => $runner_of{$id} } : { kind => 'detached' }), isOwned => $unowned{$id} ? JSON::PP::false : JSON::PP::true },
-    };
-  }
-  return @running;
-}
-if ($verb eq 'list') { print encode_json([running()]); exit 0 }
-my $seconds = sub { my ($text) = @_; return undef unless defined $text; $text =~ /^(\d+)s$/ or die "cmod sessions wait: $text is no duration.\n"; return $1 };
-my %wanted = map { ($_ => 1) } split /,/, ($option{'--condition'} // 'ended');
-my ($held, $timeout) = ($seconds->($option{'--held'}) // 0, $seconds->($option{'--timeout'}));
-my ($started, $parent, $matched) = (time, getppid);
-while (getppid == $parent) {
-  my ($found) = grep { $_->{id} eq $session } running();
-  my $state = defined $found ? $found->{process}{status} : 'ended';
-  if ($wanted{$state}) { $matched //= time; exit 0 if $state eq 'ended' || time - $matched >= $held } else { undef $matched }
-  exit 1 if $state eq 'ended' || (defined $timeout && time - $started >= $timeout);
-  sleep 0.05;
-}
-exit 1;
-`
 export const PASS_MS = '2000'
 export const SESSION = '11111111-2222-3333-4444-555555555555'
 export const roots = (home: string): MachineRoots => ({ home, claudeHome: join(home, '.claude'), claudeTmp: join(home, 'tmp'), codexHome: join(home, '.codex') })
@@ -234,7 +189,7 @@ echo "$*" >> "$F/calls.log"
 if [ -n "$CLAUDECODE$CLAUDE_CODE_CHILD_SESSION$CLAUDE_CODE_SESSION_ID" ]; then echo "$1" >> "$F/marked.log"; fi
 if [ "$1" = run ] && [ -n "$CMOD_MOD$CMOD_PROGRAM$CMOD_DATA$CMOD_CACHE" ]; then echo "$*" >> "$F/identity.log"; fi
 entry() {
-  perl -MJSON::PP -MPOSIX=strftime -e 'my ($kind, $session, $text) = @ARGV; my $at = strftime("%Y-%m-%dT%H:%M:%S.000Z", gmtime); print encode_json($kind eq "codex" ? { timestamp => $at, type => "event_msg", payload => { type => "user_message", message => $text } } : $kind eq "enqueue" ? { type => "queue-operation", operation => "enqueue", timestamp => $at, sessionId => $session, content => $text } : { type => "user", isSidechain => JSON::PP::false, sessionId => $session, timestamp => $at, message => { role => "user", content => $text } }), "\\n"' "$@"
+  ${STANDIN_SH} entry "$@"
 }
 land() {
   read -r owner pid cwd < "$F/terminals/$1"
@@ -361,7 +316,6 @@ export async function machineFor(relay: MemoryRelay, device: Device, person: Rec
   mkdirSync(join(home, '.claude', 'sessions'), { recursive: true })
   mkdirSync(join(home, '.claude', 'projects'), { recursive: true })
   script(join(folder, 'bin', 'hc'), fakeHc(folder))
-  script(join(folder, 'bin', 'cmod-sessions.pl'), CMOD_SESSIONS_PL)
   const env = {
     PATH: `${join(folder, 'bin')}:${process.env['PATH'] ?? ''}`,
     HOME: home,
@@ -590,7 +544,7 @@ export const metadataLine = (fields: object): string =>
 export const metadataOn = (machine: { readonly env: Record<string, string> }): string => {
   const log = join(temporaryFolder(), 'metadata.log')
   const cmod = join(machine.env['XDG_DATA_HOME'] ?? '', 'cmod', 'programs', 'cmod')
-  const update = `echo "$*" >> '${log}'; perl -MJSON::PP -e 'my $v = JSON::PP->new->allow_nonref->decode($ARGV[0] =~ s/^anyhost=//r); print encode_json({ type => "system", subtype => "informational", content => "<cmod_session_metadata>" . encode_json({ harness => "claude-code", isHeadless => JSON::PP::false, metadata => (defined $v ? { anyhost => $v } : {}) }) . "</cmod_session_metadata>" }), "\\n"' "$5" >> "$(find "$CLAUDE_CONFIG_DIR/projects" -name "$3.jsonl" | head -n 1)"`
+  const update = `echo "$*" >> '${log}'; ${STANDIN_SH} metadata "$5" >> "$(find "$CLAUDE_CONFIG_DIR/projects" -name "$3.jsonl" | head -n 1)"`
   writeFileSync(cmod, readFileSync(cmod, 'utf8').replace(UNKNOWN_CMOD_COMMAND, `"sessions update "*) ${update} ;;\n  ${UNKNOWN_CMOD_COMMAND}`))
   return log
 }

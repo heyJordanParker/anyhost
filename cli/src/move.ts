@@ -21,6 +21,7 @@ const IDLE_SETTLES_MS = 2000
 const CONNECTED_MS = 10_000
 const TELL_MS = Number(process.env['ANYHOST_TELL_MS'] ?? 25_000)
 const TOLD_LANDS_MS = Number(process.env['ANYHOST_TOLD_LANDS_MS'] ?? 10_000)
+const STOPS_MS = Number(process.env['ANYHOST_STOPS_MS'] ?? 60_000)
 const PROMPT_LINE = /^[\s│]*[❯›>](\s|$)/
 const PASTED = /\[Pasted (text #\d+|Content \d+ chars)/
 const LIST_MS = 5000
@@ -423,7 +424,7 @@ async function heldOf(capture: Capture, asked: string): Promise<{ readonly sessi
   return { session, holder: held.get(session) }
 }
 
-export type Tell = { readonly text: string; readonly keys: readonly string[]; readonly lines: number; readonly sender: string; readonly messages?: number; readonly skip?: number; readonly sleep?: boolean; readonly mail?: Mail }
+export type Tell = { readonly text: string; readonly keys: readonly string[]; readonly lines: number; readonly sender: string; readonly messages?: number; readonly skip?: number; readonly sleep?: boolean; readonly restart?: boolean; readonly mail?: Mail }
 export type Told = { readonly machine: string; readonly session: string; readonly status: AgentStatus; readonly screen: string; readonly messages?: readonly Message[]; readonly terminal?: string; readonly mailed?: Mailed }
 
 async function newestOf(paths: readonly string[]): Promise<string | undefined> {
@@ -607,13 +608,19 @@ async function tellHere(capture: Capture, session: string, told: Tell, here: Mov
   const holder = journalOf(db, session)?.holder ?? ''
   if (holder !== '') throw new Error(`${id} continues on ${holder}.`)
   if ((told.messages ?? 0) > 0) return { status: await activityOf(here, session), screen: '', messages: await messagesHere(capture, session, told.messages ?? 0, told.skip ?? 0) }
-  if (told.sleep === true) {
-    if ((journalOf(db, session)?.tool ?? 'claude') !== 'claude') throw new Error(`anyhost puts Claude Code sessions to sleep, and ${id} is a Codex session.`)
+  if (told.sleep === true || told.restart === true) {
+    const doing = told.restart === true ? 'restart' : 'put to sleep'
+    if ((journalOf(db, session)?.tool ?? 'claude') !== 'claude') throw new Error(`anyhost can ${doing} only Claude Code sessions, and ${id} is a Codex session.`)
     const running = await runnerHere(capture, session, here)
-    if (running !== undefined)
-      void untilSettledIdle(session)
-        .then(async () => cmod(['sessions', (await runningOf(here, session))?.process.isOwned === false ? 'end' : 'release', session]))
-        .catch((error: unknown) => console.error(`${stamp()} anyhost could not put ${id} to sleep: ${reasonOf(error)}`))
+    const stop = async (): Promise<void> => {
+      if (running === undefined) return
+      await untilSettledIdle(session)
+      await cmod(['sessions', (await runningOf(here, session))?.process.isOwned === false ? 'end' : 'release', session])
+      if (told.restart === true && !(await waitFor(session, ['ended'], { timeoutMs: STOPS_MS }))) throw new Error(`its Claude Code still runs ${STOPS_MS / 1000} s after cmod stopped it.`)
+    }
+    void stop()
+      .then(async () => void (told.restart === true && (await openHere(capture, session, here))))
+      .catch((error: unknown) => console.error(`${stamp()} anyhost could not ${doing} ${id}: ${reasonOf(error)}`))
     return { status: await activityOf(here, session), screen: running === undefined ? '' : await readTerminal(running, 0) }
   }
   if (told.mail !== undefined) {

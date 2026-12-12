@@ -35,7 +35,7 @@ const projectOf = ({ repo }: Agent, names: Readonly<Record<string, string>>): st
 const GONE = new Set(['archived', 'deleted', 'purged'])
 
 export function agentTools(mod: Mod<AnyhostState>) {
-  const tell = (agent: string, told: { readonly text?: string; readonly keys?: readonly string[]; readonly lines?: number; readonly messages?: number; readonly skip?: number; readonly sleep?: boolean }): Promise<Told> =>
+  const tell = (agent: string, told: { readonly text?: string; readonly keys?: readonly string[]; readonly lines?: number; readonly messages?: number; readonly skip?: number; readonly sleep?: boolean; readonly restart?: boolean }): Promise<Told> =>
     askProgram<Told>(mod, '/agents/tell', { session: agent, ...told })
   const listNow = (): Promise<{ readonly agents: readonly Agent[]; readonly projectNames: Readonly<Record<string, string>> }> => askProgram(mod, '/agents')
   const agentsNow = async (): Promise<readonly Agent[]> => (await listNow()).agents
@@ -172,6 +172,16 @@ export function agentTools(mod: Mod<AnyhostState>) {
       execute: async ({ agent }) => {
         const told = await tell(agent, { sleep: true })
         return `${told.session.slice(0, 8)} on ${told.machine} goes to sleep once its turn ends. It is ${told.status} now.`
+      },
+    }),
+    tool({
+      name: 'restart_agent',
+      description:
+        "Restart an agent wherever it runs: once its turn ends, its Claude Code stops and starts again in its tab, on that machine's current Claude Code, cmod and anyhost, with its whole conversation. Use it when an agent runs old code or misbehaves.",
+      inputSchema: { type: 'object', properties: { agent: AGENT }, required: ['agent'] },
+      execute: async ({ agent }) => {
+        const told = await tell(agent, { restart: true })
+        return `${told.session.slice(0, 8)} on ${told.machine} restarts once its turn ends. It is ${told.status} now.`
       },
     }),
     tool({

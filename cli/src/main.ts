@@ -35,6 +35,7 @@ const USAGE = `anyhost ${plugin.version} keeps every Claude Code and Codex sessi
                                      print the last messages of a session's conversation, wherever it is held, running or not;
                                      --skip leaves out that many of the newest, to page back through its history
   anyhost sleep <session>            end a session's Claude Code through cmod once its turn ends; its tab stays, and a key, a message or an open starts it again
+  anyhost restart <session>          end a session's Claude Code once its turn ends and open it again, on this machine's current Claude Code, cmod and anyhost
   anyhost show <session> [focus|peek|tab|right|down|hide]
                                      show a session's terminal on this machine's Herdr app: focus it, peek at it, in a tab,
                                      beside or below the focused pane, or take its pane away while it runs on
@@ -386,6 +387,12 @@ async function main(argv: string[]): Promise<number> {
     const told = await askProgram<Pick<Told, 'session' | 'machine' | 'status'>>('/agents/tell', { session: rest[0], sleep: true }, PROGRAM_RESTART_MS)
     if (told === undefined) throw noProgram()
     console.log(`${told.session.slice(0, 8)} on ${told.machine} goes to sleep once its turn ends. A message wakes it.`)
+    return 0
+  }
+  if (command === 'restart' && rest.length === 1 && rest[0] !== undefined) {
+    const told = await askProgram<Pick<Told, 'session' | 'machine' | 'status'>>('/agents/tell', { session: rest[0], restart: true }, PROGRAM_RESTART_MS)
+    if (told === undefined) throw noProgram()
+    console.log(`${told.session.slice(0, 8)} on ${told.machine} restarts once its turn ends.`)
     return 0
   }
   if (command === 'shown' && rest[0] !== undefined) {

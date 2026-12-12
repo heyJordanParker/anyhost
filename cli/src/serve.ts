@@ -1421,6 +1421,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     readonly messages?: number
     readonly skip?: number
     readonly sleep?: boolean
+    readonly restart?: boolean
     readonly place?: string
     readonly sender?: string
     readonly apiToken?: string
@@ -1441,7 +1442,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     readonly source?: string
     readonly title?: string
   }
-  const act = async (pathname: string, { id = '', link = '', session = '', machine = '', folder = '', prompt = '', parent = '', model = '', effort = '', text = '', keys = [], lines = 0, messages = 0, skip = 0, sleep = false, place = 'focus', sender = '', apiToken, target = '', archived = true, settled = true, until, pinned = true, settleAfterDays, purgeAfterDays, project = '', name, at = '', changes = [], window = '', terminals: onScreen = [], event = '', source = '', title = '' }: Asked): Promise<Response> => {
+  const act = async (pathname: string, { id = '', link = '', session = '', machine = '', folder = '', prompt = '', parent = '', model = '', effort = '', text = '', keys = [], lines = 0, messages = 0, skip = 0, sleep = false, restart = false, place = 'focus', sender = '', apiToken, target = '', archived = true, settled = true, until, pinned = true, settleAfterDays, purgeAfterDays, project = '', name, at = '', changes = [], window = '', terminals: onScreen = [], event = '', source = '', title = '' }: Asked): Promise<Response> => {
     switch (pathname) {
       case '/connect': {
         if (connecting?.view.is === 'running') return Response.json(connecting.view)
@@ -1573,7 +1574,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           (error: unknown) => failed(400, error),
         )
       case '/agents/tell':
-        return await tell(capture, session, { text, keys, lines, sender, messages, skip, sleep }, mover).then(
+        return await tell(capture, session, { text, keys, lines, sender, messages, skip, sleep, restart }, mover).then(
           (told) => Response.json(told),
           (error: unknown) => failed(400, error),
         )

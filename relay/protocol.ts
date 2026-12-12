@@ -106,7 +106,7 @@ export type Welcome = Health & { readonly t: 'welcome'; readonly device: DeviceR
 export type Claimed = { readonly t: 'claimed'; readonly changed: number; readonly session: string; readonly device: string; readonly wanted: string; readonly spec?: Readonly<Record<string, unknown>>; readonly error?: string }
 
 export type Routed =
-  | { readonly t: 'tell'; readonly id: string; readonly to: string; readonly session: string; readonly text: string; readonly keys: readonly string[]; readonly lines: number; readonly sender: string; readonly messages?: number; readonly skip?: number; readonly sleep?: boolean; readonly mail?: Mail }
+  | { readonly t: 'tell'; readonly id: string; readonly to: string; readonly session: string; readonly text: string; readonly keys: readonly string[]; readonly lines: number; readonly sender: string; readonly messages?: number; readonly skip?: number; readonly sleep?: boolean; readonly restart?: boolean; readonly mail?: Mail }
   | { readonly t: 'told'; readonly id: string; readonly to: string; readonly status: AgentStatus; readonly screen: string; readonly messages?: readonly Message[]; readonly terminal?: string; readonly mailed?: Mailed }
   | { readonly t: 'told'; readonly id: string; readonly to: string; readonly error: string }
   | { readonly t: 'fork'; readonly id: string; readonly to: string; readonly session: string; readonly message: string }

@@ -5,7 +5,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { startOf } from '../src/claude.ts'
 import { memoryRelay, until } from './memory.ts'
-import { anyhostOn, cmodServeOf, coreEvent, coreSays, decoder, hookOn, LAPTOP, logOf, machineFor, metadataLine, OTHER_SESSION, postTo, runningOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, temporaryFolder, terminalIn, withCmod } from './program.ts'
+import { anyhostOn, cmodServeOf, coreEvent, coreSays, decoder, hookOn, LAPTOP, logOf, machineFor, metadataLine, OTHER_SESSION, postTo, runningOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, STANDIN, temporaryFolder, terminalIn, watchList, withCmod } from './program.ts'
 
 const SHELL = ['/bin/zsh', '-l']
 const CLAUDE = ['claude']
@@ -94,6 +94,24 @@ test('Sleep releases a session through cmod, which ends its Claude Code, and the
   expect((await sharedIn(relay)).archived?.[SESSION]).toBeUndefined()
 }, 60_000)
 
+test('Restart releases a session through cmod and opens it again in a fresh Claude Code', async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const cwd = transcriptIn(laptop)
+  const { copy, terminal } = runnerIn(laptop, 't0', SESSION, 'idle')
+  coreSays(laptop.folder, { seq: 1, terminals: [terminal] })
+  await serveOn(laptop.env)
+  await hookOn(laptop.socket, 'started', cwd)
+  const sessionCalls = (): string[] => logOf(laptop.folder, 'cmod.log').filter((call) => call.endsWith(` ${SESSION}`))
+
+  const restarted = await postTo(laptop.socket, '/agents/tell', { session: SESSION, restart: true })
+  await copy.exited
+  await watchList(laptop.socket, () => sessionCalls().includes(`sessions open ${SESSION}`))
+
+  expect(restarted.status).toBe(200)
+  expect(sessionCalls()).toEqual([`sessions release ${SESSION}`, `sessions open ${SESSION}`])
+}, 60_000)
+
 test("after a herdr-core restart gives a session's kept terminal a shell, the shell attaches to the session through cmod, so its tab and split stay, once", async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
@@ -158,7 +176,7 @@ test('a Codex started in a terminal is labelled with the session of the rollout 
   const laptop = await machineFor(relay, LAPTOP)
   const rollout = join(temporaryFolder(), `rollout-2026-11-16T12-00-00-${THIRD_SESSION}.jsonl`)
   writeFileSync(rollout, '')
-  const codex = spawnForTest(['perl', '-e', 'open(my $f, ">>", $ARGV[0]) or die; $f->autoflush(1); print $f "{}\\n"; sleep 600', rollout])
+  const codex = spawnForTest([...STANDIN, 'hold', rollout])
   coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t0', SHELL, {})] })
   await serveOn(laptop.env)
   await until(() => relay.isConnected(LAPTOP.id), 'the laptop connecting')

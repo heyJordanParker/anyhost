@@ -2473,6 +2473,7 @@ export default class Anyhost extends View {
     if (asked.action === "present") return this.present(cx, r, asked.shape);
     if (asked.action === "peek") return this.peek(r);
     if (asked.action === "sleep") return r.session.status && enqueue({ run: [{ args: ["sleep", r.key], timeout: LONG_MS }], failed: "anyhost could not put it to sleep" });
+    if (asked.action === "restart") return r.session.status && enqueue({ run: [{ args: ["restart", r.key], timeout: LONG_MS }], failed: "anyhost could not restart it" });
     if (asked.action === "pin") return this.togglePin(cx, r);
     if (asked.action === "settle") return this.toggleSettle(cx, r);
     if (asked.action === "snooze") return this.snooze(cx, r, asked.until ?? null);
@@ -4645,7 +4646,7 @@ export default class Anyhost extends View {
       [
         ...(p.isChild ? [{ id: "promote", icon: `${OWN}/app-window`, label: "Make it an agent", ask: { action: "present", shape: "tab" } }] : []),
         { id: "peek", icon: `${OWN}/eye`, label: "Peek", ask: { action: "peek" } },
-        ...(p.canSleep ? [{ id: "sleep", icon: `${OWN}/moon`, label: "Sleep", ask: { action: "sleep" } }] : []),
+        ...(p.canSleep ? [{ id: "sleep", icon: `${OWN}/moon`, label: "Sleep", ask: { action: "sleep" } }, { id: "restart", icon: `${OWN}/rotate-ccw`, label: "Restart", ask: { action: "restart" } }] : []),
         ...(!w ? [{ id: "start-here", icon: "square-pen", label: "New session in its folder", ask: { action: "startHere" } }] : []),
       ],
       p.archived || p.deleted
