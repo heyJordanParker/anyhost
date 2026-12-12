@@ -153,7 +153,12 @@ async function stopRun(here: MoveHere, running: Running, stop: () => Promise<unk
   await stop()
 }
 
-const releaseRun = (here: MoveHere, running: Running): Promise<void> => stopRun(here, running, () => cmod(['sessions', running.process.isOwned ? 'release' : 'end', running.id]))
+const releaseRun = (here: MoveHere, running: Running): Promise<void> =>
+  stopRun(here, running, () =>
+    cmod(['sessions', running.process.isOwned ? 'release' : 'end', running.id]).catch(async (error: unknown) => {
+      if ((await runningOf(here, running.id))?.process.id === running.process.id) throw error
+    }),
+  )
 
 async function stopHere(here: MoveHere, session: string, message = ''): Promise<void> {
   unpause(session)
