@@ -26,6 +26,7 @@ function moverOf(capture: Capture): MoveHere {
     problems: failTest,
     checkouts: '',
     opening: new Map(),
+    stopping: new Map(),
     running: async () => [],
     shown: () => NOTHING_SHOWN,
     onRunningChange: () => () => undefined,

@@ -589,6 +589,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     readRunning().then((found) => {
       const isSame = isRunningRead && Bun.deepEquals(found, runningNow)
       runningNow = found
+      for (const [session, stopped] of mover.stopping) if (found.some(({ id, process }) => id === session && process.id !== stopped)) mover.stopping.delete(session)
       isRunningRead = true
       if (isSame) runningRead()
       else runningChanged()
@@ -639,6 +640,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     shown: shownNow,
     onRunningChange,
     opening: new Map(),
+    stopping: new Map(),
     onStatusElsewhere: (machine, session, status) => {
       const kept = othersStatuses.get(machine)?.shown ?? NOTHING_SHOWN
       const { statuses, since, background } = kept
@@ -785,6 +787,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       if (codex !== undefined) tabs.push([address, codex, terminal.foreground.pid])
     }
     for (const [address, session, pid] of tabs) {
+      if (mover.stopping.has(session)) continue
       const run = `${session}\0${pid ?? ''}`
       if (sessionIn(address) === session || labelledAs.get(address) === run) continue
       await label(address, SESSION_LABEL, session)
@@ -832,7 +835,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   const isClosedByPerson = (terminal: Terminal | undefined): boolean => terminal !== undefined && isTab(terminal) && (terminal.reason === 'killed' || (terminal.reason === 'exited' && terminal.exitCode === 0))
   const archiveClosed = (change: TerminalChange): void => {
     const session = sessionIn(change.address)
-    if ((change.type !== 'finished' && change.type !== 'lost') || !isHere(change.address) || session === '' || !isClosedByPerson(terminals.get(change.address))) return
+    if ((change.type !== 'finished' && change.type !== 'lost') || !isHere(change.address) || session === '' || mover.stopping.has(session) || !isClosedByPerson(terminals.get(change.address))) return
     void settle('closed', async () => {
       await archiveSession(session, true)
       sessionsChanged()

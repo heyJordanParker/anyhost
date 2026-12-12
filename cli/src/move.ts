@@ -42,6 +42,7 @@ export type MoveHere = {
   readonly runnerNow: (session: string, waitMs?: number) => Promise<string | undefined>
   readonly tabOf: (session: string, open: () => Promise<string>) => Promise<string>
   readonly mail: (session: string, text: string, mail: Mail) => Promise<Mailed>
+  readonly stopping: Map<string, string>
 }
 
 type Reply = Extract<Routed, { readonly t: 'told' | 'listed' | 'forked' }>
@@ -146,17 +147,18 @@ export const pausedSessions = (): string[] => {
   }
 }
 
-async function stopRun(running: Running, stop: () => Promise<unknown>): Promise<void> {
+async function stopRun(here: MoveHere, running: Running, stop: () => Promise<unknown>): Promise<void> {
+  here.stopping.set(running.id, running.process.id)
   if (running.process.runner.kind === 'terminal') await label(running.process.runner.terminal, SESSION_LABEL, '')
   await stop()
 }
 
-const releaseRun = (running: Running): Promise<void> => stopRun(running, () => cmod(['sessions', running.process.isOwned ? 'release' : 'end', running.id]))
+const releaseRun = (here: MoveHere, running: Running): Promise<void> => stopRun(here, running, () => cmod(['sessions', running.process.isOwned ? 'release' : 'end', running.id]))
 
 async function stopHere(here: MoveHere, session: string, message = ''): Promise<void> {
   unpause(session)
   const running = await runningOf(here, session)
-  if (running !== undefined) await stopRun(running, () => endSession(session, message))
+  if (running !== undefined) await stopRun(here, running, () => endSession(session, message))
 }
 
 async function endOnceIdle(here: MoveHere, session: string, signal?: AbortSignal): Promise<void> {
@@ -168,7 +170,7 @@ async function endOnceIdle(here: MoveHere, session: string, signal?: AbortSignal
       signal?.throwIfAborted()
       continue
     }
-    await releaseRun(running)
+    await releaseRun(here, running)
     if ((await waitFor(session, ['ended', 'running', 'waiting'], signal === undefined ? {} : { signal }))?.process === undefined) return
   }
 }
@@ -178,7 +180,7 @@ async function pauseHere(here: MoveHere, session: string): Promise<boolean> {
   if (running === undefined) return true
   await mkdir(pausedFolder(), { recursive: true })
   await writeFile(pausedFile(session), '')
-  await releaseRun(running)
+  await releaseRun(here, running)
   if ((await waitFor(session, ['ended', 'running', 'waiting']))?.process === undefined) return true
   unpause(session)
   return false

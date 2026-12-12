@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.4] - 2026-12-13
+
+### Fixed
+- Restart, Sleep and a move never archive a session whose own tab cmod closes as it stops it. 0.19.1 took the session off the tab, but anyhost put it back before cmod closed the tab.
+
 ## [0.19.3] - 2026-12-12
 
 ### Fixed

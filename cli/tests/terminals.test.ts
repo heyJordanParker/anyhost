@@ -94,23 +94,26 @@ test('Sleep releases a session through cmod, which ends its Claude Code, and the
   expect((await sharedIn(relay)).archived?.[SESSION]).toBeUndefined()
 }, 60_000)
 
-test('Restart of a session that runs in its own tab, as an older anyhost started them, takes the tab off the session before cmod ends it, so its closing archives nothing', async () => {
+test('Restart of a session that runs in a tab of its own, as an older anyhost started them, archives nothing when cmod kills the tab, while a tab the person closes still archives its session', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   const cwd = transcriptIn(laptop)
   const copy = claudeIn(laptop, 't0', SESSION, 'idle')
   writeFileSync(join(laptop.folder, 'cmod.unowned'), `${SESSION}\n`)
   writeFileSync(join(laptop.folder, 'cmod.runners'), `${SESSION} t0\n`)
-  coreSays(laptop.folder, { seq: 1, terminals: [{ ...terminalIn('t0', CLAUDE, { 'anyhost.session': SESSION }), pid: copy.pid, foreground: { argv: CLAUDE, pid: copy.pid } }] })
+  const own = { ...terminalIn('t0', SHELL, { 'anyhost.session': SESSION }, CLAUDE), pid: copy.pid, foreground: { argv: CLAUDE, pid: copy.pid } }
+  coreSays(laptop.folder, { seq: 1, terminals: [own, terminalIn('t2', SHELL, { 'anyhost.session': OTHER_SESSION }, CLAUDE)] })
   await serveOn(laptop.env)
   await hookOn(laptop.socket, 'started', cwd)
 
   const restarted = await postTo(laptop.socket, '/agents/tell', { session: SESSION, restart: true })
   await copy.exited
+  coreSays(laptop.folder, coreEvent('labels', 't0', { labels: { 'anyhost.session': SESSION } }), coreEvent('finished', 't0', { exit_code: null, finished_ms: Date.now(), reason: 'killed', signal: 1 }), coreEvent('finished', 't2', { exit_code: null, finished_ms: Date.now(), reason: 'killed', signal: 1 }))
+  await watchList(laptop.socket, async () => (await sharedIn(relay)).archived?.[OTHER_SESSION]?.archived === true)
   await watchList(laptop.socket, () => logOf(laptop.folder, 'cmod.log').includes(`sessions open ${SESSION}`))
 
   expect(restarted.status).toBe(200)
-  expect(logOf(laptop.folder, 'calls.log')).toContain(`label t0 anyhost.session=`)
+  expect((await sharedIn(relay)).archived?.[SESSION]).toBeUndefined()
   expect(logOf(laptop.folder, 'cmod.log').filter((call) => call.endsWith(` ${SESSION}`))).toEqual([`sessions end ${SESSION}`, `sessions open ${SESSION}`])
 }, 60_000)
 
