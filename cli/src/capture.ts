@@ -661,7 +661,7 @@ function rememberFiles(db: Database, session: string, paths: Iterable<string>): 
   for (const path of paths) db.query('insert or ignore into files (session, path) values (?, ?)').run(session, path)
 }
 
-function saveFile(db: Database, file: FileState): void {
+export function saveFile(db: Database, file: FileState): void {
   db.query(
     `insert into files (session, path, journal_size, local_size, tail, sha256, mtime) values (?, ?, ?, ?, ?, ?, ?)
      on conflict (session, path) do update set journal_size = excluded.journal_size, local_size = excluded.local_size,
@@ -1728,6 +1728,7 @@ async function fileStatesOf(capture: Capture, writers: Writers, folder: string, 
   const replay = new Replay(folder, (header) => fileKeyOf(writers, header), (base) => downloadBase(capture.relay, basesOf(capture.db), base), read)
   for await (const bytes of parts) await replay.push(bytes)
   replay.close()
+  await replay.fillAll()
   const states = new Map<string, string>()
   const stateOf = async (staged: string): Promise<string> => {
     const hasher = new Bun.CryptoHasher('sha256')

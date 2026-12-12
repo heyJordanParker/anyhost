@@ -4,7 +4,7 @@ import { appendFile, mkdir, mkdtemp, open, readdir, rename, rm, stat, writeFile 
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import type * as Protocol from '../../relay/protocol.ts'
-import { basesOf, checkoutOf, checkoutOfEntry, continueJournal, isCodePart, journalOf, journalPrefix, linesOf, recordForkStarts, recordSource, recordSummary, sha256, stopJournal, tailOf, workingFolderOf, writeIndex, type Capture, type FileState, type IndexedSession, type RecordHeader } from './capture.ts'
+import { basesOf, checkoutOf, checkoutOfEntry, continueJournal, isCodePart, journalOf, journalPrefix, linesOf, recordForkStarts, recordSource, recordSummary, saveFile, sha256, stopJournal, tailOf, workingFolderOf, writeIndex, type Capture, type FileState, type IndexedSession, type RecordHeader } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim } from './claims.ts'
 import { cloneRemote } from './code.ts'
 import { boardData, cmod, cmodPath, dataFolders, devicesOf, runningHere, type MachineRoots } from './device.ts'
@@ -13,6 +13,7 @@ import { downloadJournal, indexesOf, listSessions, titleOfPrompt, type ListedSes
 import { codexState, filesUnder, FORK_VERSION, forkedTranscript, historyOf, lastMessageIn, linesFiles, ownerOf, type Tool } from './transcript.ts'
 
 const NOTHING = new Uint8Array()
+const SUMMARIZED = 'summarized.jsonl'
 const VIEW_PIECE_BYTES = 4 * 2 ** 20
 
 export const repoSlug = (remote: string): string =>
@@ -167,7 +168,7 @@ function placeCodexRow(path: string, placed: Uint8Array): void {
   }
 }
 
-async function placeFile(session: string, file: ReplayedFile, writers: Writers, here: Roots): Promise<FileState> {
+async function placeFile(session: string, file: ReplayedFile, writers: Writers, here: Roots, writeTo?: (path: string) => string): Promise<FileState> {
   const path = relocate(NOTHING, file.last.path, writers.rootsOf(file.last), here).path
   const lines = linesFiles(here).get(path)
   const known = { journalSize: file.size, mtime: 0 }
@@ -180,8 +181,9 @@ async function placeFile(session: string, file: ReplayedFile, writers: Writers, 
     const local = lines === undefined ? placed : linesOf(await Bun.file(path).text(), lines.lines, session)
     return { session, path, ...known, localSize: local.length, tail: tailOf(local), sha256: sha256(local) }
   }
+  const written = writeTo?.(path) ?? path
   await mkdir(dirname(path), { recursive: true })
-  const handle = await open(path, 'w')
+  const handle = await open(written, 'w')
   const hasher = new Bun.CryptoHasher('sha256')
   let size = 0
   let tail: Uint8Array = NOTHING
@@ -195,7 +197,7 @@ async function placeFile(session: string, file: ReplayedFile, writers: Writers, 
   } finally {
     await handle.close()
   }
-  return { session, path, ...known, localSize: size, tail: Uint8Array.from(tail), sha256: hasher.digest('hex'), mtime: (await stat(path)).mtimeMs }
+  return { session, path, ...known, localSize: size, tail: Uint8Array.from(tail), sha256: hasher.digest('hex'), mtime: (await stat(written)).mtimeMs }
 }
 
 type LocalTranscript = { readonly path: string; readonly bytes: Uint8Array }
@@ -260,7 +262,7 @@ export async function resumeHere(capture: Capture, id: string, options: { take: 
   return { tool: session.tool, cwd: restored }
 }
 
-export async function restore(capture: Capture, id: string, options: { take: boolean; if?: Protocol.TakeCondition; checkouts?: string; isMove?: boolean }): Promise<{ session: ListedSession; cwd: string }> {
+export async function restore(capture: Capture, id: string, options: { take: boolean; if?: Protocol.TakeCondition; checkouts?: string; isMove?: boolean }): Promise<{ session: ListedSession; cwd: string; later: Promise<void> }> {
   const { relay, db, roots } = capture
   const devices = await devicesOf(relay)
   const [indexes, claims] = await Promise.all([indexesOf(relay, devices.keys()), claimsOf(relay, id)])
@@ -277,10 +279,13 @@ export async function restore(capture: Capture, id: string, options: { take: boo
   const provisional: Roots = { ...roots, checkout: checkoutOfEntry({ ...session, cwd: folder }, roots.home) }
   const staging = join(dirname(db.filename), 'restore', id)
   await rm(staging, { recursive: true, force: true })
-  const replayed = await downloadJournal(relay, id, staging, relocatedTo(rootsOf, provisional), basesOf(db))
+  const isSummarized = (path: string): boolean => basename(path) === SUMMARIZED && basename(dirname(path)) === id
+  const replayed = await downloadJournal(relay, id, staging, relocatedTo(rootsOf, provisional), basesOf(db), isSummarized)
   const writers: Writers = { rootsOf, tracked: await trackedFilesOf(replayed, id) }
   const jobs = `${join(roots.claudeHome, 'jobs')}/`
-  const files = [...replayed.files].filter(([path]) => !path.startsWith(jobs))
+  const kept = [...replayed.files].filter(([path]) => !path.startsWith(jobs))
+  const files = kept.filter(([path]) => !isSummarized(path))
+  const summarized = kept.filter(([path]) => isSummarized(path))
   const deleted = [...replayed.deleted].filter((path) => !path.startsWith(jobs))
   for (const [path, file] of files) if (!linesFiles(roots).has(path)) await checkFile(file, writers)
   const code = [...replayed.code.values()].at(-1)
@@ -306,10 +311,10 @@ export async function restore(capture: Capture, id: string, options: { take: boo
     await rm(path, { force: true })
     placed.push({ session: id, path, journalSize: 0, localSize: 0, tail: NOTHING, sha256: '', mtime: 0 })
   }
-  const kept = new Set(placed.map(({ path }) => path))
+  const placedPaths = new Set(placed.map(({ path }) => path))
   const left = db.query<{ path: string }, [string]>('select path from files where session = ?').all(id).map(({ path }) => path).filter((path) => {
     const owner = ownerOf(path, roots)
-    return !kept.has(path) && owner !== undefined && 'session' in owner && owner.session === id
+    return !placedPaths.has(path) && !isSummarized(path) && owner !== undefined && 'session' in owner && owner.session === id
   })
   continueJournal(db, { session: id, tool: session.tool, end: replayed.end, sealed: replayed.sealedEnd }, placed)
   for (const path of left) await rm(path, { force: true })
@@ -323,8 +328,19 @@ export async function restore(capture: Capture, id: string, options: { take: boo
   await recordSummary(capture, id, session.tool, [restoredText], replayed.end, session.lastActivity)
   recordSource(db, id, session.source)
   await writeIndex(capture)
-  await rm(staging, { recursive: true, force: true })
-  return { session, cwd }
+  const placeSummarized = async (): Promise<void> => {
+    for (const [path, file] of summarized) {
+      await replayed.fill(path)
+      await checkFile(file, writers)
+      const state = await placeFile(id, file, writers, here, (final) => join(dirname(final), `.${basename(final)}.anyhost`))
+      saveFile(db, state)
+      await rename(join(dirname(state.path), `.${basename(state.path)}.anyhost`), state.path)
+    }
+  }
+  const later = placeSummarized()
+    .catch((error: unknown) => console.error(`${new Date().toISOString()} anyhost placed ${id} without the history its last compaction summarized: ${error instanceof Error ? error.message : String(error)}`))
+    .finally(() => rm(staging, { recursive: true, force: true }))
+  return { session, cwd, later }
 }
 
 export async function restoreData(capture: Capture, mod: string, from: string): Promise<{ readonly folder: string; readonly files: number }> {

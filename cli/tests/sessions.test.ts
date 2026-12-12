@@ -576,3 +576,35 @@ test('a change of an op the program does not know, as an older pane sends, is re
   await expect(refused).rejects.toThrow('anyhost changes nothing, as it knows no change called labelSession.')
   expect((await sharedOf(capture.relay)).tags).toEqual({ bug: { name: 'Bug', color: 'red' } })
 })
+
+test("a restore opens a session's transcript before the history its last compaction summarized, and fetches no chunk of a transcript a later rewrite replaced", async () => {
+  const relay = await memoryRelay()
+  const session = 'aaaaaaaa-0000-0000-0000-000000000002'
+  const { roots, capture } = captureOn(mac, relay)
+  const transcript = join(roots.home, '.claude', 'projects', '-work', `${session}.jsonl`)
+  const summarized = join(dirname(transcript), session, 'summarized.jsonl')
+  const turn = (at: number): string => `{"type":"user","uuid":"${crypto.randomUUID()}","message":{"role":"user","content":"Step ${at} ${'of the migration '.repeat(20)}"},"sessionId":"${session}"}\n`
+  const history = Array.from({ length: 8000 }, (_, at) => turn(at)).join('')
+  const kept = (home: string): string => `{"type":"system","subtype":"compact_boundary","cwd":"${home}/work","sessionId":"${session}"}\n`
+  mkdirSync(join(dirname(transcript), session), { recursive: true })
+  mkdirSync(join(roots.home, 'work'))
+  writeFileSync(transcript, history)
+  await uploadFiles(capture, session, transcript)
+  writeFileSync(summarized, history)
+  writeFileSync(transcript, kept(roots.home))
+  await uploadFiles(capture, session, transcript, summarized)
+  await writeIndex(capture)
+  const restorer = captureOn(server, relay)
+  const chunkGets = (): number => relay.requests.flat().filter((op) => op.op === 'get' && op.key.startsWith('chunks/')).length
+  relay.requests.length = 0
+
+  const { later } = await restore(restorer.capture, session, { take: true })
+  const placedFirst = { transcript: readFileSync(join(restorer.roots.home, '.claude', 'projects', '-work', `${session}.jsonl`), 'utf8'), chunkGets: chunkGets() }
+  await later
+
+  const placed = join(restorer.roots.home, '.claude', 'projects', '-work', session, 'summarized.jsonl')
+  expect(placedFirst).toEqual({ transcript: kept(restorer.roots.home), chunkGets: 0 })
+  expect(readFileSync(placed, 'utf8')).toBe(history)
+  expect(restorer.capture.db.query<{ local_size: number }, [string]>('select local_size from files where path = ?').get(placed)?.local_size).toBe(history.length)
+  expect(chunkGets()).toBe(new Set(relay.requests.flat().flatMap((op) => (op.op === 'get' && op.key.startsWith('chunks/') ? [op.key] : []))).size)
+})

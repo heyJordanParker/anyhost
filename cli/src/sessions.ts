@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { Metadata } from '@cmodjs/core/records.js'
 import type * as Protocol from '../../relay/protocol.ts'
 import { NOTHING_SHOWN, type Shown } from './activity.ts'
-import { bytesOfChunks, indexedIn, chainOf, chunkReader, chunksIn, decompressDelta, downloadBase, framesOf, journalPrefix, ownIndex, type Capture, type ChunkReader, type IndexedSession, type RecordHeader } from './capture.ts'
+import { bytesOfChunks, indexedIn, chainOf, chunkReader, chunksIn, decompressDelta, downloadBase, framesOf, journalPrefix, ownIndex, type Capture, type ChunkList, type ChunkReader, type IndexedSession, type RecordHeader } from './capture.ts'
 import { devicesOf } from './device.ts'
 import { isTemporary } from './transcript.ts'
 import type { Read, Relay } from './relay.ts'
@@ -19,7 +19,9 @@ export type Replayed = {
   readonly code: ReadonlyMap<string, { readonly header: RecordHeader; readonly bytes: Uint8Array }>
   readonly end: number
   readonly sealedEnd: number
+  readonly fill: (path: string) => Promise<void>
 }
+type Deferred = { readonly at: number; readonly to: number; readonly chunks: ChunkList }
 
 export const indexKeyOf = (device: string): string => `sessions/${device}/index.json`
 
@@ -226,6 +228,7 @@ export class Replay {
   private pending = new Uint8Array()
   private current: { readonly header: RecordHeader; readonly file: string; left: number; position: number; readonly parts: Uint8Array[]; isTorn: boolean } | undefined
   private readonly bases = new Map<string, Promise<Uint8Array>>()
+  private readonly deferred = new Map<string, Deferred[]>()
   private readonly into: string
   private readonly identify: (header: RecordHeader) => string
   private readonly download: (base: string) => Promise<Uint8Array>
@@ -291,13 +294,19 @@ export class Replay {
   private place(file: string, header: RecordHeader, after: Written['after'], size: number): string {
     this.deleted.delete(file)
     const replaced = this.removed.get(file)
-    if (replaced !== undefined) rmSync(replaced.staged, { force: true })
+    if (replaced !== undefined) {
+      rmSync(replaced.staged, { force: true })
+      this.deferred.delete(replaced.staged)
+    }
     this.removed.delete(file)
     const last: Written = { ...header, after }
     const known = this.files.get(file) ?? { staged: join(this.into, String((this.stagedCount += 1))), size: 0, segments: [], last }
     const fd = openSync(known.staged, known.size === 0 && header.at === 0 ? 'w' : 'r+')
     ftruncateSync(fd, header.at)
     closeSync(fd)
+    const kept = (this.deferred.get(known.staged) ?? []).flatMap((each) => (each.at < header.at ? [{ ...each, to: Math.min(each.to, header.at) }] : []))
+    if (kept.length > 0) this.deferred.set(known.staged, kept)
+    else this.deferred.delete(known.staged)
     const segments = known.segments.flatMap((segment) => (segment.offset >= header.at ? [] : [{ ...segment, size: Math.min(segment.size, header.at - segment.offset) }]))
     this.files.set(file, { staged: known.staged, size: header.at + size, segments: [...segments, { device: header.device, ...(header.checkout === undefined ? {} : { checkout: header.checkout }), path: header.path, offset: header.at, size }], last })
     return known.staged
@@ -335,20 +344,45 @@ export class Replay {
       const fd = openSync(this.place(file, header, header.after, bytes.length), 'r+')
       writeSync(fd, bytes, 0, bytes.length, header.at)
       closeSync(fd)
+    } else if (header.chunks !== undefined && header.fork === undefined) {
+      const size = header.chunks.reduce((total, [, each]) => total + each, 0)
+      const staged = this.place(file, header, header.after, size)
+      this.deferred.set(staged, [...(this.deferred.get(staged) ?? []), { at: header.at, to: header.at + size, chunks: header.chunks }])
     } else if (header.chunks !== undefined) {
-      const derived = header.fork === undefined ? undefined : await bytesOfChunks(this.readChunk, header)
-      const size = derived?.length ?? header.chunks.reduce((total, [, each]) => total + each, 0)
-      const fd = openSync(this.place(file, header, header.after, size), 'r+')
-      try {
-        let at = header.at
-        for await (const bytes of derived === undefined ? chunksIn(this.readChunk, header.chunks) : [derived]) {
-          writeSync(fd, bytes, 0, bytes.length, at)
-          at += bytes.length
-        }
-      } finally {
-        closeSync(fd)
-      }
+      const derived = await bytesOfChunks(this.readChunk, header)
+      const fd = openSync(this.place(file, header, header.after, derived.length), 'r+')
+      writeSync(fd, derived, 0, derived.length, header.at)
+      closeSync(fd)
     }
+  }
+
+  async fill(staged: string): Promise<void> {
+    const deferred = this.deferred.get(staged) ?? []
+    this.deferred.delete(staged)
+    if (deferred.length === 0) return
+    const fd = openSync(staged, 'r+')
+    try {
+      for (const { at, to, chunks } of deferred) {
+        let position = at
+        const needed = chunks.filter(([, size]) => {
+          const starts = position
+          position += size
+          return starts < to
+        })
+        position = at
+        for await (const bytes of chunksIn(this.readChunk, needed)) {
+          const kept = bytes.subarray(0, Math.max(0, to - position))
+          writeSync(fd, kept, 0, kept.length, position)
+          position += bytes.length
+        }
+      }
+    } finally {
+      closeSync(fd)
+    }
+  }
+
+  async fillAll(isLater: (path: string) => boolean = () => false): Promise<void> {
+    for (const [path, { staged }] of [...this.files, ...this.removed]) if (!isLater(path)) await this.fill(staged)
   }
 
   close(): void {
@@ -356,7 +390,7 @@ export class Replay {
   }
 }
 
-export async function downloadJournal(relay: Relay, session: string, into: string, identify: (header: RecordHeader) => string, bases = join(into, 'bases')): Promise<Replayed> {
+export async function downloadJournal(relay: Relay, session: string, into: string, identify: (header: RecordHeader) => string, bases = join(into, 'bases'), isLater: (path: string) => boolean = () => false): Promise<Replayed> {
   const { frames, sealedEnd } = framesOf(session, await relay.list(journalPrefix(session)))
   if (frames[0]?.start !== 0) throw new Error(`The bucket holds no journal of ${session} from byte 0.`)
   mkdirSync(into, { recursive: true })
@@ -367,9 +401,14 @@ export async function downloadJournal(relay: Relay, session: string, into: strin
     end = reached
   }
   replay.close()
+  await replay.fillAll(isLater)
+  const fill = async (path: string): Promise<void> => {
+    const file = replay.files.get(path) ?? replay.removed.get(path)
+    if (file !== undefined) await replay.fill(file.staged)
+  }
   const torn = [...replay.torn.values()].map(({ path }) => path)
   if (torn.length > 0) throw new Error(`The journal of ${session} lost the start of ${torn.join(', ')}, so anyhost restores none of it. The machine that wrote it uploads it again from its start once it runs anyhost 0.11.17.`)
   const isDeleted = [...replay.deleted].some((path) => path.endsWith(`${session}.jsonl`) && !path.includes('/subagents/') && !replay.files.has(`${path}.zst`))
-  if (!isDeleted) return { files: replay.files, deleted: replay.deleted, code: replay.code, end, sealedEnd }
-  return { files: new Map([...replay.files, ...replay.removed]), deleted: new Set(), code: replay.code, end, sealedEnd }
+  if (!isDeleted) return { files: replay.files, deleted: replay.deleted, code: replay.code, end, sealedEnd, fill }
+  return { files: new Map([...replay.files, ...replay.removed]), deleted: new Set(), code: replay.code, end, sealedEnd, fill }
 }
