@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.5] - 2026-12-13
+
+### Fixed
+- Restart opens a session again when cmod ended its Claude Code but reported a task of it that runs on a machine it could not reach.
+
 ## [0.19.4] - 2026-12-13
 
 ### Fixed
