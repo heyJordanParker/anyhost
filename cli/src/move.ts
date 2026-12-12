@@ -8,7 +8,7 @@ import { captureAgainFrom, chainOf, changedFiles, checkoutOf, checkoutOfEntry, f
 import { claimsOf, HeldElsewhere, takeClaim, type Placement } from './claims.ts'
 import { run } from './claude.ts'
 import { cmod, cmodPath, devicesOf, endSession, otherMachine, stateFolder, waitFor, type Running } from './device.ts'
-import { openTerminal, placeTerminal, pressKeys, readTerminal, sendTo, spaceOf, terminalAt } from './hc.ts'
+import { label, openTerminal, placeTerminal, pressKeys, readTerminal, SESSION_LABEL, sendTo, spaceOf, terminalAt } from './hc.ts'
 import { showTerminal, type Place } from './herdr.ts'
 import type { Relay } from './relay.ts'
 import { cloneMissing, keepConflictedCopy, localFolder, restore, titleOf, writeFork } from './resume.ts'
@@ -17,11 +17,9 @@ import { filesOf, lastFolderOf, lastMessageIn, messagesOf, transcriptOf, transcr
 
 const RUNNING_MS = 60_000
 const RUNS = ['starting', 'ready', 'running', 'waiting'] as const
-const IDLE_SETTLES_MS = 2000
 const CONNECTED_MS = 10_000
 const TELL_MS = Number(process.env['ANYHOST_TELL_MS'] ?? 25_000)
 const TOLD_LANDS_MS = Number(process.env['ANYHOST_TOLD_LANDS_MS'] ?? 10_000)
-const STOPS_MS = Number(process.env['ANYHOST_STOPS_MS'] ?? 60_000)
 const PROMPT_LINE = /^[\s│]*[❯›>](\s|$)/
 const PASTED = /\[Pasted (text #\d+|Content \d+ chars)/
 const LIST_MS = 5000
@@ -130,7 +128,7 @@ async function continueHere(capture: Capture, session: string, tool: Tool, here:
 
 const runningOf = async (here: MoveHere, session: string): Promise<Running | undefined> => (await here.running()).find(({ id }) => id === session)
 
-const untilSettledIdle = async (session: string, signal?: AbortSignal): Promise<void> => void (await waitFor(session, ['ready', 'stopped', 'error', 'ended'], { heldMs: IDLE_SETTLES_MS, ...(signal === undefined ? {} : { signal }) }))
+const untilIdle = async (session: string, signal?: AbortSignal): Promise<void> => void (await waitFor(session, ['ready', 'stopped', 'error', 'ended'], signal === undefined ? {} : { signal }))
 
 const pausedFolder = (): string => join(stateFolder(), 'paused')
 const pausedFile = (session: string): string => join(pausedFolder(), `${session}.json`)
@@ -146,9 +144,29 @@ export const pausedSessions = (): string[] => {
   }
 }
 
+async function stopRun(running: Running, stop: () => Promise<unknown>): Promise<void> {
+  if (running.process.runner.kind === 'terminal') await label(running.process.runner.terminal, SESSION_LABEL, '')
+  await stop()
+}
+
+const releaseRun = (running: Running): Promise<void> => stopRun(running, () => cmod(['sessions', running.process.isOwned ? 'release' : 'end', running.id]))
+
 async function stopHere(here: MoveHere, session: string, message = ''): Promise<void> {
   unpause(session)
-  if ((await runningOf(here, session)) !== undefined) await endSession(session, message)
+  const running = await runningOf(here, session)
+  if (running !== undefined) await stopRun(running, () => endSession(session, message))
+}
+
+async function endOnceIdle(here: MoveHere, session: string, signal?: AbortSignal): Promise<void> {
+  for (;;) {
+    await untilIdle(session, signal)
+    signal?.throwIfAborted()
+    const running = await runningOf(here, session)
+    if (running === undefined) return
+    await releaseRun(running)
+    await waitFor(session, ['ended', 'running', 'waiting'], signal === undefined ? {} : { signal })
+    if ((await runningOf(here, session)) === undefined) return
+  }
 }
 
 async function pauseHere(here: MoveHere, session: string): Promise<boolean> {
@@ -156,7 +174,7 @@ async function pauseHere(here: MoveHere, session: string): Promise<boolean> {
   if (running === undefined) return true
   await mkdir(pausedFolder(), { recursive: true })
   await writeFile(pausedFile(session), '')
-  await cmod(['sessions', running.process.isOwned ? 'release' : 'end', session])
+  await releaseRun(running)
   await waitFor(session, ['ended', 'running', 'waiting'])
   if ((await runningOf(here, session)) === undefined) return true
   unpause(session)
@@ -220,13 +238,13 @@ async function drainTo(capture: Capture, session: string, target: DeviceRef, her
   else say('uploading', `Uploading ${id}.`)
   void (async () => {
     if (isBusy) {
-      await untilSettledIdle(session, signal)
+      await untilIdle(session, signal)
       say('uploading', `Uploading ${id}.`)
     }
     const uploading = (isConnected: boolean): void => say('uploading', isConnected ? `Uploading ${id}.` : `Uploading ${id} once the relay at ${relay.url} connects.`)
     await upload(capture, session, tool, here, signal, uploading)
     for (;;) {
-      await untilSettledIdle(session, signal)
+      await untilIdle(session, signal)
       signal.throwIfAborted()
       if (await pauseHere(here, session)) break
     }
@@ -517,7 +535,7 @@ async function placeHere(capture: Capture, session: string, here: MoveHere, isRu
   const id = session.slice(0, 8)
   if ((journalOf(db, session)?.tool ?? 'claude') !== 'claude') throw new Error(`anyhost runs Claude Code sessions in herdr-core, and ${id} is a Codex session.`)
   if (isRunning) {
-    await untilSettledIdle(session)
+    await untilIdle(session)
     await stopHere(here, session)
   }
   const run = await lastRunHere(capture, session)
@@ -612,13 +630,7 @@ async function tellHere(capture: Capture, session: string, told: Tell, here: Mov
     const doing = told.restart === true ? 'restart' : 'put to sleep'
     if ((journalOf(db, session)?.tool ?? 'claude') !== 'claude') throw new Error(`anyhost can ${doing} only Claude Code sessions, and ${id} is a Codex session.`)
     const running = await runnerHere(capture, session, here)
-    const stop = async (): Promise<void> => {
-      if (running === undefined) return
-      await untilSettledIdle(session)
-      await cmod(['sessions', (await runningOf(here, session))?.process.isOwned === false ? 'end' : 'release', session])
-      if (told.restart === true && !(await waitFor(session, ['ended'], { timeoutMs: STOPS_MS }))) throw new Error(`its Claude Code still runs ${STOPS_MS / 1000} s after cmod stopped it.`)
-    }
-    void stop()
+    void (running === undefined ? Promise.resolve() : endOnceIdle(here, session))
       .then(async () => void (told.restart === true && (await openHere(capture, session, here))))
       .catch((error: unknown) => console.error(`${stamp()} anyhost could not ${doing} ${id}: ${reasonOf(error)}`))
     return { status: await activityOf(here, session), screen: running === undefined ? '' : await readTerminal(running, 0) }

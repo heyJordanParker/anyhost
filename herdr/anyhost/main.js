@@ -2473,7 +2473,7 @@ export default class Anyhost extends View {
     if (asked.action === "present") return this.present(cx, r, asked.shape);
     if (asked.action === "peek") return this.peek(r);
     if (asked.action === "sleep") return r.session.status && enqueue({ run: [{ args: ["sleep", r.key], timeout: LONG_MS }], failed: "anyhost could not put it to sleep" });
-    if (asked.action === "restart") return r.session.status && enqueue({ run: [{ args: ["restart", r.key], timeout: LONG_MS }], failed: "anyhost could not restart it" });
+    if (asked.action === "restart") return r.session.status && enqueue({ run: [{ args: ["restart", r.key], timeout: LONG_MS }], failed: "anyhost could not restart it", toast: { title: `Restarting ${r.title.slice(0, 40)}`, body: r.session.status === "working" ? "It restarts once its turn ends." : "", level: "info" } });
     if (asked.action === "pin") return this.togglePin(cx, r);
     if (asked.action === "settle") return this.toggleSettle(cx, r);
     if (asked.action === "snooze") return this.snooze(cx, r, asked.until ?? null);

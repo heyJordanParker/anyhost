@@ -34,6 +34,7 @@ import panelRight from '../../herdr/anyhost/icons/panel-right.svg' with { type: 
 import panelTop from '../../herdr/anyhost/icons/panel-top.svg' with { type: 'text' }
 import pencil from '../../herdr/anyhost/icons/pencil.svg' with { type: 'text' }
 import pictureInPicture from '../../herdr/anyhost/icons/picture-in-picture-2.svg' with { type: 'text' }
+import rotateCcw from '../../herdr/anyhost/icons/rotate-ccw.svg' with { type: 'text' }
 import rows from '../../herdr/anyhost/icons/rows-2.svg' with { type: 'text' }
 import squareStack from '../../herdr/anyhost/icons/square-stack.svg' with { type: 'text' }
 import tag from '../../herdr/anyhost/icons/tag.svg' with { type: 'text' }
@@ -80,6 +81,7 @@ const ICONS: Record<string, string> = {
   'panel-top.svg': panelTop,
   'pencil.svg': pencil,
   'picture-in-picture-2.svg': pictureInPicture,
+  'rotate-ccw.svg': rotateCcw,
   'rows-2.svg': rows,
   'square-stack.svg': squareStack,
   'tag.svg': tag,

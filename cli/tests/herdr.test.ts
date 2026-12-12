@@ -200,3 +200,13 @@ test("an uninstall takes out the pane, the anyhost layout with the nodes the pan
   expect(jsonOf(join(herdr, 'keys.json'))).toEqual({ global: keys.global, 'layout:anyhost': { 'cmd-w': 'files.open' } })
   expect(jsonOf(join(herdr, 'programs.json'))).toEqual({ programs: { claude: { name: 'Claude' } } })
 })
+
+test('the install gives the pane every icon its code names and every icon in its folder', async () => {
+  const { herdr, record } = herdrHomeIn()
+  const named = [...readFileSync(join(PANE, 'main.js'), 'utf8').matchAll(/\$\{OWN\}\/([a-z0-9-]+)/g)].map(([, name]) => `${name}.svg`)
+
+  await installHerdr(record, herdr)
+
+  const installed = readdirSync(join(herdr, 'mods', 'anyhost', 'icons')).sort()
+  expect({ missing: [...new Set(named)].filter((name) => !installed.includes(name)), installed }).toEqual({ missing: [], installed: readdirSync(join(PANE, 'icons')).sort() })
+})

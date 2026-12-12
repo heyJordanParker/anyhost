@@ -94,6 +94,26 @@ test('Sleep releases a session through cmod, which ends its Claude Code, and the
   expect((await sharedIn(relay)).archived?.[SESSION]).toBeUndefined()
 }, 60_000)
 
+test('Restart of a session that runs in its own tab, as an older anyhost started them, takes the tab off the session before cmod ends it, so its closing archives nothing', async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const cwd = transcriptIn(laptop)
+  const copy = claudeIn(laptop, 't0', SESSION, 'idle')
+  writeFileSync(join(laptop.folder, 'cmod.unowned'), `${SESSION}\n`)
+  writeFileSync(join(laptop.folder, 'cmod.runners'), `${SESSION} t0\n`)
+  coreSays(laptop.folder, { seq: 1, terminals: [{ ...terminalIn('t0', CLAUDE, { 'anyhost.session': SESSION }), pid: copy.pid, foreground: { argv: CLAUDE, pid: copy.pid } }] })
+  await serveOn(laptop.env)
+  await hookOn(laptop.socket, 'started', cwd)
+
+  const restarted = await postTo(laptop.socket, '/agents/tell', { session: SESSION, restart: true })
+  await copy.exited
+  await watchList(laptop.socket, () => logOf(laptop.folder, 'cmod.log').includes(`sessions open ${SESSION}`))
+
+  expect(restarted.status).toBe(200)
+  expect(logOf(laptop.folder, 'calls.log')).toContain(`label t0 anyhost.session=`)
+  expect(logOf(laptop.folder, 'cmod.log').filter((call) => call.endsWith(` ${SESSION}`))).toEqual([`sessions end ${SESSION}`, `sessions open ${SESSION}`])
+}, 60_000)
+
 test('Restart releases a session through cmod and opens it again in a fresh Claude Code', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
