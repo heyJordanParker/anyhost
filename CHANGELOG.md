@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.17.2] - 2026-12-12
+
+### Fixed
+- anyhost no longer holds about a tenth of a processor core while your sessions sit idle. It rebuilt your whole session list several times a second, each time it heard from cmod, even when nothing had changed. Now it acts only when cmod's answer changes.
+
 ## [0.17.1] - 2026-12-11
 
 ### Fixed
