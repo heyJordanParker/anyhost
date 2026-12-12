@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.0] - 2026-12-12
+
+### Changed
+- A long session opens on another machine without first downloading its whole history. cmod 20.11.0 keeps the part of a session its last compaction summarized in a file of its own, and anyhost now places that file after the session opens, while you already work in it. A transcript rewritten since its last upload no longer downloads the content the rewrite replaced.
+
 ## [0.18.1] - 2026-12-12
 
 ### Fixed
