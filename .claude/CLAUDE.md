@@ -32,7 +32,7 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 
 ## The models the Architecture copies
 
-- Sessions follow Chrome's discarded tabs, so a machine runs a process only per running session. anyhost tells cmod each running session's release policy (`setReleasePolicies` in `serve.ts`): a pinned one never, a snoozed, settled or archived one once no screen shows it (`LEFT_SCREEN_MS`), any other after 24 hours (`ANYHOST_STOP_MS`). Every 5 s it tells cmod which sessions a window shows. Once cmod releases a session, anyhost closes its tab (`closeAsleepTabs` in `serve.ts`), and an open brings both back.
+- Sessions follow Chrome's discarded tabs, so a machine runs a process only per running session. anyhost tells cmod each running session's release policy (`setReleasePolicies` in `serve.ts`): a pinned one never, a snoozed, settled or archived one once no screen shows it (`LEFT_SCREEN_MS`), any other after 24 hours (`ANYHOST_STOP_MS`). Every 5 s it tells cmod which sessions show. Once cmod releases a session, anyhost closes its tab (`closeAsleepTabs` in `serve.ts`), and an open brings both back.
 - The list and its states follow T3 Code's sidebar (`Sidebar.logic.ts`). A project is a remote (`checkoutOf`). `stateOf` in `shared.ts` computes every state on read from timestamps.
 - A session's files live in R2 as a journal of zstd frames under `journals/<session>/`, as Litestream streams a database. Large files go up as `chunks/<session>/<sha256>`, deleted a day after a rewrite finds them unnamed (`sweepChunks`). `cmod/Repository` keeps cmod's files under `repositories/`, a file over `PART_BYTES` as one R2 multipart upload through the relay. Journals seal and compact as Kafka compacts a log (`rewriteJournal` in `capture.ts`).
 - cmod's Board lives in its store as files. anyhost journals `board/` as this machine's history `cmod-board@<device>` (`boardData` in `device.ts`), and `sessions/<session>/` in that session's journal, so a move carries them. While the relay is unreachable, `cmod/Sessions` `session` refuses with an error other than `NotHeld`, as an unrenewed Kubernetes Lease, so Board schedules wait. For a machine that is off, anyhost answers `cmod/Board` reads from a copy in `boards/<device>` (`placeBoard` in `resume.ts`), read with `cmod board --store`.
@@ -52,10 +52,10 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 - The Pool counts a socket alive only if heard within `LIVE_MS`, as Cloudflare lists a sleeping machine's half-open socket. An auto-answered ping never wakes the Pool, so its alarm finds silent sockets and sends `presence`.
 - Bun 1.4.4's `fs.watch` on macOS freezes its thread when fseventsd hangs (Bun issue #43870), so each watch runs in its own process (`WATCHER` in `serve.ts`).
 - macOS refuses a unix socket path over 104 bytes, so tests keep `XDG_STATE_HOME` short.
-- cmod's `sessions list --running` is the program's one source of the sessions that run here and their status, read only through `runningHere` in `device.ts`. A read takes 0.4 s, so the list shows the last read, refreshed on cmod `Change` events, hooks and terminal changes. A decision reads fresh through `here.running()`.
+- cmod's `sessions list --running` is the program's one source of the sessions that run here and their status, read only through `runningHere` in `device.ts`. A read takes 0.4 s, so the list shows the last read, refreshed on cmod `Change` events, hooks and terminal changes, and only a read that differs acts. A decision reads fresh through `here.running()`.
 - workerd closes a hibernated socket that never sent a frame only on eviction (workerd issue #7566), so sockets ping as they open.
 - The Herdr app cuts a render off after 50 ms and an event after 500 ms (`Budgets` in gpui-kit's `sandbox.rs`), with no `catch` or `finally`. So a render only draws a model built in a task (`computeModel`), the pane holds no flag across an `await`, and builds cards one step per `sync` (`building`).
-- Herdr's shared state cuts object keys at a NUL.
+- Herdr's shared state cuts keys at a NUL.
 - anyhost changes the Herdr app's layout only with its commands. A closed pane's space goes to the pane before it.
 
 ## Tests

@@ -3,7 +3,25 @@ import { test } from './test.ts'
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
-import { anyhostOn, hookOn, isUploaded, LAPTOP, machineFor, OTHER_SESSION, runningOn, serveOn, SESSION, WORKER, workerOn } from './program.ts'
+import { anyhostOn, hookOn, isUploaded, LAPTOP, logOf, machineFor, OTHER_SESSION, runningOn, serveOn, SESSION, WORKER, workerOn } from './program.ts'
+
+test('a hook that changes no running session only reads which sessions run, so an idle machine does no other work', async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay, LAPTOP, {}, ['sleep', '600'], { ANYHOST_BACKUP_MS: '3600000', ANYHOST_STOP_MS: '120000' })
+  const lists = (): string[] => logOf(laptop.folder, 'lists.log')
+  const hookRead = async (): Promise<void> => {
+    await hookOn(laptop.socket, 'turnEnd', laptop.cwd)
+    await anyhostOn(laptop.env, ['list', '--json', '--brief'])
+  }
+  await hookRead()
+  const before = lists()
+
+  for (let hook = 0; hook < 3; hook++) await hookRead()
+
+  const after = lists().slice(before.length)
+  expect(after.filter((line) => line.startsWith('sessions list --running')).length).toBeGreaterThanOrEqual(3)
+  expect(after.filter((line) => !line.startsWith('sessions list --running'))).toEqual([])
+}, 60_000)
 
 test("one anyhost list carries this machine, every machine, and the status another machine reports for its session once that machine answered, so the sidebar reads all three in one call", async () => {
   const relay = await memoryRelay()

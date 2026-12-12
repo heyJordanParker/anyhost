@@ -576,10 +576,14 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   const shownNow = (): Shown => (shownHere = shownOf(runningNow, shownHere))
   const runningHeard = new Set<() => void>()
   let changeRead: Promise<void> = Promise.resolve()
+  let isRunningRead = false
   const readRunningNow = (): Promise<readonly Running[]> =>
     readRunning().then((found) => {
+      const isSame = isRunningRead && Bun.deepEquals(found, runningNow)
       runningNow = found
-      runningChanged()
+      isRunningRead = true
+      if (isSame) runningRead()
+      else runningChanged()
       return found
     })
   const shownRead = async (): Promise<Shown> => {
@@ -698,6 +702,9 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     releasePoliciesNow()
     archiveQuitsNow()
     sessionsChanged()
+    runningRead()
+  }
+  const runningRead = (): void => {
     for (const read of runningHeard) read()
     for (const wake of [...runnerWaits]) wake()
   }
@@ -809,7 +816,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     for (const session of asleep) {
       if (asleepSince.has(session)) continue
       asleepSince.set(session, now)
-      setTimeout(refreshRunning, ASLEEP_TAB_MS)
+      setTimeout(closeAsleepNow, ASLEEP_TAB_MS)
     }
     for (const [address] of tabs) if (now - (asleepSince.get(sessionIn(address)) ?? now) >= ASLEEP_TAB_MS) await closeTerminal(address)
   }
@@ -882,6 +889,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     if (change?.type === 'labels' || change?.type === 'removed') ownLabels.delete(change.address)
     for (const wake of [...runnerWaits]) wake()
     if (change === undefined || change.type === 'created' || change.type === 'removed' || change.type === 'foreground') refreshRunning()
+    if (change === undefined || change.type === 'created' || change.type === 'removed') closeAsleepNow()
     if (change === undefined || change.type === 'created' || change.type === 'restarted' || (change.type === 'foreground' && isCodexRun(now.get(change.address)?.foreground?.argv ?? []))) labelNow()
     if (change === undefined || change.type === 'foreground' || change.type === 'lost') attachNow()
     if (change !== undefined) archiveClosed(change)
@@ -1325,8 +1333,12 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   announceWrite = ({ key, etag }) => {
     if (key === SHARED_KEY || key === indexKeyOf(device.id)) tellOthers((to) => ({ t: 'stored', to, key, etag }))
   }
-  relay.on('written', (written) => announceWrite(written))
+  relay.on('written', (written) => {
+    announceWrite(written)
+    if (written.key === SHARED_KEY) releasePoliciesNow()
+  })
   relay.on('stored', ({ key, etag }) => {
+    if (key === SHARED_KEY) releasePoliciesNow()
     if (listedEtags.get(key) === etag || !listKeys.includes(key)) return
     readList(listKeys).catch(readFailed('the session lists'))
   })

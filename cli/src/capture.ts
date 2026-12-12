@@ -2171,7 +2171,14 @@ const indexKey = (device: Device): string => `sessions/${device.id}/index.json`
 
 export const indexEntriesOf = (text: string): IndexedSession[] => (JSON.parse(text) as (Omit<IndexedSession, keyof Facts | 'entrypoint'> & Partial<Facts> & { readonly entrypoint?: string })[]).map((entry) => ({ ...factsOf('', entry.entrypoint ?? ''), ...entry, entrypoint: entry.entrypoint ?? '' }))
 
-const indexedIn = (answer: Read | undefined): IndexedSession[] => (answer !== undefined && 'bytes' in answer ? indexEntriesOf(new TextDecoder().decode(answer.bytes)) : [])
+const decodedOnce = new WeakMap<Read, IndexedSession[]>()
+
+export const indexedIn = (answer: Read | undefined): IndexedSession[] => {
+  if (answer === undefined || !('bytes' in answer)) return []
+  const sessions = decodedOnce.get(answer) ?? indexEntriesOf(new TextDecoder().decode(answer.bytes))
+  decodedOnce.set(answer, sessions)
+  return sessions
+}
 
 function keptIndexOf(capture: Capture): Promise<readonly IndexedSession[]> {
   const key = indexKey(capture.device)

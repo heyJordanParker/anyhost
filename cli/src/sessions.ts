@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { Metadata } from '@cmodjs/core/records.js'
 import type * as Protocol from '../../relay/protocol.ts'
 import { NOTHING_SHOWN, type Shown } from './activity.ts'
-import { bytesOfChunks, indexEntriesOf, chainOf, chunkReader, chunksIn, decompressDelta, downloadBase, framesOf, journalPrefix, ownIndex, type Capture, type ChunkReader, type IndexedSession, type RecordHeader } from './capture.ts'
+import { bytesOfChunks, indexedIn, chainOf, chunkReader, chunksIn, decompressDelta, downloadBase, framesOf, journalPrefix, ownIndex, type Capture, type ChunkReader, type IndexedSession, type RecordHeader } from './capture.ts'
 import { devicesOf } from './device.ts'
 import { isTemporary } from './transcript.ts'
 import type { Read, Relay } from './relay.ts'
@@ -21,17 +21,12 @@ export type Replayed = {
   readonly sealedEnd: number
 }
 
-const decodedOnce = new WeakMap<Read, IndexedSession[]>()
-
 export const indexKeyOf = (device: string): string => `sessions/${device}/index.json`
 
 export const indexesIn = (ids: readonly string[], read: readonly (Read | undefined)[]): Map<string, IndexedSession[]> =>
   new Map(ids.flatMap((device, at) => {
     const index = read[at]
-    if (index === undefined || !('bytes' in index)) return []
-    const sessions = decodedOnce.get(index) ?? indexEntriesOf(new TextDecoder().decode(index.bytes))
-    decodedOnce.set(index, sessions)
-    return [[device, sessions] as const]
+    return index === undefined || !('bytes' in index) ? [] : [[device, indexedIn(index)] as const]
   }))
 
 export async function indexesOf(relay: Relay, devices: Iterable<string>): Promise<Map<string, IndexedSession[]>> {

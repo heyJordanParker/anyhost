@@ -100,6 +100,7 @@ if [ "$1 $2 $4" = "sessions update --release" ]; then
   echo "$3 $5" >> "$faked/cmod.releases"
   exit 0
 fi
+if [ "$1 $2" = "sessions list" ]; then echo "$*" >> "$faked/lists.log"; fi
 case "$1 $2 $3" in
   "sessions list --every-project")
     cat "$faked/cmod.ended" 2>/dev/null || echo '[]'
