@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.18.0] - 2026-12-12
+
+### Added
+- Right-click a running session in the sidebar and choose Restart. Once its turn ends, its Claude Code stops and opens again in its tab with its whole conversation, on the Claude Code, cmod and anyhost the machine runs now. Agents get the same with restart_agent, and the command line with anyhost restart.
+
 ## [0.17.3] - 2026-12-12
 
 ### Fixed
