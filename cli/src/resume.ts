@@ -14,6 +14,7 @@ import { codexState, filesUnder, FORK_VERSION, forkedTranscript, historyOf, last
 
 const NOTHING = new Uint8Array()
 const SUMMARIZED = 'summarized.jsonl'
+const SUMMARIZED_FOLDER = 'summarized'
 const VIEW_PIECE_BYTES = 4 * 2 ** 20
 
 export const repoSlug = (remote: string): string =>
@@ -279,7 +280,7 @@ export async function restore(capture: Capture, id: string, options: { take: boo
   const provisional: Roots = { ...roots, checkout: checkoutOfEntry({ ...session, cwd: folder }, roots.home) }
   const staging = join(dirname(db.filename), 'restore', id)
   await rm(staging, { recursive: true, force: true })
-  const isSummarized = (path: string): boolean => basename(path) === SUMMARIZED && basename(dirname(path)) === id
+  const isSummarized = (path: string): boolean => (basename(path) === SUMMARIZED && basename(dirname(path)) === id) || (basename(dirname(path)) === SUMMARIZED_FOLDER && basename(dirname(dirname(path))) === id)
   const replayed = await downloadJournal(relay, id, staging, relocatedTo(rootsOf, provisional), basesOf(db), isSummarized)
   const writers: Writers = { rootsOf, tracked: await trackedFilesOf(replayed, id) }
   const jobs = `${join(roots.claudeHome, 'jobs')}/`
