@@ -194,11 +194,10 @@ const withSessions = (node: Node): Node => {
 const TOASTS: Node = { id: 'toasts', content: { mod: 'anyhost', props: { view: 'toasts' } }, edge: 'top', align: 'end' }
 const CMOD_DOCK: Node = { id: 'cmod', type: 'block', content: { mod: 'cmod', props: { show: 'views', block: 'cmod' } } }
 
-type Choice = { readonly value: string } & Record<string, unknown>
-type Options = { readonly sidebar_button?: { readonly choices?: readonly Choice[] } & Record<string, unknown> } & Record<string, unknown>
+type Options = { readonly sidebar_button?: Record<string, unknown> } & Record<string, unknown>
 
 const sidebarHides = (options: Options | undefined): Options | undefined =>
-  options?.sidebar_button === undefined ? options : { ...options, sidebar_button: { ...options.sidebar_button, default: 'hide', choices: (options.sidebar_button.choices ?? []).filter(({ value }) => value === 'hide') } }
+  options?.sidebar_button === undefined ? options : { ...options, sidebar_button: { ...options.sidebar_button, default: 'hide' } }
 
 const anyhostLayoutOf = (main: Node): Node => {
   const options = sidebarHides(main['options'] as Options | undefined)

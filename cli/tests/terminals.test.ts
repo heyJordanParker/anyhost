@@ -1,7 +1,7 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
 import type { Subprocess } from 'bun'
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { startOf } from '../src/claude.ts'
 import { memoryRelay, until } from './memory.ts'
@@ -134,6 +134,30 @@ test('Restart opens a session again when cmod ended its Claude Code but reports 
 
   expect(restarted.status).toBe(200)
   expect(logOf(laptop.folder, 'cmod.log').filter((call) => call.endsWith(` ${SESSION}`))).toEqual([`sessions end ${SESSION}`, `sessions open ${SESSION}`])
+}, 60_000)
+
+test('a Restart that waits for a turn survives the program restarting, and restarts the session once its turn ends', async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const cwd = transcriptIn(laptop)
+  const { copy, terminal } = runnerIn(laptop, 't0', SESSION, 'busy')
+  coreSays(laptop.folder, { seq: 1, terminals: [terminal] })
+  const first = await serveOn(laptop.env)
+  await hookOn(laptop.socket, 'started', cwd)
+  const sessionCalls = (): string[] => logOf(laptop.folder, 'cmod.log').filter((call) => call.endsWith(` ${SESSION}`))
+  const stopping = join(laptop.env['XDG_STATE_HOME'] ?? '', 'anyhost', 'stopping', `${SESSION}.json`)
+
+  const restarted = await postTo(laptop.socket, '/agents/tell', { session: SESSION, restart: true })
+  const waited = existsSync(stopping)
+  first.child.kill('SIGTERM')
+  await first.child.exited
+  writeFileSync(join(laptop.env['CLAUDE_CONFIG_DIR'] ?? '', 'sessions', `${copy.pid}.json`), JSON.stringify({ pid: copy.pid, sessionId: SESSION, procStart: startOf(copy.pid), kind: 'interactive', status: 'idle', statusUpdatedAt: Date.now() }))
+  await serveOn(laptop.env)
+  await copy.exited
+  await watchList(laptop.socket, () => sessionCalls().includes(`sessions open ${SESSION}`) && !existsSync(stopping))
+
+  expect({ status: restarted.status, waited }).toEqual({ status: 200, waited: true })
+  expect(sessionCalls()).toEqual([`sessions release ${SESSION}`, `sessions open ${SESSION}`])
 }, 60_000)
 
 test('Restart releases a session through cmod and opens it again in a fresh Claude Code', async () => {

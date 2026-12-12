@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.6] - 2026-12-13
+
+### Fixed
+- The Herdr app loads anyhost's layout again. Herdr 0.1.21 refuses a layout choice with one value, so the sidebar button setting keeps both of Herdr's choices, Hide by default.
+- A Restart or Sleep that waits for a session's turn to end survives anyhost restarting, as an update restarts it.
+
 ## [0.19.5] - 2026-12-13
 
 ### Fixed

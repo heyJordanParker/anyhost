@@ -34,7 +34,7 @@ test("the Herdr app's Claude Code starts through cmod, which releases it once id
   expect(jsonOf(join(herdr, 'programs.json'))).toEqual({ programs: { claude: { name: 'Claude', run: ['claude', '--model', 'opus'] } } })
 })
 
-test("the Herdr app's sidebar shows the inbox over the projects and its button hides it, never folding it to a rail, split by a divider the person drags, its panes wear anyhost's header, anyhost draws its notifications at the top right and its terminals' right-click menu, the right panel holds cmod's views beside Files and Changes, and the rest of its layout is as the app ships it", async () => {
+test("the Herdr app's sidebar shows the inbox over the projects and its button hides it unless the person picks the rail, as Herdr's layouts need two choices, split by a divider the person drags, its panes wear anyhost's header, anyhost draws its notifications at the top right and its terminals' right-click menu, the right panel holds cmod's views beside Files and Changes, and the rest of its layout is as the app ships it", async () => {
   const herdr = join(temporaryFolder(), 'herdr-app')
   mkdirSync(join(herdr, 'layouts'), { recursive: true })
   const lists = { id: 'sidebar-lists', type: 'column', children: [{ id: 'spaces', type: 'block', content: { mod: 'spaces' } }, { id: 'agents', type: 'block', content: { mod: 'agents' } }] }
@@ -50,7 +50,7 @@ test("the Herdr app's sidebar shows the inbox over the projects and its button h
 
   const written = JSON.parse(readFileSync(join(herdr, 'layouts', 'anyhost.json'), 'utf8')) as { toast: string; terminal_menu: string; options: unknown; children: Record<string, unknown>[] & { children?: unknown[] }[] }
   expect([written.toast, written.terminal_menu]).toEqual(['anyhost', 'anyhost'])
-  expect(written.options).toEqual({ sidebar_button: { kind: 'choice', label: 'Sidebar button', default: 'hide', choices: [{ value: 'hide', label: 'Hide' }] } })
+  expect(written.options).toEqual({ sidebar_button: { kind: 'choice', label: 'Sidebar button', default: 'hide', choices: [{ value: 'rail', label: 'Fold to rail' }, { value: 'hide', label: 'Hide' }] } })
   expect(written.children[0]?.children?.[1]).toEqual({
     id: 'sidebar-lists',
     type: 'column',

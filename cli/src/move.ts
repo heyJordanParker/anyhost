@@ -1,4 +1,4 @@
-import { readdirSync, rmSync } from 'node:fs'
+import { readdirSync, readFileSync, rmSync } from 'node:fs'
 import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -166,18 +166,39 @@ async function stopHere(here: MoveHere, session: string, message = ''): Promise<
   if (running !== undefined) await stopRun(here, running, () => endSession(session, message))
 }
 
-async function endOnceIdle(here: MoveHere, session: string, signal?: AbortSignal): Promise<void> {
+async function endOnceIdle(here: MoveHere, session: string, stopped: string): Promise<void> {
   for (;;) {
     const running = await runningOf(here, session)
-    if (running === undefined) return
+    if (running === undefined || running.process.id !== stopped) return
     if (!IDLE.some((status) => status === running.process.status)) {
-      await untilIdle(session, signal)
-      signal?.throwIfAborted()
+      await untilIdle(session)
       continue
     }
     await releaseRun(here, running)
-    if ((await waitFor(session, ['ended', 'running', 'waiting'], signal === undefined ? {} : { signal }))?.process === undefined) return
+    if ((await waitFor(session, ['ended', 'running', 'waiting']))?.process === undefined) return
   }
+}
+
+type Stop = { readonly restart: boolean; readonly process: string }
+
+const stoppingFolder = (): string => join(stateFolder(), 'stopping')
+const stoppingFile = (session: string): string => join(stoppingFolder(), `${session}.json`)
+
+function stopHereOnceIdle(capture: Capture, session: string, here: MoveHere, { restart, process }: Stop): void {
+  void endOnceIdle(here, session, process)
+    .then(async () => void (restart && (await openHere(capture, session, here))))
+    .catch((error: unknown) => console.error(`${stamp()} anyhost could not ${restart ? 'restart' : 'put to sleep'} ${session.slice(0, 8)}: ${reasonOf(error)}`))
+    .finally(() => rmSync(stoppingFile(session), { force: true }))
+}
+
+export function resumeStops(capture: Capture, here: MoveHere): void {
+  let names: string[] = []
+  try {
+    names = readdirSync(stoppingFolder()).filter((name) => name.endsWith('.json'))
+  } catch {
+    return
+  }
+  for (const name of names) stopHereOnceIdle(capture, name.slice(0, -'.json'.length), here, JSON.parse(readFileSync(join(stoppingFolder(), name), 'utf8')) as Stop)
 }
 
 async function pauseHere(here: MoveHere, session: string): Promise<boolean> {
@@ -640,9 +661,14 @@ async function tellHere(capture: Capture, session: string, told: Tell, here: Mov
     const doing = told.restart === true ? 'restart' : 'put to sleep'
     if ((journalOf(db, session)?.tool ?? 'claude') !== 'claude') throw new Error(`anyhost can ${doing} only Claude Code sessions, and ${id} is a Codex session.`)
     const running = await runnerHere(capture, session, here)
-    void (running === undefined ? Promise.resolve() : endOnceIdle(here, session))
-      .then(async () => void (told.restart === true && (await openHere(capture, session, here))))
-      .catch((error: unknown) => console.error(`${stamp()} anyhost could not ${doing} ${id}: ${reasonOf(error)}`))
+    const process = (await runningOf(here, session))?.process.id
+    if (process === undefined && told.restart === true) void openHere(capture, session, here).catch((error: unknown) => console.error(`${stamp()} anyhost could not ${doing} ${id}: ${reasonOf(error)}`))
+    if (process !== undefined) {
+      const stop: Stop = { restart: told.restart === true, process }
+      await mkdir(stoppingFolder(), { recursive: true })
+      await writeFile(stoppingFile(session), JSON.stringify(stop))
+      stopHereOnceIdle(capture, session, here, stop)
+    }
     return { status: await activityOf(here, session), screen: running === undefined ? '' : await readTerminal(running, 0) }
   }
   if (told.mail !== undefined) {

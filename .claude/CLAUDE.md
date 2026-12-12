@@ -26,7 +26,7 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 ## Code
 
 - The oxlint plugin `lint/anyhost.js` enforces the house rules: no comments, `env` on every `Bun.spawn` in `cli/src`, and in the pane the `UI` table's tokens and primitives and no action in a shared key.
-- The pane has one design language: T3 Code's sidebar on the Herdr app's type scale, all in the `UI` table atop `herdr/anyhost/main.js`. The sidebar button hides the sidebar, as T3 Code's does, and never folds it to a rail.
+- The pane has one design language: T3 Code's sidebar on the Herdr app's type scale, all in the `UI` table atop `herdr/anyhost/main.js`. The sidebar button hides the sidebar by default, as T3 Code's does.
 - `anyhost.db` changes shape only by a new step in `MIGRATIONS` (`capture.ts`).
 - `ownerOf` in `transcript.ts` defines which files belong to a session. Nothing in a temp folder does.
 
