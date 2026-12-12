@@ -1333,12 +1333,8 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   announceWrite = ({ key, etag }) => {
     if (key === SHARED_KEY || key === indexKeyOf(device.id)) tellOthers((to) => ({ t: 'stored', to, key, etag }))
   }
-  relay.on('written', (written) => {
-    announceWrite(written)
-    if (written.key === SHARED_KEY) releasePoliciesNow()
-  })
+  relay.on('written', (written) => announceWrite(written))
   relay.on('stored', ({ key, etag }) => {
-    if (key === SHARED_KEY) releasePoliciesNow()
     if (listedEtags.get(key) === etag || !listKeys.includes(key)) return
     readList(listKeys).catch(readFailed('the session lists'))
   })
@@ -1774,9 +1770,12 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       })
       const placedBoards = new Map<string, { readonly sessions: string; readonly board: Promise<OffBoard> }>()
       const boardsFolder = join(dirname(capture.db.filename), 'boards')
-      const forgetBoard = async (machine: string): Promise<void> => {
+      const forgettingBoards = new Map<string, Promise<void>>()
+      const forgetBoard = (machine: string): Promise<void> => {
         placedBoards.delete(machine)
-        await rm(join(boardsFolder, machine), { recursive: true, force: true })
+        const forgetting = forgettingBoards.get(machine) ?? rm(join(boardsFolder, machine), { recursive: true, force: true }).finally(() => forgettingBoards.delete(machine))
+        forgettingBoards.set(machine, forgetting)
+        return forgetting
       }
       const placedBoard = async (machine: string, sessions: readonly string[]): Promise<OffBoard> => {
         const folder = join(boardsFolder, machine)
@@ -1788,7 +1787,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         if (relay.state.is !== 'connected') return []
         const on = new Set([device.id, ...relay.connectedMachines().map(({ id }) => id)])
         const off = (await machinesForList()).machines.filter(({ id }) => !on.has(id)).map(({ id }) => id)
-        await Promise.all([...placedBoards.keys()].filter((machine) => !off.includes(machine)).map(forgetBoard))
+        await Promise.all([...[...placedBoards.keys()].filter((machine) => !off.includes(machine)).map(forgetBoard), ...forgettingBoards.values()])
         if (off.length === 0) return []
         const held = await heldSessions()
         const boards = await Promise.all(

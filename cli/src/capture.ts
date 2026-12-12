@@ -162,12 +162,21 @@ export const keptAnswer = <T>(db: Database, name: string): { readonly last: T | 
 const versionOf = (db: Database): number => db.query<{ user_version: number }, []>('pragma user_version').get()?.user_version ?? 0
 
 function startOver(db: Database): void {
-  for (const table of ['files', 'sessions', 'journals', 'line_offsets', 'holders', 'holders_changed', 'chunks', 'rewrites', 'borrowed_claims', 'relay_reads', 'kept_answers']) db.run(`drop table if exists ${table}`)
+  for (const table of ['files', 'sessions', 'journals', 'line_offsets', 'holders', 'holders_changed', 'index_changed', 'chunks', 'rewrites', 'borrowed_claims', 'relay_reads', 'kept_answers']) db.run(`drop table if exists ${table}`)
   for (const folder of ['code', 'spool', 'bases']) rmSync(join(dirname(db.filename), folder), { recursive: true, force: true })
   db.run(`pragma user_version = ${OLDEST_SCHEMA}`)
 }
 
 const IS_TRANSCRIPT_PATH = "(path like '%.jsonl' or path like '%.jsonl.zst')"
+
+const INDEX_CHANGES = [
+  ['sessions_added', 'insert on sessions'],
+  ['sessions_changed', 'update on sessions'],
+  ['sessions_removed', 'delete on sessions'],
+  ['files_added', 'insert on files'],
+  ['files_kept', "update of sha256 on files when (old.sha256 = '') != (new.sha256 = '')"],
+  ['files_removed', 'delete on files'],
+] as const
 
 function makeTables(db: Database): void {
   db.run(`create table if not exists journals (
@@ -193,6 +202,9 @@ function makeTables(db: Database): void {
   db.run("create table if not exists relay_reads (key text primary key, status integer not null, etag text not null default '', bytes blob not null default x'')")
   db.run('create table if not exists kept_answers (name text primary key, json text not null)')
   db.run('insert into holders_changed (changed) select 0 where not exists (select 1 from holders_changed)')
+  db.run('create table if not exists index_changed (changed integer not null)')
+  db.run('insert into index_changed (changed) select 0 where not exists (select 1 from index_changed)')
+  for (const [name, change] of INDEX_CHANGES) db.run(`create trigger if not exists ${name} after ${change} begin update index_changed set changed = changed + 1; end`)
   db.transaction(() => {
     for (const migration of MIGRATIONS.flat()) {
       if ('droppedTable' in migration) {
@@ -2129,42 +2141,51 @@ export const forgetUnstarted =(db: Database, id: string): void => void db.query(
 
 type TranscriptRow = { readonly session: string; readonly path: string; readonly kept: number }
 
-function transcriptsIn(db: Database, session?: string): Map<string, TranscriptRow[]> {
-  const rows =
-    session === undefined
-      ? db.query<TranscriptRow, []>(`select session, path, sha256 != '' as kept from files where ${IS_TRANSCRIPT_PATH}`).all()
-      : db.query<TranscriptRow, [string]>(`select session, path, sha256 != '' as kept from files where session = ? and ${IS_TRANSCRIPT_PATH}`).all(session)
+function unkeptTranscripts(db: Database): Map<string, string[]> {
   const bySession = new Map<string, TranscriptRow[]>()
-  for (const row of rows) {
+  for (const row of db.query<TranscriptRow, []>(`select session, path, sha256 != '' as kept from files where ${IS_TRANSCRIPT_PATH}`).all()) {
     if (!row.path.endsWith(`${row.session}.jsonl`) && !row.path.endsWith(`${row.session}.jsonl.zst`)) continue
     const known = bySession.get(row.session)
     if (known === undefined) bySession.set(row.session, [row])
     else known.push(row)
   }
-  return bySession
+  return new Map([...bySession].filter(([, rows]) => rows.every(({ kept }) => kept === 0)).map(([session, rows]) => [session, rows.map(({ path }) => path)]))
 }
-
-const isGone = (transcripts: readonly TranscriptRow[] | undefined): boolean =>
-  transcripts !== undefined && transcripts.every(({ kept }) => kept === 0) && !transcripts.some(({ path }) => existsSync(path))
-
 
 export function parentHere(db: Database, session: string): string {
   const row = db.query<Pick<SessionRow, 'metadata' | 'entrypoint'>, [string]>('select metadata, entrypoint from sessions where id = ?').get(session)
   return row === null ? '' : factsOf(row.metadata, row.entrypoint).parent
 }
 
-function indexOf(db: Database): IndexedSession[] {
-  const transcripts = transcriptsIn(db)
+type BuiltIndex = { readonly changed: number; readonly sessions: readonly IndexedSession[]; readonly unkept: ReadonlyMap<string, readonly string[]> }
+
+const builtIndexes = new WeakMap<Database, BuiltIndex>()
+
+function builtIndexOf(db: Database): BuiltIndex {
+  const changed = db.query<{ changed: number }, []>('select changed from index_changed').get()?.changed ?? 0
+  const built = builtIndexes.get(db)
+  if (built?.changed === changed) return built
   const onBoard = new Set(db.query<{ session: string }, [string]>('select distinct session from files where path >= ?1 and path < ?1 || char(0x10FFFF)').all(`${sessionFolders()}/`).map(({ session }) => session))
-  return db
+  const sessions = db
     .query<SessionRow, []>('select * from sessions order by last_activity desc')
     .all()
     .map((row) => ({
       id: row.id, tool: row.tool, title: row.title, named: row.title_rank >= NAMED_RANK, firstPrompt: row.first_prompt, cwd: row.cwd, repo: row.repo, repoFolder: row.repo_folder,
-      entrypoint: row.entrypoint, lastSaid: row.last_said, lastActivity: row.last_activity, lastPromptAt: row.last_prompt_at, source: row.source, size: row.size, deleted: isGone(transcripts.get(row.id)),
+      entrypoint: row.entrypoint, lastSaid: row.last_said, lastActivity: row.last_activity, lastPromptAt: row.last_prompt_at, source: row.source, size: row.size, deleted: false,
       ...factsOf(row.metadata, row.entrypoint),
       ...(onBoard.has(row.id) ? { board: true } : {}),
     }))
+  const rebuilt = { changed, sessions, unkept: unkeptTranscripts(db) }
+  builtIndexes.set(db, rebuilt)
+  return rebuilt
+}
+
+function indexOf(db: Database): IndexedSession[] {
+  const { sessions, unkept } = builtIndexOf(db)
+  return sessions.map((session) => {
+    const paths = unkept.get(session.id)
+    return paths === undefined || paths.some((path) => existsSync(path)) ? session : { ...session, deleted: true }
+  })
 }
 
 const indexKey = (device: Device): string => `sessions/${device.id}/index.json`
