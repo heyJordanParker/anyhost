@@ -2,6 +2,14 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.1] - 2026-12-12
+
+### Fixed
+- Restart and Sleep no longer archive a session that runs in its own tab, as sessions an anyhost before 0.12.0 started still do. anyhost read the tab closing as you closing it.
+- Restart and Sleep act the moment the session's turn ends, as cmod reports it, where anyhost first waited for 2 seconds of quiet.
+- Restart shows a notification, and says when it waits for the session's turn to end.
+- The Restart item in a session's menu has its icon.
+
 ## [0.19.0] - 2026-12-12
 
 ### Changed
