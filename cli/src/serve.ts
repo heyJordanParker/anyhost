@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline'
 import { provide, providers, type BoardTasks, type BoardThread, type BoardThreads, type Usage } from '@cmodjs/core/mod.js'
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
 import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './activity.ts'
-import { changedFiles, countedRelay, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordSource, recordSummaryFrom, relistSessions, openDatabase, QUIET_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Changed, type Fleet, type Problems } from './capture.ts'
+import { changedFiles, countedRelay, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordSource, recordSummaryFrom, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Changed, type Fleet, type Problems } from './capture.ts'
 import { pausedSessions } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
 import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, sessionFolders, endSession, endedInCmod, stateFolder, type Running, type DataFolder, type Device } from './device.ts'
@@ -27,6 +27,7 @@ import { codexSessionOf, codexState, filesUnder, isCodexRun, transcriptOf, watch
 
 const BACKUP_MS = Number(process.env['ANYHOST_BACKUP_MS'] ?? 60_000)
 const SWEEP_ALL_MS = 60 * 60_000
+const LIST_EVERY_MS = Number(process.env['ANYHOST_LIST_EVERY_MS'] ?? 1000)
 const READ_MS = 1000
 const readFailed = (what: string) => (error: unknown) => console.error(`${new Date().toISOString()} anyhost could not read ${what}: ${error instanceof Error ? error.message : String(error)}`)
 const REPOSITORY = 'repositories/'
@@ -450,9 +451,16 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   let sessionsChanges = 0
   const sessionsVersion = (): string => `${run}.${sessionsChanges}`
   const versionWaits = new Set<() => void>()
-  const sessionsChanged = (): void => {
+  let publishedAt = 0
+  let publishing: Timer | undefined
+  const publishChanges = (): void => {
+    publishing = undefined
+    publishedAt = Date.now()
     sessionsChanges += 1
     for (const wake of versionWaits) wake()
+  }
+  const sessionsChanged = (): void => {
+    publishing ??= setTimeout(publishChanges, Math.max(0, publishedAt + LIST_EVERY_MS - Date.now()))
   }
   let nextChange: { readonly at: number; readonly timer: Timer } | undefined
   const changeAt = (at: string): void => {
@@ -541,7 +549,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       problems.clear('relay')
       capturedAt = new Date().toISOString()
       placeSource(changed.session)
-      sessionsChanged()
+      if (changed.tool !== 'mod') sessionsChanged()
       return left
     }),
   ]
@@ -1095,7 +1103,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       try {
         while (sweepsAgain.get(session) === true) {
           sweepsAgain.set(session, false)
-          queueFiles(await changedFiles(capture, 0, session))
+          queueFiles(await changedFiles(capture, Date.now() - RECENT_MS, session))
           queue.uploadNow(session)
         }
       } finally {
@@ -1178,7 +1186,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     await listWritten()
     await readOptions()
     await settle('backup', async () => {
-      queueFiles(await changedFiles(capture, isAll ? 0 : started - QUIET_MS))
+      queueFiles(await changedFiles(capture, isAll ? 0 : started - RECENT_MS))
       if (isAll) sweptAllAt = started
     })
     void keepRelayCurrent()
@@ -1506,7 +1514,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         if (source !== '') sourcesWaiting.set(session, source)
         placeSource(session)
         if (event === 'started') void releaseHeld(new Set([session])).catch(readFailed('the machine that holds a session started here'))
-        if (transcript !== undefined && journalOf(capture.db, session) === undefined) queue.add(session, 'claude', transcript)
+        if (transcript !== undefined) queue.add(session, 'claude', transcript)
         sweepSoon(session)
         return Response.json({})
       }

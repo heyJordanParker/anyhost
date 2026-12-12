@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.18.1] - 2026-12-12
+
+### Fixed
+- anyhost uses far less processor time while many sessions work. Between its hourly full check it looks only at files that changed in the last day, where it checked all of a session's files, thousands in a long session, at every turn. Your session list refreshes at most once a second, where it rebuilt itself at each of the many uploads a second that busy sessions make.
+
 ## [0.18.0] - 2026-12-12
 
 ### Added

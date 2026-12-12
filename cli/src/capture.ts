@@ -22,6 +22,7 @@ export const CODE_PIECE_BYTES = 128 * 2 ** 10
 export const CODE_PIECES = 4
 const CODE_EVERY_MS = 60_000
 export const QUIET_MS = 10 * 60_000
+export const RECENT_MS = 86_400_000
 const SEAL_EVERY_MS = 60 * 60_000
 const SEAL_WAIT_PASSES = 60
 const SWEEP_BATCH = 1000
@@ -1392,11 +1393,11 @@ function statOf(path: string): Stats | undefined {
   }
 }
 
-export async function changedFiles(capture: Capture, writtenSince = 0, session?: string): Promise<Map<string, Set<string>>> {
+export async function changedFiles(capture: Capture, changedSince = 0, session?: string): Promise<Map<string, Set<string>>> {
   const { db, roots } = capture
   const rows = db.query<{ session: string; path: string; local_size: number; mtime: number; sha256: string }, [number, string | null]>(
-    "select files.session, path, local_size, mtime, sha256 from files join journals using (session) where stopped = '' and written_at >= ?1 and (?2 is null or session = ?2)",
-  ).all(writtenSince, session ?? null)
+    "select files.session, path, local_size, mtime, sha256 from files join journals using (session) where stopped = '' and mtime >= ?1 and (?2 is null or session = ?2)",
+  ).all(changedSince, session ?? null)
   const lines = linesFiles(roots)
   const codex = codexState(roots)
   const changed = new Map<string, Set<string>>()
