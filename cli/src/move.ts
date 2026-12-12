@@ -169,7 +169,7 @@ async function endOnceIdle(here: MoveHere, session: string, signal?: AbortSignal
       continue
     }
     await releaseRun(running)
-    await waitFor(session, ['ended', 'running', 'waiting'], signal === undefined ? {} : { signal })
+    if ((await waitFor(session, ['ended', 'running', 'waiting'], signal === undefined ? {} : { signal }))?.process === undefined) return
   }
 }
 
@@ -179,8 +179,7 @@ async function pauseHere(here: MoveHere, session: string): Promise<boolean> {
   await mkdir(pausedFolder(), { recursive: true })
   await writeFile(pausedFile(session), '')
   await releaseRun(running)
-  await waitFor(session, ['ended', 'running', 'waiting'])
-  if ((await runningOf(here, session)) === undefined) return true
+  if ((await waitFor(session, ['ended', 'running', 'waiting']))?.process === undefined) return true
   unpause(session)
   return false
 }

@@ -76,6 +76,7 @@ function wait(faked: string, session: string, options: readonly string[]): Promi
     let held: Timer | undefined
     const watcher = watch(recordsFolder(), () => check())
     const end = (code: number): void => {
+      if (code === 0) console.log(JSON.stringify(running(faked).find((found) => found.id === session) ?? { id: session }))
       watcher.close()
       clearTimeout(held)
       clearTimeout(deadline)

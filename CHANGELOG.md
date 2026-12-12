@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.3] - 2026-12-12
+
+### Fixed
+- Restart opens the session again after cmod stops it. anyhost read cmod's list before it caught up, saw the stopped process, and failed asking cmod to stop it a second time.
+
 ## [0.19.2] - 2026-12-12
 
 ### Fixed

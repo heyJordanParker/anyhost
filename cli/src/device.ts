@@ -72,17 +72,17 @@ export function runningReader(device: string): () => Promise<readonly Running[]>
 
 const seconds = (ms: number): string => `${Math.max(1, Math.ceil(ms / 1000))}s`
 
-export async function waitFor(session: string, condition: readonly WaitCondition[], { heldMs = 0, timeoutMs = Infinity, signal }: { readonly heldMs?: number; readonly timeoutMs?: number; readonly signal?: AbortSignal } = {}): Promise<boolean> {
+export async function waitFor(session: string, condition: readonly WaitCondition[], { heldMs = 0, timeoutMs = Infinity, signal }: { readonly heldMs?: number; readonly timeoutMs?: number; readonly signal?: AbortSignal } = {}): Promise<Listing | undefined> {
   signal?.throwIfAborted()
-  const args = ['sessions', 'wait', session, '--condition', condition.join(','), ...(heldMs > 0 ? ['--held', seconds(heldMs)] : []), ...(Number.isFinite(timeoutMs) ? ['--timeout', seconds(timeoutMs)] : [])]
-  const child = Bun.spawn([await cmodPath(), ...args], { env: process.env, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' })
+  const args = ['sessions', 'wait', session, '--condition', condition.join(','), ...(heldMs > 0 ? ['--held', seconds(heldMs)] : []), ...(Number.isFinite(timeoutMs) ? ['--timeout', seconds(timeoutMs)] : []), '--json']
+  const child = Bun.spawn([await cmodPath(), ...args], { env: process.env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
   const stop = (): void => child.kill()
   signal?.addEventListener('abort', stop, { once: true })
   try {
-    const [error, code] = await Promise.all([new Response(child.stderr).text(), child.exited])
+    const [reached, error, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
     signal?.throwIfAborted()
     if (code > 1) throw new Error(error.trim().split('\n')[0] || `cmod sessions wait exited with ${code}.`)
-    return code === 0
+    return code === 0 ? (JSON.parse(reached) as Listing) : undefined
   } finally {
     signal?.removeEventListener('abort', stop)
   }
