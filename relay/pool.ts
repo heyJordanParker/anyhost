@@ -636,7 +636,7 @@ export class Pool extends DurableObject<Env> {
     const invalid = (message: string): Result => ({ status: 400, error: 'invalid', message })
     if (!isRecord(value) || !isText(value['op'])) return invalid('An op names what it does in op.')
     const op = value as Op
-    this.#label = `op ${op.op}`
+    this.#label = `op ${labelParts(op.op, 'key' in op && isText(op.key) ? op.key.split('/')[0] : undefined).join(' ')}`
     this.#countOf(this.#label).count += 1
     const device = { id: own.device, name: own.name }
     switch (op.op) {

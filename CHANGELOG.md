@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.12] - 2026-12-13
+
+### Added
+- The relay's `/v1/usage` counts each get and put by the first folder of its key, so the reads that spend the daily limit show.
+
 ## [0.19.11] - 2026-12-13
 
 ### Fixed

@@ -990,8 +990,9 @@ describe('messages between machines', () => {
     await target.socket.none('claimed')
   })
 
-  test('/v1/usage counts the messages machines send each other by type, and the ones cmod carries by the call they make', async () => {
+  test('/v1/usage counts the messages machines send each other by type, the ones cmod carries by the call they make, and each get and put by the first folder of its key', async () => {
     const target = await joinNew(mac, 'counted')
+    await mac.socket.request([{ op: 'get', key: 'sessions/counted/index.json' }, { op: 'get', key: 'shared.json' }, { op: 'get', key: 'sessions/other/index.json' }])
     const sent = async (message: Record<string, unknown>): Promise<void> => {
       mac.socket.send({ ...message, to: target.device.id })
       await target.socket.message(message['t'] as string)
@@ -1002,7 +1003,7 @@ describe('messages between machines', () => {
     await sent({ t: 'cmod', message: { jsonrpc: '2.0', id: 1, result: [] } })
     const usage = (await (await fetch(url('/v1/usage'), { headers: { authorization: `Bearer ${mac.token}` } })).json()) as { days: Record<string, Record<string, { count: number }>>; unflushed: Record<string, { count: number }> }
     const countOf = (label: string): number => [...Object.values(usage.days), usage.unflushed].reduce((sum, counts) => sum + (counts[label]?.count ?? 0), 0)
-    expect([countOf('send statuses'), countOf('send cmod $/call cmod/Sessions list'), countOf('send cmod answer')]).toEqual([2, 1, 1])
+    expect([countOf('send statuses'), countOf('send cmod $/call cmod/Sessions list'), countOf('send cmod answer'), countOf('op get sessions'), countOf('op get shared.json')]).toEqual([2, 1, 1, 2, 1])
   })
 })
 
