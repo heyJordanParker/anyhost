@@ -2,6 +2,14 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.13] - 2026-12-13
+
+### Changed
+- The sidebar follows its sessions over one live connection to anyhost, as T3 Code's sidebar does. It holds the open sessions and the 25 newest settled ones, not every session ever, and a change costs only the sessions it changes. "Show more" on Settled loads older ones 25 at a time, "Show N more" under a session loads its resting subagents, and search asks anyhost.
+
+### Fixed
+- Tabs herdr-core kept as a shell running `cmod sessions attach` close once their session no longer runs, as other sleeping tabs do.
+
 ## [0.19.12] - 2026-12-13
 
 ### Added
