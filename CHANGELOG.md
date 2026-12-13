@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.15] - 2026-12-13
+
+### Fixed
+- A hovered or open session's card no longer overlaps the card under it. Each card's slot now counts its border.
+- A project whose only sessions are older settled ones stays off Projects again, as a deleted project folder should.
+
 ## [0.19.14] - 2026-12-13
 
 ### Changed

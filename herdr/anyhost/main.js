@@ -168,6 +168,7 @@ const UI = {
   radius: { pill: 4, control: 6, panel: 8 },
   dot: 8,
   rule: 2,
+  border: 1,
   motion: { duration: 150, easing: "ease-out" },
 };
 const MOTION_TRAVEL = 40;
@@ -176,7 +177,7 @@ const RECOVER_MS = 1000;
 const INSTANT = { duration: 0 };
 const MOTION_MOST = 40;
 const FILTER_BODY_MOST = 460;
-const CARD_HEIGHT = UI.space.xs * 2 + UI.height.inline * 3;
+const CARD_HEIGHT = UI.space.xs * 2 + UI.height.inline * 3 + UI.border * 2;
 const SUBAGENT_HEIGHT = UI.space.xs * 2 + UI.height.inline * 2;
 const LISTED_SUBAGENTS = new Set(["working", "inbox"]);
 const subagentRankOf = (r) => (r.state === "blocked" && !r.isOffline ? 0 : isRunning(r.state) ? 1 : 2);
@@ -2047,11 +2048,6 @@ export default class Anyhost extends View {
       p.newest = Math.max(p.newest, Date.parse(r.at) || 0);
       projects.set(r.projectKey, p);
     }
-    for (const { repo } of this.olderSettled?.counts ?? []) {
-      const key = repo ? repoOf({ repo }) : NONE;
-      const repoName = repo ? repoNameOf({ repo }) : undefined;
-      if (!projects.has(key)) projects.set(key, { key, name: projectNameOf(key, names, repoName), defaultName: projectNameOf(key, {}, repoName), isNamed: names[key] !== undefined, rows: [], newest: 0 });
-    }
     const listed = [...projects.values()].map((p) => {
       const onMachines = [...new Set(p.rows.map((r) => r.machine))];
       const checkouts = Object.fromEntries(onMachines.map((m) => [m, [...new Set(p.rows.filter((r) => r.machine === m).sort(byRecent).map((r) => r.checkout))]]));
@@ -2988,7 +2984,7 @@ export default class Anyhost extends View {
   }
 
   surface(el, t, { isSelected = false, isDragged = false, hover = (s) => s } = {}) {
-    const ringed = el.border(1).border_color(isSelected && !this.isDark ? t.border : "#00000000");
+    const ringed = el.border(UI.border).border_color(isSelected && !this.isDark ? t.border : "#00000000");
     if (isDragged) return ringed.bg(t.raised).shadow_md().cursor_grabbing();
     if (isSelected) return ringed.bg(this.isDark ? t.selected : t.raised);
     return ringed.hover((s) => hover(s.bg(t.hover)));
