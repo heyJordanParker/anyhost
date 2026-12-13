@@ -2,6 +2,14 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.7] - 2026-12-13
+
+### Fixed
+- When Cloudflare stops the relay's Durable Object for the Free plan's daily request limit, anyhost says so in its status and doctor, rather than a bare 503.
+
+### Added
+- The relay counts the messages machines send each other by type in `/v1/usage`, so the traffic that spends the daily limit shows.
+
 ## [0.19.6] - 2026-12-13
 
 ### Fixed
