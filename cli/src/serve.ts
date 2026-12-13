@@ -588,7 +588,9 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   const readRunningNow = (): Promise<readonly Running[]> =>
     readRunning().then((found) => {
       const isSame = isRunningRead && Bun.deepEquals(found, runningNow)
+      const isEnded = runningNow.some(({ id }) => !found.some((each) => each.id === id))
       runningNow = found
+      if (isEnded) archiveQuitsNow()
       for (const [session, stopped] of mover.stopping) if (found.some(({ id, process }) => id === session && process.id !== stopped)) mover.stopping.delete(session)
       isRunningRead = true
       if (isSame) runningRead()
@@ -710,7 +712,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     labelNow()
     closeAsleepNow()
     releasePoliciesNow()
-    archiveQuitsNow()
     sessionsChanged()
     runningRead()
   }

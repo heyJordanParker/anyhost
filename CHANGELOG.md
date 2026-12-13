@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.8] - 2026-12-13
+
+### Fixed
+- anyhost reads which sessions cmod ended only once a session stops running, rather than on each status change. Each read reached every machine through the relay, and these reads spent about a third of the relay's daily Cloudflare limit.
+
 ## [0.19.7] - 2026-12-13
 
 ### Fixed

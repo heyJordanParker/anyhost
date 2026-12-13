@@ -23,6 +23,22 @@ test('a hook that changes no running session only reads which sessions run, so a
   expect(after.filter((line) => !line.startsWith('sessions list --running'))).toEqual([])
 }, 60_000)
 
+test("a session whose status changes only reads which sessions run, and reads the sessions cmod ended once one stops running", async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay, LAPTOP, {}, ['sleep', '600'], { ANYHOST_BACKUP_MS: '3600000', ANYHOST_STOP_MS: '120000' })
+  const lists = (): string[] => logOf(laptop.folder, 'lists.log')
+  const listed = async (): Promise<string | undefined> => (JSON.parse((await anyhostOn(laptop.env, ['list', '--json', '--brief'])).out) as { agents: { id: string; status: string }[] }).agents.find(({ id }) => id === SESSION)?.status
+  await laptop.status('busy')
+  await listed()
+  const before = lists()
+
+  for (const status of ['idle', 'busy', 'idle'] as const) await laptop.status(status)
+  const status = await listed()
+
+  expect(status).toBe('idle')
+  expect(lists().slice(before.length).filter((line) => !line.startsWith('sessions list --running'))).toEqual([])
+}, 60_000)
+
 test("one anyhost list carries this machine, every machine, and the status another machine reports for its session once that machine answered, so the sidebar reads all three in one call", async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
