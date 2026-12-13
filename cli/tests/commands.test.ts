@@ -4,7 +4,7 @@ import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { askProgram, serveSocket, type Status } from '../src/serve.ts'
 import { memoryRelay, statusOn, until } from './memory.ts'
-import { anyhostOn, DAILY_LIMIT, HOST, machineFor, script, serveOn, SESSION, temporaryFolder } from './program.ts'
+import { anyhostOn, DAILY_LIMIT, HOST, REQUESTS_LIMIT, machineFor, script, serveOn, SESSION, temporaryFolder } from './program.ts'
 import { test, whenTestEnds } from './test.ts'
 
 test.serial('the program counts as absent only while no socket file exists or nothing listens on it, and an answer lost on the way is an error', async () => {
@@ -120,12 +120,15 @@ test.each([
   }
 })
 
-test("a program whose relay Cloudflare refuses for the daily limit names the limit and its reset at 00:00 UTC in /status", async () => {
+test.each([
+  ['Worker', 'dailyLimited', DAILY_LIMIT],
+  ['Durable Object', 'poolLimited', REQUESTS_LIMIT],
+] as const)("a program whose relay Cloudflare refuses for the daily limit of its %s names the limit and its reset at 00:00 UTC in /status", async (_limited, limit, message) => {
   const relay = await memoryRelay()
-  relay.dailyLimited = Infinity
+  relay[limit] = Infinity
   const host = await machineFor(relay, HOST)
   await serveOn(host.env)
   await until(async () => (await statusOn(host.socket)).relay.state === 'offline', 'the refused connect')
 
-  expect((await statusOn(host.socket)).relay).toMatchObject({ state: 'offline', message: DAILY_LIMIT })
+  expect((await statusOn(host.socket)).relay).toMatchObject({ state: 'offline', message })
 })

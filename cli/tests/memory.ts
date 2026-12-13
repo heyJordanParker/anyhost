@@ -47,6 +47,7 @@ export type MemoryRelay = {
   downloadBytesPerMs: number
   uploadBytesPerMs: number
   dailyLimited: number
+  poolLimited: number
   cutDownloads: number
   readonly ranges: (string | null)[]
   mostAtOnce: number
@@ -237,6 +238,10 @@ export async function memoryRelay(bucket = MEMORY): Promise<MemoryRelay> {
         relay.dailyLimited -= 1
         return new Response('error code: 1027', { status: 429, headers: { 'content-type': 'text/plain' } })
       }
+      if (relay.poolLimited > 0 && new URL(request.url).pathname !== '/v1/health') {
+        relay.poolLimited -= 1
+        return Response.json({ error: 'unavailable', message: 'The relay failed: Error: Exceeded allowed volume of requests in Durable Objects free tier.' }, { status: 503 })
+      }
       const headers = forwarded(request, url)
       if (request.headers.get('upgrade') === 'websocket') {
         const joinedAs = bearers.get(request.headers.get('authorization') ?? '')
@@ -327,6 +332,7 @@ export async function memoryRelay(bucket = MEMORY): Promise<MemoryRelay> {
     uploadBytesPerMs: 0,
     cutDownloads: 0,
     dailyLimited: 0,
+    poolLimited: 0,
     ranges: [],
     mostAtOnce: 0,
     async keys(prefix) {

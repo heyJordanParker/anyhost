@@ -92,6 +92,14 @@ const encoder = new TextEncoder()
 const iso = (ms: number): string => new Date(ms).toISOString()
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 const isText = (value: unknown): value is string => typeof value === 'string' && value !== ''
+const LABEL_PART_LENGTH = 40
+const labelParts = (...values: readonly unknown[]): string[] => values.filter((value): value is string => isText(value) && value.length <= LABEL_PART_LENGTH)
+function sentLabel(t: string, carried: unknown): string {
+  if (t !== 'cmod' || !isRecord(carried)) return `send ${t.slice(0, LABEL_PART_LENGTH)}`
+  const params = isRecord(carried['params']) ? carried['params'] : {}
+  const called = labelParts(carried['method'], params['interface'], params['method'] ?? params['event'])
+  return `send cmod ${called.length === 0 ? 'answer' : called.join(' ')}`
+}
 function jsonOf(text: string | null): unknown {
   try {
     return JSON.parse(text ?? '')
@@ -565,6 +573,7 @@ export class Pool extends DurableObject<Env> {
     const { t, to } = message
     if (t === 'welcome' || t === 'claimed' || t === 'offline' || t === 'invalid' || t === 'presence') return invalid(`Only the relay sends ${t}.`)
     if (!isText(to)) return invalid(`A ${t} message names the machine it goes to in to.`)
+    this.#countOf(sentLabel(t, message['message'])).count += 1
     if (!this.#deliver(to, JSON.stringify({ ...message, from }))) ws.send(JSON.stringify({ t: 'offline', ...('id' in message ? { id: message['id'] } : {}), to }))
   }
 

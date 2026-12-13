@@ -16,7 +16,7 @@ import { closeTerminal, followTerminals, hcPath, isAttach, isKeptShell, isTab, s
 import { PLACES, type Place } from './herdr.ts'
 import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machines.ts'
 import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiveFork, receiveList, receiveReleased, receiveTell, openHere, showAgent, startNew, statusesElsewhere, tell, type MoveHere, type Moving, type Task } from './move.ts'
-import { connectRelay, isRowsLimit, ROWS_LIMIT, waitAfter, type Login, type Read, type Relay, type RelayState, type Written } from './relay.ts'
+import { connectRelay, poolLimitOf, waitAfter, type Login, type Read, type Relay, type RelayState, type Written } from './relay.ts'
 import { placeBoard, readSession } from './resume.ts'
 import { HOOK_EVENTS, MAX_KEYS, type DeviceRef, type Mail, type Mailed, type Routed } from '../../relay/protocol.ts'
 import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listingOf, listSessions, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
@@ -429,10 +429,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   const problems: Problems = {
     set(key, error) {
       const reason = error instanceof AggregateError ? error.errors.map(String).join(', ') : String(error)
-      const limited = isRowsLimit(reason)
-      const said = limited ? `relay: ${ROWS_LIMIT}` : `${key}: ${reason}`
-      const name = limited ? 'relay' : key
-      if (current.get(name)?.endsWith(` ${said}`) === true || (limited && current.has('relay'))) return
+      const limit = poolLimitOf(reason)
+      const said = limit === undefined ? `${key}: ${reason}` : `relay: ${limit}`
+      const name = limit === undefined ? key : 'relay'
+      if (current.get(name)?.endsWith(` ${said}`) === true) return
       const message = `${new Date().toISOString()} ${said}`
       current.set(name, message)
       console.error(message)

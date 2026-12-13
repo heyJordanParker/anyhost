@@ -98,8 +98,10 @@ class Refused extends Error {}
 const NOT_JOINED = 'This machine is not joined to your relay, so anyhost keeps what its sessions write and uploads nothing.'
 export const DAILY_LIMIT = 'Cloudflare refuses the relay with its error 1027: the relay\'s Worker reached the Free plan\'s limit of 100,000 requests a day, which resets at 00:00 UTC.'
 export const isDailyLimit = (status: number, body: string): boolean => status === 429 && body.includes('error code: 1027')
-export const ROWS_LIMIT = 'Cloudflare refuses the relay\'s database: it read the Free plan\'s 5,000,000 rows of the day, which resets at 00:00 UTC. The program keeps every change meanwhile and uploads it once the relay answers.'
-export const isRowsLimit = (message: string): boolean => message.includes('Exceeded allowed rows read')
+const ROWS_LIMIT = 'Cloudflare refuses the relay\'s database: it read the Free plan\'s 5,000,000 rows of the day, which resets at 00:00 UTC. The program keeps every change meanwhile and uploads it once the relay answers.'
+const REQUESTS_LIMIT = 'Cloudflare refuses the relay\'s Durable Object: it reached the Free plan\'s 100,000 requests of the day, which Cloudflare resets after 00:00 UTC. The program keeps every change meanwhile and uploads it once the relay answers.'
+export const poolLimitOf = (message: string): string | undefined =>
+  message.includes('Exceeded allowed rows read') ? ROWS_LIMIT : message.includes('Exceeded allowed volume of requests') ? REQUESTS_LIMIT : undefined
 const md5 = (bytes: Uint8Array): string => new Bun.CryptoHasher('md5').update(bytes).digest('hex')
 const objectUrl = (login: Login, key: string): string => `${login.url}/v1/objects/${key.split('/').map(encodeURIComponent).join('/')}`
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
@@ -343,11 +345,14 @@ export function connectRelay(options: RelayOptions): Relay {
         forgetting = options.forget(used).catch((error: unknown) => console.error(`${new Date().toISOString()} anyhost could not forget the relay login the relay refused: ${messageOf(error)}`))
       }
       const offline: RelayState = { is: 'offline', message: `The relay at ${used.url} closed the connection with ${event.code}${why === '' ? '' : `: ${why}`}.` }
-      if (refusal !== undefined || !failed.endsWith('status code: 429')) return drop(refusal ?? offline)
-      void fetch(`${used.url}/v1/health`, { signal: AbortSignal.timeout(CONNECT_MS) })
-        .then(async (answer) => isDailyLimit(answer.status, await answer.text()), () => false)
-        .then((isLimit) => {
-          if (socket === ws) drop(isLimit ? { is: 'offline', message: DAILY_LIMIT } : offline)
+      if (refusal !== undefined || !/status code: (429|503)$/.test(failed)) return drop(refusal ?? offline)
+      void fetch(`${used.url}/v1/usage`, { signal: AbortSignal.timeout(CONNECT_MS) })
+        .then(async (answer) => {
+          const body = await answer.text()
+          return isDailyLimit(answer.status, body) ? DAILY_LIMIT : poolLimitOf(body)
+        }, () => undefined)
+        .then((limit) => {
+          if (socket === ws) drop(limit === undefined ? offline : { is: 'offline', message: limit })
         })
     })
   }
