@@ -3,7 +3,7 @@ import { test } from './test.ts'
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
-import { anyhostOn, hookOn, isUploaded, LAPTOP, logOf, machineFor, OTHER_SESSION, runningOn, serveOn, SESSION, WORKER, workerOn } from './program.ts'
+import { anyhostOn, hookOn, isUploaded, LAPTOP, logOf, machineFor, OTHER_SESSION, runningOn, serveOn, SESSION, watchList, watchMachines, WORKER, workerOn, type ListedAgent, type ListedMachine } from './program.ts'
 
 test("a hook that changes no running session only asks this machine's cmod which sessions run, so an idle machine sends nothing to the others", async () => {
   const relay = await memoryRelay()
@@ -37,6 +37,23 @@ test("a session whose status changes only reads which sessions run, and reads th
 
   expect(status).toBe('idle')
   expect(lists().slice(before.length).filter((line) => !line.startsWith('sessions list --running'))).toEqual([])
+}, 60_000)
+
+test("another machine's status, its pin and its going offline reach this machine's list as they happen, with no read of the relay on a timer", async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay)
+  const worker = await machineFor(relay, WORKER)
+  await serveOn({ ...worker.env, ANYHOST_RESYNC_MS: '3600000' })
+  const listed = (isDone: (agent: ListedAgent | undefined) => boolean): Promise<void> => watchList(worker.socket, (agents) => isDone(agents.find(({ id }) => id === SESSION)))
+  const isLaptopConnected = (machines: readonly ListedMachine[]): boolean | undefined => machines.find(({ id }) => id === LAPTOP.id)?.connected
+
+  await laptop.status('busy')
+  await listed((agent) => agent?.status === 'working')
+  await anyhostOn(laptop.env, ['pin', SESSION])
+  await listed((agent) => agent !== undefined && agent.pinned !== '')
+  await watchMachines(worker.socket, (machines) => isLaptopConnected(machines) === true)
+  laptop.child.kill()
+  await watchMachines(worker.socket, (machines) => isLaptopConnected(machines) === false)
 }, 60_000)
 
 test("one anyhost list carries this machine, every machine, and the status another machine reports for its session once that machine answered, so the sidebar reads all three in one call", async () => {

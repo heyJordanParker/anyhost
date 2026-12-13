@@ -100,6 +100,9 @@ export const DAILY_LIMIT = 'Cloudflare refuses the relay with its error 1027: th
 export const isDailyLimit = (status: number, body: string): boolean => status === 429 && body.includes('error code: 1027')
 const ROWS_LIMIT = 'Cloudflare refuses the relay\'s database: it read the Free plan\'s 5,000,000 rows of the day, which resets at 00:00 UTC. The program keeps every change meanwhile and uploads it once the relay answers.'
 const REQUESTS_LIMIT = 'Cloudflare refuses the relay\'s Durable Object: it reached the Free plan\'s 100,000 requests of the day, which Cloudflare resets after 00:00 UTC. The program keeps every change meanwhile and uploads it once the relay answers.'
+const CMOD_PER_SECOND = 2
+const CMOD_BURST = 6000
+export const CMOD_LIMIT = `anyhost carries at most ${CMOD_PER_SECOND} cmod messages a second from each machine, after a burst of ${CMOD_BURST}, so the relay stays inside Cloudflare's daily Durable Object limit. cmod sent faster, so this message did not go.`
 export const poolLimitOf = (message: string): string | undefined =>
   message.includes('Exceeded allowed rows read') ? ROWS_LIMIT : message.includes('Exceeded allowed volume of requests') ? REQUESTS_LIMIT : undefined
 const md5 = (bytes: Uint8Array): string => new Bun.CryptoHasher('md5').update(bytes).digest('hex')
@@ -150,6 +153,22 @@ type Pending = {
 }
 
 export function connectRelay(options: RelayOptions): Relay {
+  let cmodAllowed = CMOD_BURST
+  let cmodCountedAt = performance.now()
+  let isCmodLimited = false
+  const takeCmod = (): boolean => {
+    const now = performance.now()
+    cmodAllowed = Math.min(CMOD_BURST, cmodAllowed + ((now - cmodCountedAt) / 1000) * CMOD_PER_SECOND)
+    cmodCountedAt = now
+    if (cmodAllowed < 1) {
+      if (!isCmodLimited) console.error(`${new Date().toISOString()} ${CMOD_LIMIT}`)
+      isCmodLimited = true
+      return false
+    }
+    isCmodLimited = false
+    cmodAllowed -= 1
+    return true
+  }
   const listeners: Partial<Record<keyof Events, ((message: never) => void)[]>> = {}
   const emit = <K extends keyof Events>(kind: K, message: Events[K]): void => {
     for (const listener of listeners[kind] ?? []) {
@@ -600,6 +619,7 @@ export function connectRelay(options: RelayOptions): Relay {
     connectedMachines: () => [...machines.values()],
     send(message) {
       if (state.is !== 'connected' || socket === undefined) return false
+      if (message.t === 'cmod' && !takeCmod()) throw new Error(CMOD_LIMIT)
       socket.send(JSON.stringify(message))
       return true
     },

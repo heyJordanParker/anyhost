@@ -437,14 +437,18 @@ export const postTo = async (socket: string, path: string, body: object): Promis
   const answer = await fetch(`http://localhost${path}`, { unix: socket, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
   return { status: answer.status, body: (await answer.json()) as Record<string, unknown> }
 }
-export type ListedAgent = { readonly id: string; readonly status: string; readonly holder: string; readonly deleted: boolean; readonly parent: string; readonly board?: boolean }
-export async function watchList(socket: string, isDone: (agents: readonly ListedAgent[]) => boolean | Promise<boolean>): Promise<void> {
+export type ListedAgent = { readonly id: string; readonly status: string; readonly holder: string; readonly deleted: boolean; readonly parent: string; readonly pinned: string; readonly board?: boolean }
+export type ListedMachine = { readonly id: string; readonly connected: boolean }
+type Listing = { readonly agents: readonly ListedAgent[]; readonly machines: readonly ListedMachine[]; readonly version: string }
+async function watchListing(socket: string, isDone: (listed: Listing) => boolean | Promise<boolean>): Promise<void> {
   for (let version = ''; ; ) {
-    const listed = (await (await fetch(`http://localhost/agents?after=${version}`, { unix: socket })).json()) as { readonly agents: readonly ListedAgent[]; readonly version: string }
-    if (await isDone(listed.agents)) return
+    const listed = (await (await fetch(`http://localhost/agents?after=${version}`, { unix: socket })).json()) as Listing
+    if (await isDone(listed)) return
     version = listed.version
   }
 }
+export const watchList = (socket: string, isDone: (agents: readonly ListedAgent[]) => boolean | Promise<boolean>): Promise<void> => watchListing(socket, ({ agents }) => isDone(agents))
+export const watchMachines = (socket: string, isDone: (machines: readonly ListedMachine[]) => boolean): Promise<void> => watchListing(socket, ({ machines }) => isDone(machines))
 export const hookOn = (socket: string, event: string, folder: string, session = SESSION, source = '', title = ''): ReturnType<typeof postTo> => postTo(socket, '/sessions/changed', { session, folder, event, at: new Date().toISOString(), source, title })
 export async function stepsOf(socket: string, until: ReadonlySet<string> = new Set(['moved', 'failed']), read: readonly string[] = []): Promise<{ readonly steps: string[]; readonly last: Moved }> {
   const steps = [...read]

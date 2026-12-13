@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.11] - 2026-12-13
+
+### Fixed
+- The sidebar follows other machines through the changes they send, and reads the relay again only every 5 minutes, on a reconnect, or when a machine comes or goes. Before, it read the relay every 5 to 10 seconds while open, which was most of anyhost's own share of Cloudflare's daily Durable Object limit.
+- anyhost carries at most 2 cmod messages a second from each machine, after a burst of 6,000, so a mod that floods cmod can no longer take the relay down for every machine. A message past the limit fails, and anyhost's log names the limit.
+
 ## [0.19.10] - 2026-12-13
 
 ### Fixed

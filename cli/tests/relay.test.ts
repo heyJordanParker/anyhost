@@ -6,7 +6,7 @@ import { MAX_MESSAGE_BYTES, cloneFixFor } from '../../relay/protocol.ts'
 import { hotKey, journalOf, openDatabase } from '../src/capture.ts'
 import { followHolders } from '../src/claims.ts'
 import { devicesOf, inviteMachine, machinesOf, removeMachine, type Device } from '../src/device.ts'
-import { connectRelay, PART_BYTES, type Relay, type RelayOptions } from '../src/relay.ts'
+import { CMOD_LIMIT, connectRelay, PART_BYTES, type Relay, type RelayOptions } from '../src/relay.ts'
 import { listSessions } from '../src/sessions.ts'
 import { memoryRelay, statusOn, until, welcomed } from './memory.ts'
 import plugin from '../../.claude-plugin/plugin.json'
@@ -54,6 +54,24 @@ test('a request made before the welcome gets its answer, and every listener hear
 
   expect(answer.status).toBe(200)
   expect(heard).toEqual(['welcome'])
+})
+
+test("cmod's messages go through the relay up to a burst of 6000, and the next one fails with the limit, so a mod that floods cmod cannot spend the relay's daily Cloudflare limit", async () => {
+  const relay = await memoryRelay()
+  const here = relay.connect(device, roots('/home/ada'))
+  await here.runOne({ op: 'devices' })
+  const sendOne = (): string => {
+    try {
+      return here.send({ t: 'cmod', to: 'device-b', message: { method: '$/call' } }) ? 'sent' : 'not connected'
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error)
+    }
+  }
+
+  const outcomes = Array.from({ length: 6010 }, sendOne)
+
+  expect(outcomes.slice(0, 6000).every((outcome) => outcome === 'sent')).toBe(true)
+  expect(new Set(outcomes.slice(6001))).toEqual(new Set([CMOD_LIMIT]))
 })
 
 test('a machine with the id of a connected machine and another name, as a clone has, is refused with the fix', async () => {

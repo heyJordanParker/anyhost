@@ -80,8 +80,7 @@ process.stdin.on('end', end).resume()
 `
 const WATCHER_MS = 10_000
 const RUNNING_MS = 2000
-const STATUSES_FRESH_MS = 10_000
-const LIST_FRESH_MS = 5000
+const RESYNC_MS = Number(process.env['ANYHOST_RESYNC_MS'] ?? 5 * 60_000)
 const LIST_WAIT_MS = 25_000
 const LISTINGS_KEPT = 32
 const STOP_MS = Number(process.env['ANYHOST_STOP_MS'] ?? 24 * 60 * 60_000)
@@ -1242,6 +1241,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     return { devices: [...devices.values()], machines: machines.map((machine) => ({ ...machine, herdr: reachedAt(reached, shared.reach[machine.id])?.name ?? null })) }
   }
   type Revalidated<T> = { readonly last?: T | undefined; readonly keep?: (value: T) => void; readonly unknown?: T }
+  const resyncs: (() => void)[] = []
   const revalidating = <T,>(read: () => Promise<T>, what: string, signatureOf: (value: T) => string, { last, keep = () => undefined, unknown }: Revalidated<T> = {}): (() => Promise<T>) => {
     let kept: { readonly value: T; readonly at: number } | undefined = last === undefined ? undefined : { value: last, at: 0 }
     let reading: Promise<T> | undefined
@@ -1255,13 +1255,14 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           return value
         })
         .finally(() => (reading = undefined)))
+    resyncs.push(() => void (kept !== undefined && again().catch(readFailed(what))))
     return async () => {
       if (kept === undefined && unknown !== undefined) {
         again().catch(readFailed(what))
         return unknown
       }
       if (kept === undefined) return await again()
-      if (Date.now() - kept.at > STATUSES_FRESH_MS) again().catch(readFailed(what))
+      if (Date.now() - kept.at > RESYNC_MS) again().catch(readFailed(what))
       return kept.value
     }
   }
@@ -1314,10 +1315,16 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     const keys = [SHARED_KEY, windowsKeyOf(device.id), ...others.map(indexKeyOf)]
     listKeys = keys
     if (relay.cached(keys).some((read) => read === undefined)) await readList(keys)
-    else if (Date.now() - listReadAt > LIST_FRESH_MS) readList(keys).catch(readFailed('the session lists'))
+    else if (Date.now() - listReadAt > RESYNC_MS) readList(keys).catch(readFailed('the session lists'))
     const [shared, windows, ...indexes] = relay.cached(keys)
     return { devices, indexes: indexesIn(others, indexes), shared: sharedIn(shared), windows: windowsIn(windows), holders: capture.holders.known() }
   }
+  const resync = (): void => {
+    for (const each of resyncs) each()
+    if (listKeys.length > 0) readList(listKeys).catch(readFailed('the session lists'))
+  }
+  relay.on('welcome', resync)
+  relay.on('presence', resync)
   let isWindowsTidied = false
   relay.on('welcome', () => {
     if (isWindowsTidied) return

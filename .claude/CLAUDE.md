@@ -26,7 +26,7 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 ## Code
 
 - The oxlint plugin `lint/anyhost.js` enforces the house rules: no comments, `env` on every `Bun.spawn` in `cli/src`, and in the pane the `UI` table's tokens and primitives and no action in a shared key.
-- The pane has one design language: T3 Code's sidebar on the Herdr app's type scale, all in the `UI` table atop `herdr/anyhost/main.js`. The sidebar button hides the sidebar by default, as T3 Code's does.
+- The pane has one design language: T3 Code's sidebar on the Herdr app's type scale, all in the `UI` table atop `herdr/anyhost/main.js`. The sidebar starts hidden, as T3 Code's does.
 - `anyhost.db` changes shape only by a new step in `MIGRATIONS` (`capture.ts`).
 - `ownerOf` in `transcript.ts` defines which files belong to a session. Nothing in a temp folder does.
 
@@ -41,18 +41,18 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 - Marks, pins, tag names, rules, project names and preferences live in `shared.json` in R2. Every change is an intent applied to the newest copy with an etag (`updateObject` in `shared.ts`), as Kubernetes' Server-Side Apply. A mark holds until the person prompts the session or it waits for them. Only Restore clears Deleted.
 - A session's parent is the one cmod records in its transcript when a task starts it, as Kubernetes' `ownerReferences`. The list follows each parent up to the agent at the top, and a fork you make, which has no parent, lists under its source's parent (`parentsOf` in `sessions.ts`). A session with no parent in a temp folder is an agent's probe and stays off the list. A start on another machine runs `cmod sessions start --parent` there (`startIn` in `move.ts`). cmod hands an ended session's mail to anyhost's `cmod/Sessions` `send`, which hands it to cmod on the holder (`mail` in `MoveHere`).
 - The pane's changes go through one queue, `anyhost.outbox`, as Replicache's pending mutations, and `anyhost list --wait <version>` answers the agents changed since, as a Kubernetes watch.
-- Undo follows Gmail's Undo Send: an action with an undo toast waits in `anyhost.outbox` while the toast shows, and undo drops it unsent (`undoHeld`).
+- Undo follows Gmail's Undo Send: an action with an undo toast waits in `anyhost.outbox` until the toast hides, and undo drops it (`undoHeld`).
 - `relocate` rewrites the writer's paths into this machine's, so a moved session reads as local.
 
 ## The limits the code is shaped around
 
-- Cloudflare's Free plan allows a day 100,000 Worker requests, then answers 429 `error code: 1027` (`isDailyLimit` in `relay.ts`), and 100,000 Pool requests, then fails each Pool call (`poolLimitOf`). Journal rewrites stop for the day at `REWRITE_OPS_PER_DAY`.
+- Cloudflare's Free plan allows a day 100,000 Worker requests, then answers 429 `error code: 1027` (`isDailyLimit` in `relay.ts`), and 100,000 Pool requests, a WebSocket message counting 1/20, then fails each Pool call (`poolLimitOf`). So a machine sends cmod at most `CMOD_PER_SECOND`, lists follow pushed messages, re-reading every `RESYNC_MS`, and journal rewrites stop daily at `REWRITE_OPS_PER_DAY`.
 - The Pool's SQLite allows 5,000,000 rows read a day free, so the `claims` op reads only the rows under a prefix.
 - R2's free tier allows 1,000,000 Class A requests a month, so the option `uploadEvery` defaults to 5 seconds.
-- The Pool counts a socket alive only if heard within `LIVE_MS`, as Cloudflare lists a sleeping machine's half-open socket. An auto-answered ping never wakes the Pool, so its alarm finds silent sockets and sends `presence`.
+- The Pool counts a socket alive only if heard within `LIVE_MS`, as Cloudflare lists a sleeping machine's half-open socket. An auto-answered ping never wakes the Pool, so its alarm sends `presence` for silent sockets.
 - Bun 1.4.4's `fs.watch` on macOS freezes its thread when fseventsd hangs (Bun issue #43870), so each watch runs in its own process (`WATCHER` in `serve.ts`).
 - macOS refuses a unix socket path over 104 bytes, so tests keep `XDG_STATE_HOME` short.
-- cmod's `sessions list --running --device` is the program's one source of the sessions that run here, read only through `runningHere` in `device.ts`. A read takes 0.1 s, so the list shows the last read, refreshed on cmod `Change` events, hooks and terminal changes, and only a read that differs acts. A decision reads fresh through `here.running()`.
+- cmod's `sessions list --running --device` is the one source of the sessions that run here, read only by `runningHere` in `device.ts`. The list shows the last read, refreshed on cmod `Change` events, hooks and terminal changes, and only a read that differs acts. A decision reads fresh (`here.running()`).
 - workerd closes a hibernated socket that never sent a frame only on eviction (workerd issue #7566), so sockets ping as they open.
 - The Herdr app cuts a render off after 50 ms and an event after 500 ms (`Budgets` in gpui-kit's `sandbox.rs`), with no `catch` or `finally`. So a render only draws a model built in a task (`computeModel`), the pane holds no flag across an `await`, and builds cards one step per `sync` (`building`).
 - Herdr's shared state cuts keys at a NUL.
@@ -60,10 +60,10 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 
 ## Tests
 
-- `cli/tests/times.ts`, which `cli/bunfig.toml` preloads, shortens the program's waits in tests and the programs they start, through `ANYHOST_*_MS` variables such as `ANYHOST_LIVE_MS`, which `memoryRelay` hands the Pool as `LIVE_MS`.
+- `cli/tests/times.ts`, preloaded by `cli/bunfig.toml`, shortens the program's waits in tests through `ANYHOST_*_MS` variables, and `memoryRelay` hands the Pool `ANYHOST_LIVE_MS` as `LIVE_MS`.
 - Tests take `test` from `cli/tests/test.ts` (`whenTestEnds` cleans up). Files in `concurrentTestGlob` (`cli/bunfig.toml`) run 4 at once, `test.serial` for one that changes process-wide state.
 - Every process a test starts goes through `spawnForTest` and every folder comes from `temporaryFolder`, both in `cli/tests/program.ts`. A file fails when it leaves a process behind (`processesLeftBehind`).
 - Tests run against `memoryRelay` in `cli/tests/memory.ts`, the real Worker and Pool in Miniflare, a fake herdr-core (`fakeHc`) and a stand-in cmod for its `sessions` commands (`cli/tests/standin.ts`), so no test reaches a real relay. `connect.test.ts` stands in for Cloudflare with the bucket `anyhost-test`, never `anyhost`.
-- A test changes a session's status with `runningOn`'s `status`, which also posts the hook, because the program reads cmod again on a hook.
+- A test changes a session's status with `runningOn`'s `status`, which also posts the hook the program reads cmod on.
 - Bun 1.4.4's `mock.module` leaks into the other test files of a run, so no test uses it.
 - A look at the pane runs its own Herdr app: `env HERDR_APP_HOME=/tmp/<short> HC_SESSION=test-<name> XDG_STATE_HOME=/tmp/<short> HOME=/tmp/<short>/home herdr-app`, with the pane, the layout and a stand-in `<home>/.local/share/cmod/programs/anyhost`. `hc server stop` there ends its herdr-core.
