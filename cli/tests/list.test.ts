@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
 import { anyhostOn, hookOn, isUploaded, LAPTOP, logOf, machineFor, OTHER_SESSION, runningOn, serveOn, SESSION, WORKER, workerOn } from './program.ts'
 
-test('a hook that changes no running session only reads which sessions run, so an idle machine does no other work', async () => {
+test("a hook that changes no running session only asks this machine's cmod which sessions run, so an idle machine sends nothing to the others", async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay, LAPTOP, {}, ['sleep', '600'], { ANYHOST_BACKUP_MS: '3600000', ANYHOST_STOP_MS: '120000' })
   const lists = (): string[] => logOf(laptop.folder, 'lists.log')
@@ -19,8 +19,8 @@ test('a hook that changes no running session only reads which sessions run, so a
   for (let hook = 0; hook < 3; hook++) await hookRead()
 
   const after = lists().slice(before.length)
-  expect(after.filter((line) => line.startsWith('sessions list --running')).length).toBeGreaterThanOrEqual(3)
-  expect(after.filter((line) => !line.startsWith('sessions list --running'))).toEqual([])
+  expect(after.length).toBeGreaterThanOrEqual(3)
+  expect(new Set(after)).toEqual(new Set([`sessions list --running --device ${laptop.env['ANYHOST_DEVICE_ID']} --json`]))
 }, 60_000)
 
 test("a session whose status changes only reads which sessions run, and reads the sessions cmod ended once one stops running", async () => {

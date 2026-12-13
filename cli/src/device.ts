@@ -53,7 +53,7 @@ export type Running = Pick<Listing, 'id' | 'release' | 'parent'> & { readonly pr
 type WaitCondition = SessionProcess['status'] | 'ended'
 
 export const runningHere = async (device: string): Promise<Running[]> =>
-  (JSON.parse(await cmod(['sessions', 'list', '--running', '--every-project', '--json'])) as Listing[]).flatMap(({ device: on, process, ...listed }) => (on?.id === device && process !== undefined ? [{ ...listed, process }] : []))
+  (JSON.parse(await cmod(['sessions', 'list', '--running', '--device', device, '--json'])) as Listing[]).flatMap(({ device: on, process, ...listed }) => (on?.id === device && process !== undefined ? [{ ...listed, process }] : []))
 
 export function runningReader(device: string): () => Promise<readonly Running[]> {
   let reading: Promise<unknown> = Promise.resolve()
