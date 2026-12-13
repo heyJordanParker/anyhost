@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.9] - 2026-12-13
+
+### Fixed
+- anyhost asks only this machine's cmod which sessions run here. Each read used to reach every machine through the relay, and these reads were most of anyhost's share of the relay's daily Cloudflare limit. anyhost now needs cmod 20.15.0.
+
 ## [0.19.8] - 2026-12-13
 
 ### Fixed
