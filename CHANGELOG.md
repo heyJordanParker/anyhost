@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.10] - 2026-12-13
+
+### Fixed
+- anyhost runs on @cmodjs/core 20.16, so a change in anyhost's state no longer repaints every visible row of the conversation, which kept Claude Code using CPU while idle.
+
 ## [0.19.9] - 2026-12-13
 
 ### Fixed
