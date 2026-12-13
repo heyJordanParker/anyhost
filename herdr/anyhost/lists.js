@@ -1,10 +1,5 @@
 export const SESSION_LABEL = "anyhost.session";
 
-export const patchedSessions = (sessions, changed, removed) => {
-  const replaced = new Set([...removed, ...changed.map((s) => s.id)]);
-  return [...changed, ...sessions.filter((s) => !replaced.has(s.id))];
-};
-
 export const subagentTerminals = (tab, panes, terminals, parentOf) => {
   const paned = new Set(panes.filter((p) => p.terminal).map((p) => p.terminal));
   const tree = new Set(panes.filter((p) => p.tab === tab && p.terminal).map((p) => p.terminal));

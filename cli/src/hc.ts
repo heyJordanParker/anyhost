@@ -80,7 +80,9 @@ const runsShell =(terminal: Terminal): boolean => !terminal.argv.includes('-c') 
 export const shellsOf = (terminals: ReadonlyMap<string, Terminal>, session: string): string[] =>
   [...terminals].filter(([address, terminal]) => !address.includes('/') && terminal.state === 'live' && terminal.labels[SESSION_LABEL] === session && runsShell(terminal)).map(([address]) => address)
 
-export const isAttach = (terminal: Terminal): boolean => terminal.argv[1] === 'sessions' && terminal.argv[2] === 'attach'
+const runsAttach = (argv: readonly string[]): boolean => argv[1] === 'sessions' && argv[2] === 'attach'
+
+export const isAttach = (terminal: Terminal): boolean => runsAttach(terminal.argv) || runsAttach(terminal.foreground?.argv ?? [])
 
 export const isTab = (terminal: Terminal): boolean => runsShell(terminal) || isAttach(terminal)
 

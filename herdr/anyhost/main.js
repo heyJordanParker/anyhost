@@ -2,7 +2,8 @@ import { Background, PathBuilder, View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { agents, appHome, closeOverlay, exec, focused, hc, home, keys, layout, machines, nextCommand, notify, openOverlay, panes, pickFolder, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window, writeTextFile } from "herdr";
 import { createHash } from "crypto";
-import { patchedSessions, programsUnder, SESSION_LABEL, subagentTerminals } from "./lists.js";
+import { programsUnder, SESSION_LABEL, subagentTerminals } from "./lists.js";
+import { WebSocket } from "websocket";
 import { preferenceChange, withPreference } from "./preferences.js";
 
 const REFRESH_MS = 30_000;
@@ -26,7 +27,6 @@ const PULSE = "anyhost.pulse";
 const PICKED_WORKTREE = "anyhost.pickedWorktree";
 const TAB_NAMES = "anyhost.tabNames";
 const SPACE_NAMES = "anyhost.spaceNames";
-const CHANGED = "anyhost.changed";
 const WORKSPACES = "anyhost.workspaces";
 const WANTED = "anyhost.wanted";
 const PRESENTED = "anyhost.presented";
@@ -146,7 +146,6 @@ const OPEN_SECTIONS = new Set(["pinned", "active", "working"]);
 const LISTED_SECTIONS = new Set([...OPEN_SECTIONS, "snoozed", "settled"]);
 const RESORTED = ["archived", "deleted", "pinned", "settled", "snoozedUntil", "move"];
 const SYNCED = new Set(["inbox", "board", "projects", "footer", "tabs"]);
-const CARDS_PER_STEP = 100;
 const ASKS = { permission: "Approval", question: "Input", auth: "Login" };
 const APPS = { "claude-vscode": "VS Code", codex_vscode: "VS Code", "claude-desktop": "Claude app" };
 const HARNESS = { claude: { icon: "icons/claude.svg", name: "Claude Code", tint: "#d97757" }, codex: { icon: "icons/codex.svg", name: "Codex", tint: null } };
@@ -237,11 +236,6 @@ const anyhost = async (args, timeout = COMMAND_MS, on = null) => {
 };
 const anyhostArgv = (...args) => ["sh", "-c", ANYHOST, "anyhost", ...args];
 const messageOf = (error) => String(error?.message ?? error);
-const isOlderVersion = (version, than) => {
-  const [run, changes] = String(version ?? "").split(".");
-  const [thanRun, thanChanges] = String(than ?? "").split(".");
-  return run === thanRun && Number(changes) < Number(thanChanges);
-};
 
 const find = (node, id) => (node?.id === id ? node : (node?.children ?? []).map((child) => find(child, id)).find(Boolean) ?? null);
 
@@ -1140,10 +1134,6 @@ export default class Anyhost extends View {
       this.headView = this.newPart(cx, HEAD_PART);
       cx.notify();
     }
-    if (this.building) {
-      this.syncSoon(cx);
-      if (this.building.next().done) this.building = null;
-    }
     if (this.isLiveStale || this.lastLive === undefined) {
       this.lastLive = this.liveInputs();
       this.isLiveStale = false;
@@ -1187,7 +1177,7 @@ export default class Anyhost extends View {
   redrawRebuilt(cx, live, isRebuilt, isOpeningMoved) {
     const isPlaced = this.placeParts(cx);
     if (isRebuilt || isPlaced || isOpeningMoved) this.redrawChanged(cx, isPlaced);
-    if (this.view === "board") return this.boardReconcile(cx);
+    if (this.view === "board") return;
     cx.timer.after(0, (cx) => this.reconcileWhenDue(cx, live));
   }
 
@@ -1419,7 +1409,6 @@ export default class Anyhost extends View {
   initData(cx, isPolled = () => true) {
     this.data = null;
     this.dataVersion = 0;
-    this.readAt = null;
     this.retryWait = 0;
     this.pending = new Map();
     this.snapshot = null;
@@ -1430,85 +1419,125 @@ export default class Anyhost extends View {
     this.signature = "";
     this.model = null;
     this.shown = null;
-    this.building = null;
-    this.received = null;
-    this.isFollowing = false;
-    this.changedAt = shared(CHANGED) ?? 0;
     this.branches = new Map(saved("branches", []));
     this.branchesVersion = 0;
     this.branchesReading = false;
+    this.rows = new Map();
+    this.rest = {};
+    this.olderSettled = { before: "", counts: [] };
+    this.socket = null;
+    this.asked = new Map();
+    this.askedLast = 0;
+    this.heardAt = null;
     const cached = saved("listed", null);
-    if (cached?.read) this.receive(cx, cached.read, cached.askedAt ?? 0, cached.readAt ?? null);
+    if (cached?.read) this.seed(cached.read, cached.askedAt ?? 0);
     this.runActs(cx, (cx) => this.redrawCard(cx, null));
     cx.timer.every(TICK_MS, (cx) => this.redrawAll(cx));
-    this.follow(cx, isPolled);
+    this.connect(cx, isPolled);
   }
 
-  follow(cx, isPolled) {
-    if (!isPolled()) return cx.timer.after(FOLLOW_MS, (cx) => this.follow(cx, isPolled));
-    if (this.received !== null) return cx.timer.after(FRAME_MS, (cx) => this.follow(cx, isPolled));
-    const askedAt = Date.now();
-    const wait = this.isFollowing && this.version !== undefined ? ["--wait", String(this.version)] : [];
+  connect(cx, isPolled) {
+    if (!isPolled()) return cx.timer.after(FOLLOW_MS, (cx) => this.connect(cx, isPolled));
     cx.spawn(async (cx) => {
       try {
-        const listed = JSON.parse(await anyhost(["list", "--json", "--brief", ...wait]));
-        this.isFollowing = true;
+        const { url, token } = JSON.parse(await anyhost(["shell"]));
+        const socket = await WebSocket.connect(`${url}?token=${encodeURIComponent(token)}`);
+        this.socket = socket;
         this.retryWait = 0;
-        this.receive(cx, listed, askedAt, Date.now());
+        for (;;) {
+          const data = await socket.read();
+          this.heard(cx, JSON.parse(typeof data === "string" ? data : Buffer.from(data).toString("utf8")), isPolled);
+        }
       } catch (error) {
-        this.isFollowing = false;
+        this.socket = null;
+        for (const answered of this.asked.values()) answered(null);
+        this.asked.clear();
         this.retryWait = Math.min(this.retryWait * 2 || FOLLOW_MS, REFRESH_MS);
-        console.error(`anyhost could not read the sessions, and reads again in ${this.retryWait / 1000} s: ${messageOf(error)}`);
+        console.error(`anyhost could not follow the sessions, and connects again in ${this.retryWait / 1000} s: ${messageOf(error)}`);
+        cx.timer.after(this.retryWait, (cx) => this.connect(cx, isPolled));
       }
-      cx.notify();
-      cx.timer.after(this.isFollowing ? 0 : this.retryWait, (cx) => this.follow(cx, isPolled));
     });
   }
 
-  refresh(cx) {
-    const askedAt = Date.now();
-    cx.spawn(async (cx) => {
-      try {
-        const listed = JSON.parse(await anyhost(["list", "--json", "--brief"]));
-        this.receive(cx, listed, askedAt, Date.now());
-      } catch (error) {
-        console.error(`anyhost could not read the sessions: ${messageOf(error)}`);
+  heard(cx, message, isPolled) {
+    if (message.t === "answer") {
+      for (const row of message.rows) this.rows.set(row.id, row);
+      this.asked.get(message.id)?.(message.rows);
+      this.asked.delete(message.id);
+      this.isShellChanged ||= message.rows.length > 0;
+    } else {
+      if (message.t === "snapshot") {
+        this.rows = new Map();
+        this.isSnapshotHeard = true;
       }
-      cx.notify();
-    });
-  }
-
-  receive(cx, listed, askedAt, readAt) {
-    this.received = { listed, askedAt, readAt };
+      for (const row of message.rows) this.rows.set(row.id, row);
+      for (const id of message.removed ?? []) this.rows.delete(id);
+      if (message.rest) this.rest = message.rest;
+      if (message.olderSettled) this.olderSettled = message.olderSettled;
+      this.isShellChanged ||= message.t === "snapshot" || message.rows.length > 0 || (message.removed ?? []).length > 0 || Boolean(message.rest) || Boolean(message.olderSettled);
+      this.heardAt = Math.max(this.heardAt ?? 0, message.askedAt);
+    }
+    if (this.isTaking) return;
+    this.isTaking = true;
     cx.timer.after(0, (cx) => {
-      const received = this.received;
-      if (received === null) return;
-      this.received = null;
-      this.take(cx, received.listed, received.askedAt, received.readAt);
-      cx.notify();
+      this.isTaking = false;
+      if (this.take(cx, this.heardAt ?? 0)) cx.notify();
+      if (this.isSnapshotHeard) this.askClosed();
+      this.isSnapshotHeard = false;
+      this.readyWhen(cx, isPolled);
     });
   }
 
-  take(cx, listed, askedAt, readAt = Date.now()) {
-    const isNew = this.apply(listed, askedAt, readAt);
-    if (isNew) this.building = this.cardSteps();
+  readyWhen(cx, isPolled) {
+    if (this.isReadySent || this.socket === null) return;
+    if (!isPolled()) return cx.timer.after(FOLLOW_MS, (cx) => this.readyWhen(cx, isPolled));
+    this.isReadySent = true;
+    const socket = this.socket;
+    cx.spawn(async () => {
+      this.isReadySent = false;
+      await socket.write(JSON.stringify({ t: "ready" }));
+    });
+  }
+
+  ask(question) {
+    const socket = this.socket;
+    if (socket === null) return Promise.resolve(null);
+    const id = ++this.askedLast;
+    return new Promise((resolve) => {
+      this.asked.set(id, resolve);
+      socket.write(JSON.stringify({ ...question, id })).catch(() => resolve(null));
+    });
+  }
+
+  askClosed() {
+    const missing = closedKeys().filter((key) => !this.rows.has(key));
+    if (missing.length > 0) this.ask({ t: "rows", ids: missing });
+  }
+
+  seed(read, askedAt) {
+    const { agents = [], ...rest } = read;
+    this.rows = new Map(agents.map((row) => [row.id, row]));
+    this.rest = rest;
+    this.isShellChanged = true;
+    this.apply(askedAt);
+  }
+
+  take(cx, askedAt) {
+    const isApplied = this.apply(askedAt);
     this.adoptOutbox(cx);
+    return isApplied;
   }
 
   async close() {
-    if (this.read !== undefined) save("listed", { read: this.read, readAt: this.readAt, askedAt: this.snapshotAt });
+    if (this.data !== null) save("listed", { read: { ...this.rest, agents: [...this.rows.values()] }, askedAt: this.snapshotAt });
   }
 
-  apply(read, askedAt, readAt) {
-    if (isOlderVersion(read.version, this.version) || (read.since !== undefined && read.since !== this.version)) return false;
-    this.readAt = readAt;
+  apply(askedAt) {
     this.snapshotAt = Math.max(this.snapshotAt, askedAt);
-    if (read.version === this.version && this.data !== null) return false;
-    const { since, removed = [], ...full } = read;
-    const sessions = since === undefined ? read.agents : patchedSessions(this.snapshot.sessions, read.agents, removed);
-    this.read = { ...full, agents: sessions };
-    const { here = "", machines: devices = [], settleAfterDays = null, purgeAfterDays = null, projectNames = {}, projectOrder = [], pinOrder = [], lastMachine, tags = {}, stages = [], worktreeOrder = {}, preferences = {}, windows = {}, version } = read;
-    this.version = version;
+    if (!this.isShellChanged) return false;
+    this.isShellChanged = false;
+    const sessions = [...this.rows.values()];
+    const { here = "", machines: devices = [], settleAfterDays = null, purgeAfterDays = null, projectNames = {}, projectOrder = [], pinOrder = [], lastMachine, tags = {}, stages = [], worktreeOrder = {}, preferences = {}, windows = {} } = this.rest;
     this.snapshot = { here, devices, sessions, settleAfterDays, purgeAfterDays, projectNames, projectOrder, pinOrder, lastMachine, tags, stages, worktreeOrder, preferences, windows };
     this.data = this.snapshot;
     this.outboxSeen = "";
@@ -1554,7 +1583,7 @@ export default class Anyhost extends View {
   }
 
   modelInputsOf(live) {
-    if (this.data === null || this.building) return null;
+    if (this.data === null) return null;
     const filter = this.view === "board" ? this.boardFilter() : filterOf();
     const work = this.view === "board" ? this.workNow() : null;
     const isStart = work?.mode === "start";
@@ -1563,7 +1592,7 @@ export default class Anyhost extends View {
   }
 
   inputsOf(live, modelInputs, opening) {
-    return `${opening}|${modelInputs?.key ?? ""}|${Math.floor(Date.now() / TICK_MS)}|${this.snapshotAt}|${live.placed}|${shared(CHANGED) ?? 0}|${wantedOf()?.id ?? ""}|${JSON.stringify(outboxOf())}|${(shared(TOASTS) ?? []).map((x) => x.id).join()}|${JSON.stringify(preferencesOf())}|${Boolean(shared(DRAG_TAB))}|${Boolean(shared(SPLIT))}|${this.pressed?.isMoving === true}`;
+    return `${opening}|${modelInputs?.key ?? ""}|${Math.floor(Date.now() / TICK_MS)}|${this.snapshotAt}|${live.placed}|${wantedOf()?.id ?? ""}|${JSON.stringify(outboxOf())}|${(shared(TOASTS) ?? []).map((x) => x.id).join()}|${JSON.stringify(preferencesOf())}|${Boolean(shared(DRAG_TAB))}|${Boolean(shared(SPLIT))}|${this.pressed?.isMoving === true}`;
   }
 
   signatureOf(live, filter) {
@@ -1785,9 +1814,6 @@ export default class Anyhost extends View {
         if (wanted && (wanted.session === entry.opens || entry.run.some((step) => step.wants === wanted.id))) setShared(WANTED, null);
         notify({ title: entry.failed ?? "anyhost could not change it", body: messageOf(error), level: "error" });
       }
-      this.changedAt = Date.now();
-      setShared(CHANGED, this.changedAt);
-      this.refresh(cx);
     });
   }
 
@@ -1812,14 +1838,8 @@ export default class Anyhost extends View {
   }
 
   cardsNow() {
-    const steps = this.cardSteps();
-    while (!steps.next().done);
-    return this.cards;
-  }
-
-  *cardSteps() {
     const key = `${this.dataVersion}|${this.pendingVersion}`;
-    if (key === this.cardsKey) return;
+    if (key === this.cardsKey) return this.cards;
     const { sessions } = this.data;
     const here = this.hereName();
     const names = this.namesNow();
@@ -1827,7 +1847,6 @@ export default class Anyhost extends View {
     const kept = this.cardBySession ?? new Map();
     const bySession = new Map();
     const cards = [];
-    let built = 0;
     for (const s of sessions) {
       const change = this.pending.get(s.id);
       const old = kept.get(s.id);
@@ -1835,10 +1854,6 @@ export default class Anyhost extends View {
       const card = isKept ? old.card : this.cardOf(s, here, names);
       bySession.set(s.id, { s, change, context, card });
       cards.push(card);
-      if (!isKept && ++built % CARDS_PER_STEP === 0) {
-        yield;
-        if (`${this.dataVersion}|${this.pendingVersion}` !== key) return;
-      }
     }
     this.cardBySession = bySession;
     const worktrees = new Map();
@@ -2031,6 +2046,11 @@ export default class Anyhost extends View {
       p.rows.push(r);
       p.newest = Math.max(p.newest, Date.parse(r.at) || 0);
       projects.set(r.projectKey, p);
+    }
+    for (const { repo } of this.olderSettled?.counts ?? []) {
+      const key = repo ? repoOf({ repo }) : NONE;
+      const repoName = repo ? repoNameOf({ repo }) : undefined;
+      if (!projects.has(key)) projects.set(key, { key, name: projectNameOf(key, names, repoName), defaultName: projectNameOf(key, {}, repoName), isNamed: names[key] !== undefined, rows: [], newest: 0 });
     }
     const listed = [...projects.values()].map((p) => {
       const onMachines = [...new Set(p.rows.map((r) => r.machine))];
@@ -2407,7 +2427,7 @@ export default class Anyhost extends View {
 
   reconcileWhenDue(cx, live) {
     if (!this.model || !isLayoutLoaded()) return;
-    const key = `${this.signature}|${Math.floor(Date.now() / TICK_MS)}|${shared(CHANGED) ?? 0}|${live.shape}|${wantedOf()?.id ?? ""}`;
+    const key = `${this.signature}|${Math.floor(Date.now() / TICK_MS)}|${live.shape}|${wantedOf()?.id ?? ""}`;
     if (key === this.reconciledKey) return;
     this.reconciledKey = key;
     this.reconcile(cx);
@@ -2432,11 +2452,6 @@ export default class Anyhost extends View {
       setShared(PULSE, model.pulse);
     }
     this.sendOutbox(cx);
-    const changed = shared(CHANGED) ?? 0;
-    if (changed > this.changedAt) {
-      this.changedAt = changed;
-      this.refresh(cx);
-    }
     this.followScreen(model, live);
     const shownRow = live.shown ? model.rows.find((r) => r.address === live.shown || r.views.includes(live.shown)) : undefined;
     if (shared(STICKY) && shownRow?.key !== shared(STICKY)) setShared(STICKY, null);
@@ -2706,6 +2721,7 @@ export default class Anyhost extends View {
   searched(cx) {
     this.found = this.foundOf(this.model);
     if (this.found === null) this.opened.delete(FOUND_ARCHIVED);
+    else this.ask({ t: "search", query: this.search.value().trim() });
     this.placeParts(cx);
     this.redrawAll(cx);
   }
@@ -2838,6 +2854,28 @@ export default class Anyhost extends View {
       .when(this.pressed?.isMoving === true, (el) => el.child(this.dragCatcher()));
   }
 
+  olderOf(filter) {
+    const counts = this.olderSettled.counts.filter((c) => filter.project === null || (c.repo ? repoOf(c) : NONE) === filter.project);
+    return { repos: counts.map((c) => c.repo), count: counts.reduce((sum, c) => sum + c.count, 0) };
+  }
+
+  showMore(id) {
+    const limit = (this.shelfShown[id] ?? SHELF_FIRST) + SHELF_MORE;
+    this.shelfShown[id] = limit;
+    const filter = this.shown?.filter ?? filterOf();
+    const { repos, count } = id === "settled" ? this.olderOf(filter) : { repos: [], count: 0 };
+    if (count === 0 || (this.shown?.sectionKeys.settled ?? []).length >= limit) return;
+    const isAsked = (row) => row.state === "settled" && row.parent === "" && (filter.project === null || repos.includes(row.repo));
+    const before = [...this.rows.values()].filter(isAsked).reduce((oldest, row) => (row.stateSince < oldest ? row.stateSince : oldest), this.olderSettled.before);
+    this.ask({ t: "older", repos: filter.project === null ? null : repos, before });
+  }
+
+  toggleRevealed(key) {
+    if (this.revealed.delete(key)) return;
+    this.revealed.add(key);
+    if ((this.rows.get(key)?.restingChildren ?? 0) > 0) this.ask({ t: "family", session: key });
+  }
+
   shelvesOf(held, { model, filter, onScreen }) {
     const visible = [];
     const shelves = [];
@@ -2848,9 +2886,10 @@ export default class Anyhost extends View {
       const isOpen = this.opened.has(id);
       const limit = this.shelfShown[id] ?? SHELF_FIRST;
       const isWhole = SHELVES_WHOLE.has(id);
+      const count = keys.length + (id === "settled" ? this.olderOf(filter).count : 0);
       const shown = isOpen ? keys.slice(0, isWhole ? keys.length : limit).map((key) => model.byKey.get(key)).filter(Boolean) : onScreen[id];
       visible.push({ key: shelfStop(id), shelf: id }, ...shown);
-      shelves.push({ id, label, count: keys.length, shown, isOpen, more: isOpen && !isWhole && keys.length > limit ? Math.min(SHELF_MORE, keys.length - limit) : 0 });
+      shelves.push({ id, label, count, shown, isOpen, more: isOpen && !isWhole && count > limit ? Math.min(SHELF_MORE, count - limit) : 0 });
     }
     return { visible, shelves };
   }
@@ -2902,7 +2941,7 @@ export default class Anyhost extends View {
       if (item.head) return this.sectionHead(t, item.head.id, item.head.label);
       if (item.shelf) return this.shelf(t, item.shelf);
       const id = item.more.id;
-      return this.more(t, `ah-more-${id}`, item.more.more, () => (this.shelfShown[id] = (this.shelfShown[id] ?? SHELF_FIRST) + SHELF_MORE));
+      return this.more(t, `ah-more-${id}`, item.more.more, () => this.showMore(id));
     };
     const policy = laid.isMoving ? UI.motion : INSTANT;
     const top = this.listScroll.offset().y;
@@ -3304,7 +3343,7 @@ export default class Anyhost extends View {
   subsOf(r, model, root = r) {
     const isAll = this.revealed.has(r.key);
     const family = (model.childrenOf.get(r.key) ?? []).filter((c) => !c.deleted || r.deleted);
-    const resting = family.filter((c) => !LISTED_SUBAGENTS.has(c.placed)).length;
+    const resting = family.filter((c) => !LISTED_SUBAGENTS.has(c.placed)).length + (r.session.restingChildren ?? 0);
     const children = family
       .filter((c) => isAll || LISTED_SUBAGENTS.has(c.placed))
       .sort(bySubagentRank)
@@ -3322,9 +3361,9 @@ export default class Anyhost extends View {
       : [];
     const reveal = resting === 0 ? [] : [{ id: `ah-reveal-${r.key}`, key: r.key, reveal: isAll ? "Show fewer" : `Show ${resting} more`, isAll, height: UI.height.row }];
     const rows = [...children, ...kids, ...reveal];
-    const isFolded = family.length + kids.length > 0;
+    const isFolded = family.length + kids.length + (r.session.restingChildren ?? 0) > 0;
     const isOpen = isFolded && this.unfolded.has(r.key);
-    return { rows, count: family.length - resting + kids.length, isFolded, isOpen, height: isOpen ? rows.reduce((sum, row) => sum + row.height, 0) : 0 };
+    return { rows, count: family.length + (r.session.restingChildren ?? 0) - resting + kids.length, isFolded, isOpen, height: isOpen ? rows.reduce((sum, row) => sum + row.height, 0) : 0 };
   }
 
   showSubagent(cx, parent, r) {
@@ -3387,7 +3426,7 @@ export default class Anyhost extends View {
   subRows(ctx, subs, depth = 0) {
     const { t, shown } = ctx;
     return subs.rows.flatMap((s) => {
-      if (s.reveal) return [this.reveal(t, s.id, s.isAll ? `${OWN}/chevron-up` : "chevron-down", s.reveal, () => void (this.revealed.delete(s.key) || this.revealed.add(s.key))).pl(UI.space.sm + depth * UI.space.lg)];
+      if (s.reveal) return [this.reveal(t, s.id, s.isAll ? `${OWN}/chevron-up` : "chevron-down", s.reveal, () => this.toggleRevealed(s.key)).pl(UI.space.sm + depth * UI.space.lg)];
       const r = s.row;
       const isFaded = r !== undefined && recedes(r, Boolean(r.address) && (r.address === shown || r.views.includes(shown)));
       const lead = r !== undefined ? this.harnessIcon(t, r) : (this.programIcon(s.kid.program, t.dim) ?? div().size(UI.icon.body).flex_none());
@@ -4273,16 +4312,6 @@ export default class Anyhost extends View {
     return !r.address && isOpening(r.key);
   }
 
-  boardReconcile(cx) {
-    const changed = shared(CHANGED) ?? 0;
-    const isShown = this.isBoardShown();
-    const isStale = isShown && !this.wasShown;
-    this.wasShown = isShown;
-    if (changed <= this.changedAt && !isStale) return;
-    this.changedAt = Math.max(this.changedAt, changed);
-    this.refresh(cx);
-  }
-
   renderBoard(t, cx) {
     const board = this.board;
     if (board === null) return v_flex().size_full().bg(t.background).child(this.empty(t, "Reading your sessions…"));
@@ -4854,9 +4883,10 @@ export default class Anyhost extends View {
     this.data = null;
     this.dataVersion = 0;
     this.pendingVersion = 0;
+    this.snapshotAt = 0;
     cx.spawn(async (cx) => {
       try {
-        this.apply(JSON.parse(await anyhost(["list", "--json", "--brief"])), Date.now(), Date.now());
+        this.seed(JSON.parse(await anyhost(["list", "--json", "--brief"])), Date.now());
         const { list } = this.cardsNow();
         const byKey = new Map(list.map((c) => [c.key, c]));
         const isChild = (c) => byKey.has(c.parent);
@@ -4878,7 +4908,6 @@ export default class Anyhost extends View {
       cx.spawn(async (cx) => {
         try {
           await anyhost([command, "--after", days === null ? "never" : String(days)]);
-          setShared(CHANGED, Date.now());
         } catch (error) {
           this[field] = undefined;
           notify({ title: failed, body: messageOf(error), level: "error" });
@@ -5562,7 +5591,6 @@ export default class Anyhost extends View {
         await anyhost(["machines", "--add", target], LONG_MS);
         notify({ title: `Added ${target}`, body: "Its sessions show on every machine.", level: "success" });
         this.listed = JSON.parse(await anyhost(["machines", "--json"]));
-        setShared(CHANGED, Date.now());
       } catch (error) {
         this.failed = messageOf(error);
       }
@@ -5649,8 +5677,7 @@ export default class Anyhost extends View {
               cx.spawn(async (cx) => {
                 try {
                   await anyhost(["machines", "--remove", p.name]);
-                  setShared(CHANGED, Date.now());
-                  closeOverlay(props().overlay);
+                          closeOverlay(props().overlay);
                 } catch (error) {
                   this.failed = messageOf(error);
                   this.removing = false;

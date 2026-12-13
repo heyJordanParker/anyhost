@@ -40,7 +40,7 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 - Placement is Kubernetes' desired state. The Pool's claims row holds the holder (`device`), the machine the session should run on (`wanted`), a start's `spec` and the last `error`, and each program reconciles every session against it (`placeSession` in `move.ts`). Only the holder writes a journal: the Pool refuses a frame whose `holder` is another machine with 409.
 - Marks, pins, tag names, rules, project names and preferences live in `shared.json` in R2. Every change is an intent applied to the newest copy with an etag (`updateObject` in `shared.ts`), as Kubernetes' Server-Side Apply. A mark holds until the person prompts the session or it waits for them. Only Restore clears Deleted.
 - A session's parent is the one cmod records in its transcript when a task starts it, as Kubernetes' `ownerReferences`. The list follows each parent up to the agent at the top, and a fork you make, which has no parent, lists under its source's parent (`parentsOf` in `sessions.ts`). A session with no parent in a temp folder is an agent's probe and stays off the list. A start on another machine runs `cmod sessions start --parent` there (`startIn` in `move.ts`). cmod hands an ended session's mail to anyhost's `cmod/Sessions` `send`, which hands it to cmod on the holder (`mail` in `MoveHere`).
-- The pane's changes go through one queue, `anyhost.outbox`, as Replicache's pending mutations, and `anyhost list --wait <version>` answers the agents changed since, as a Kubernetes watch.
+- The sidebar copies T3 Code's shell (`herdr/anyhost/Precedent.md`): serve streams open and newest settled sessions over a WebSocket (`serveShell`), each patch once the pane is ready. Changes go through `anyhost.outbox`.
 - Undo follows Gmail's Undo Send: an action with an undo toast waits in `anyhost.outbox` until the toast hides, and undo drops it (`undoHeld`).
 - `relocate` rewrites the writer's paths into this machine's, so a moved session reads as local.
 
@@ -54,7 +54,7 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 - macOS refuses a unix socket path over 104 bytes, so tests keep `XDG_STATE_HOME` short.
 - cmod's `sessions list --running --device` is the one source of the sessions that run here, read only by `runningHere` in `device.ts`. The list shows the last read, refreshed on cmod `Change` events, hooks and terminal changes, and only a read that differs acts. A decision reads fresh (`here.running()`).
 - workerd closes a hibernated socket that never sent a frame only on eviction (workerd issue #7566), so sockets ping as they open.
-- The Herdr app cuts a render off after 50 ms and an event after 500 ms (`Budgets` in gpui-kit's `sandbox.rs`), with no `catch` or `finally`. So a render only draws a model built in a task (`computeModel`), the pane holds no flag across an `await`, and builds cards one step per `sync` (`building`).
+- The Herdr app cuts a render off after 50 ms and an event after 500 ms (`Budgets` in gpui-kit's `sandbox.rs`), with no `catch` or `finally`. So a render only draws a model built in a task (`computeModel`), and the pane holds no flag across an `await`.
 - Herdr's shared state cuts keys at a NUL.
 - anyhost changes the Herdr app's layout only with its commands. A closed pane's space goes to the pane before it.
 

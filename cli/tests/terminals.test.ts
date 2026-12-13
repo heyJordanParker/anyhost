@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { dirname, join } from 'node:path'
 import { startOf } from '../src/claude.ts'
 import { memoryRelay, until } from './memory.ts'
-import { anyhostOn, cmodServeOf, coreEvent, coreSays, decoder, hookOn, LAPTOP, logOf, machineFor, metadataLine, OTHER_SESSION, postTo, runningOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, STANDIN, temporaryFolder, terminalIn, watchList, withCmod } from './program.ts'
+import { anyhostOn, cmodServeOf, coreEvent, coreSays, decoder, hookOn, LAPTOP, logOf, loggedIn, machineFor, metadataLine, OTHER_SESSION, postTo, runningOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, STANDIN, temporaryFolder, terminalIn, watchList, withCmod } from './program.ts'
 
 const SHELL = ['/bin/zsh', '-l']
 const CLAUDE = ['claude']
@@ -92,6 +92,19 @@ test('Sleep releases a session through cmod, which ends its Claude Code, and the
   expect(logOf(laptop.folder, 'cmod.log')).toContain(`sessions release ${SESSION}`)
   expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('kill'))).toEqual(['kill t1'])
   expect((await sharedIn(relay)).archived?.[SESSION]).toBeUndefined()
+}, 60_000)
+
+test('a tab herdr-core kept as a shell that runs cmod sessions attach closes once its session no longer runs, as a tab cmod released does', async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const cwd = transcriptIn(laptop)
+  coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t1', SHELL, { 'anyhost.session': SESSION }, ['cmod', 'sessions', 'attach', SESSION])] })
+
+  await serveOn({ ...laptop.env, ANYHOST_ASLEEP_TAB_MS: '1000' })
+  await hookOn(laptop.socket, 'started', cwd)
+  await loggedIn(laptop.folder, 'calls.log', 'kill t1')
+
+  expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('kill'))).toEqual(['kill t1'])
 }, 60_000)
 
 test('Restart of a session that runs in a tab of its own, as an older anyhost started them, archives nothing when cmod kills the tab, while a tab the person closes still archives its session', async () => {

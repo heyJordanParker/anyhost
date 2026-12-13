@@ -1,7 +1,7 @@
 import { afterAll } from 'bun:test'
 import type { SpawnOptions, Subprocess } from 'bun'
 import { dlopen, FFIType } from 'bun:ffi'
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, watch, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
@@ -409,6 +409,17 @@ export const ranAnHourAgo = (machine: { readonly env: Record<string, string> }):
 export const LAPTOP: Device = { id: 'device-laptop', name: 'anyhost-b', os: 'linux', arch: 'arm64' }
 export const WORKER: Device = { id: 'device-worker', name: 'anyhost-a', os: 'linux', arch: 'arm64' }
 export const logOf = (folder: string, name: string): string[] => readFileSync(join(folder, name), { encoding: 'utf8', flag: 'a+' }).split('\n').filter((line) => line !== '')
+export const loggedIn = (folder: string, name: string, line: string): Promise<void> =>
+  new Promise((resolve) => {
+    const isLogged = (): boolean => logOf(folder, name).includes(line)
+    if (isLogged()) return resolve()
+    const watcher = watch(folder, () => {
+      if (!isLogged()) return
+      watcher.close()
+      resolve()
+    })
+    whenTestEnds(() => watcher.close())
+  })
 export const stopsOf = (folder: string, session: string): number => logOf(folder, 'cmod.log').filter((line) => line === `sessions release ${session}` || line === `sessions end ${session}` || line.startsWith(`sessions end ${session} `)).length
 type Run = { readonly at: number; readonly cwd: string; readonly session: string; readonly command: string }
 const startsOn = (folder: string): Run[] =>

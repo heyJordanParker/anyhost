@@ -14,6 +14,7 @@ import { connectRelay } from './relay.ts'
 import { openSession, repoSlug, restoreData, resumeHere } from './resume.ts'
 import { askProgram, PROGRAM_RESTART_MS, serve, serveSocket, work, type JoinedRelay, type Status } from './serve.ts'
 import { agentsOf, indexesOf, latestSessions, type Agents, type ListedSession } from './sessions.ts'
+import { shellRowOf } from './shell.ts'
 import { oldDeletes, purgesDue, withOldDeletes } from './purges.ts'
 import { claimsOf } from './claims.ts'
 import { PURGE_AFTER_DAYS, SETTLE_MOST_DAYS, sharedOf } from './shared.ts'
@@ -22,6 +23,7 @@ const USAGE = `anyhost ${plugin.version} keeps every Claude Code and Codex sessi
 
   anyhost list [--json] [--wait <version>]
                                      list every session of every machine, once the list moved past that version
+  anyhost shell                      print the address and token of the WebSocket that streams the sidebar's sessions
   anyhost resume <session> [--take]  continue a Claude Code or Codex session on this machine, in this terminal
   anyhost resume --data <mod> --from <machine>
                                      place a machine's copy of a mod's data folder into this machine's empty one, which this machine keeps from then on
@@ -276,9 +278,15 @@ async function main(argv: string[]): Promise<number> {
     console.log(values.json === true ? JSON.stringify(listed) : machineTable(listed.machines, listed.here))
     return 0
   }
+  if (command === 'shell' && rest.length === 0) {
+    const shell = await askProgram<{ readonly url: string; readonly token: string }>('/shell', undefined, existsSync(serveSocket()) ? PROGRAM_RESTART_MS : 0)
+    if (shell === undefined) throw noProgram()
+    console.log(JSON.stringify(shell))
+    return 0
+  }
   if (command === 'list') {
     const listed = (await askProgram<Agents>(values.wait === undefined ? '/agents' : `/agents?after=${encodeURIComponent(values.wait)}`, undefined, existsSync(serveSocket()) ? PROGRAM_RESTART_MS : 0)) ?? (await connected(async (capture) => ({ ...(await agentsOf(capture)), here: capture.device.id, machines: await machinesOf(capture.relay) })))
-    const brief = values.brief === true ? { ...listed, agents: listed.agents.map(({ id, tool, title, cwd, repo, repoFolder, machine, holder, entrypoint, lastSaid, lastActivity, lastPromptAt, status, statusSince, background, terminal, runner, state, stateSince, isAsking, snoozedUntil, visitedAt, deleted, parent, isHeadless, metadata, rule, source, pinned, tags, stage }) => ({ id, tool, title, terminal, runner, cwd, repo, repoFolder, machine, holder, entrypoint, lastSaid: (lastSaid ?? '').slice(0, 160), lastActivity, lastPromptAt: lastPromptAt ?? '', status, statusSince, background, state, stateSince, isAsking, snoozedUntil, visitedAt, deleted: deleted === true, parent, isHeadless, metadata, rule, source: source ?? '', pinned, tags, stage })) } : listed
+    const brief = values.brief === true ? { ...listed, agents: listed.agents.map(shellRowOf) } : listed
     console.log(values.json === true ? JSON.stringify(brief, null, values.brief === true ? undefined : 2) : table(listed.agents))
     return 0
   }
