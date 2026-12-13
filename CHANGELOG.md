@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.14] - 2026-12-13
+
+### Changed
+- A working session's replies no longer rewrite the sidebar summary every Herdr view redraws from. The summary changes only when a session's status, place or project changes, so the other views stop redrawing on every reply.
+
 ## [0.19.13] - 2026-12-13
 
 ### Changed

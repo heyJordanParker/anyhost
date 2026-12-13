@@ -2018,26 +2018,26 @@ export default class Anyhost extends View {
       const isHeld = !r.isChild && OPEN_SECTIONS.has(r.section);
       const w = known.get(id);
       if (w) {
-        if (isHeld && w.newest === null) w.newest = this.factsOf(r);
+        if (isHeld && (w.newest === null || r.statusSinceMs > w.newest.since)) w.newest = this.factsOf(r);
         if (isHeld && r.address) w.live++;
         continue;
       }
       const isLoose = !hasWorktrees(r.projectKey);
       const branch = this.branchOf(r.machine, r.checkout)?.branch ?? r.checkout.split("/").pop();
-      known.set(id, { id, key: r.projectKey, machine: r.machine, folder: isLoose ? null : r.checkout, checkout: r.checkout, at: Date.parse(r.at) || 0, name: isLoose ? r.projectName : `${r.projectName} · ${branch}`, newest: isHeld ? this.factsOf(r) : null, live: isHeld && r.address ? 1 : 0 });
+      known.set(id, { id, key: r.projectKey, machine: r.machine, folder: isLoose ? null : r.checkout, checkout: r.checkout, name: isLoose ? r.projectName : `${r.projectName} · ${branch}`, newest: isHeld ? this.factsOf(r) : null, live: isHeld && r.address ? 1 : 0 });
     }
-    return [...known.values()];
+    return [...known.values()].sort((a, b) => a.id.localeCompare(b.id));
   }
 
   factsOf(r) {
-    return { ...targetOf(r), isChild: Boolean(r.isChild), parent: r.parent, placed: r.placed, state: r.state, since: r.statusSinceMs, background: r.background, pinned: r.pinned, section: r.section, snoozedUntil: r.snoozedUntil, projectKey: r.projectKey, projectName: r.projectName, type: r.type, notifies: r.notifies, isUnread: r.isUnread, cwd: r.session.cwd, tags: r.tags, stage: r.stage, views: r.views, at: r.at };
+    return { ...targetOf(r), isChild: Boolean(r.isChild), parent: r.parent, placed: r.placed, state: r.state, since: r.statusSinceMs, background: r.background, pinned: r.pinned, section: r.section, snoozedUntil: r.snoozedUntil, projectKey: r.projectKey, projectName: r.projectName, type: r.type, notifies: r.notifies, isUnread: r.isUnread, cwd: r.session.cwd, tags: r.tags, stage: r.stage, views: r.views };
   }
 
   pulseOf(rows) {
     const here = this.hereName();
     const machinesListed = [...this.data.devices]
       .sort((a, b) => (a.name === here ? -1 : b.name === here ? 1 : a.name.localeCompare(b.name)))
-      .map((d) => ({ name: d.name, place: this.placeOf(d.name), home: d.roots?.home ?? "", on: this.onOf(d.name), connected: d.id === this.data.here || d.connected, seenAt: d.seenAt ?? null, working: rows.filter((r) => r.machine === d.name && r.type === "inbox" && !r.isChild && isRunning(r.state)).length }));
+      .map((d) => ({ name: d.name, place: this.placeOf(d.name), home: d.roots?.home ?? "", on: this.onOf(d.name), connected: d.id === this.data.here || d.connected, seenAt: d.id === this.data.here || d.connected ? null : (d.seenAt ?? null), working: rows.filter((r) => r.machine === d.name && r.type === "inbox" && !r.isChild && isRunning(r.state)).length }));
     const projects = new Map();
     const names = this.cardsNow().names;
     const counted = rows.filter((r) => LISTED_SECTIONS.has(r.section));
@@ -2055,12 +2055,13 @@ export default class Anyhost extends View {
     const listed = [...projects.values()].map((p) => {
       const onMachines = [...new Set(p.rows.map((r) => r.machine))];
       const checkouts = Object.fromEntries(onMachines.map((m) => [m, [...new Set(p.rows.filter((r) => r.machine === m).sort(byRecent).map((r) => r.checkout))]]));
-      const unread = p.rows.filter((r) => r.isUnread && !r.archived).map((r) => ({ key: r.key, at: r.at, machine: r.machine, checkout: r.checkout }));
-      return { key: p.key, name: p.name, defaultName: p.defaultName, isNamed: p.isNamed, ...this.countsOf(p.rows), worktrees: hasWorktrees(p.key) ? this.worktreesOf(p) : [], machines: onMachines, checkouts, newest: p.newest, unread };
+      const unread = p.rows.filter((r) => r.isUnread && !r.archived).map((r) => ({ key: r.key, machine: r.machine, checkout: r.checkout }));
+      return { key: p.key, name: p.name, defaultName: p.defaultName, isNamed: p.isNamed, ...this.countsOf(p.rows), worktrees: hasWorktrees(p.key) ? this.worktreesOf(p).map(({ newest, ...w }) => w) : [], machines: onMachines, checkouts, newest: p.newest, unread };
     });
     const order = this.orderNow();
     listed.sort((a, b) => placeIn(order, a.key) - placeIn(order, b.key) || b.newest - a.newest);
-    return { here, device: this.data.here, adopted: this.adopted, projectOrder: order, pinOrder: this.pinOrderNow(), all: { ...this.countsOf(counted), machines: machinesListed }, projects: listed, workspaces: this.workspacesOf(rows), sessions: Object.fromEntries(rows.filter((r) => r.address || (!r.isChild && OPEN_SECTIONS.has(r.section))).map((r) => [r.key, this.factsOf(r)])), closed: closedKeys().map((key) => rows.find((r) => r.key === key)).filter((r) => r?.archived && !r.deleted).map((r) => this.factsOf(r)), tags: this.data.tags, stages: this.data.stages, tagUses: Object.fromEntries(Object.keys(this.data.tags).map((id) => [id, rows.filter((r) => r.tags.includes(id)).map((r) => r.key)])), targets: this.data.devices.filter((d) => d.id !== this.data.here && d.connected).map((d) => d.name), settleAfterDays: this.data.settleAfterDays, purgeAfterDays: this.data.purgeAfterDays, pinned: this.pinnedOf(rows.filter((r) => r.section === "pinned")).map((r) => ({ key: r.key, title: r.title, harness: r.harness, state: r.state, space: this.onOf(r.machine) === null ? null : placedSpace(this.onOf(r.machine), r.space) })), known: [...new Map(rows.filter((r) => !r.deleted).map((r) => [r.projectKey, { key: r.projectKey, name: r.projectName }])).values()] };
+    const projectsListed = listed.map(({ newest, ...p }) => p);
+    return { here, device: this.data.here, adopted: this.adopted, projectOrder: order, pinOrder: this.pinOrderNow(), all: { ...this.countsOf(counted), machines: machinesListed }, projects: projectsListed, workspaces: this.workspacesOf(rows), sessions: Object.fromEntries(rows.filter((r) => r.address || (!r.isChild && OPEN_SECTIONS.has(r.section))).map((r) => [r.key, this.factsOf(r)])), closed: closedKeys().map((key) => rows.find((r) => r.key === key)).filter((r) => r?.archived && !r.deleted).map((r) => this.factsOf(r)), tags: this.data.tags, stages: this.data.stages, tagUses: Object.fromEntries(Object.keys(this.data.tags).map((id) => [id, rows.filter((r) => r.tags.includes(id)).map((r) => r.key)])), targets: this.data.devices.filter((d) => d.id !== this.data.here && d.connected).map((d) => d.name), settleAfterDays: this.data.settleAfterDays, purgeAfterDays: this.data.purgeAfterDays, pinned: this.pinnedOf(rows.filter((r) => r.section === "pinned")).map((r) => ({ key: r.key, title: r.title, harness: r.harness, state: r.state, space: this.onOf(r.machine) === null ? null : placedSpace(this.onOf(r.machine), r.space) })), known: [...new Map(rows.filter((r) => !r.deleted).map((r) => [r.projectKey, { key: r.projectKey, name: r.projectName }])).values()] };
   }
 
 
@@ -2310,7 +2311,7 @@ export default class Anyhost extends View {
     const first = firstWorktreeOf(key, machine);
     if (first !== null) return first;
     const pulse = shared(PULSE);
-    const newest = (pulse?.workspaces ?? []).filter((w) => w.key === key && w.checkout && reachOf(w.machine) !== null && (machine === null || w.machine === machine)).sort((a, b) => (b.machine === pulse.here) - (a.machine === pulse.here) || b.at - a.at)[0];
+    const newest = (pulse?.workspaces ?? []).filter((w) => w.key === key && w.checkout && reachOf(w.machine) !== null && (machine === null || w.machine === machine)).sort((a, b) => (b.machine === pulse.here) - (a.machine === pulse.here) || (b.newest?.since ?? 0) - (a.newest?.since ?? 0))[0];
     return newest ? { machine: newest.machine, folder: newest.checkout } : null;
   }
 
@@ -2468,7 +2469,7 @@ export default class Anyhost extends View {
   perform(asked, cx, r) {
     if (asked.action === "startIn") return this.startIn(asked.project, { machine: asked.machine ?? null, folder: asked.folder ?? null });
     if (asked.action === "organize") return this.organize(cx, asked.changes, asked.optimistic ?? []);
-    if (asked.action === "readProject") return (asked.project.unread ?? []).filter((u) => !asked.worktree || sameWorktree(asked.worktree, { machine: u.machine, folder: u.checkout })).forEach((u) => this.markRead(cx, u));
+    if (asked.action === "readProject") return (asked.project.unread ?? []).filter((u) => !asked.worktree || sameWorktree(asked.worktree, { machine: u.machine, folder: u.checkout })).forEach((u) => this.markRead(cx, this.model?.rows.find((each) => each.key === u.key) ?? u));
     if (asked.action === "removeWorktree") return this.confirm({ title: `Remove the worktree ${asked.folder.split("/").pop()}?`, body: "Its folder leaves this machine. Its branch stays.", go: "Remove", removeWorktree: { machine: asked.machine, folder: asked.folder } });
     if (asked.action === "closeTabs") return this.closeTabs(cx, asked.tabs);
     if (asked.action === "reopen") return this.reopenClosed(cx);
