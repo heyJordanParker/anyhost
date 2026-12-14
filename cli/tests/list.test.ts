@@ -13,6 +13,7 @@ test("a hook that changes no running session only asks this machine's cmod which
     await hookOn(laptop.socket, 'turnEnd', laptop.cwd)
     await anyhostOn(laptop.env, ['list', '--json', '--brief'])
   }
+  await until(() => lists().includes('sessions list --every-project --since 1h --json'), "the first backup pass's read of the sessions cmod ended")
   await hookRead()
   const before = lists()
 
