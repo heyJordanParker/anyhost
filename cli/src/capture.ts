@@ -187,6 +187,7 @@ function makeTables(db: Database): void {
     session text not null, path text not null, journal_size integer not null default 0, local_size integer not null default 0,
     tail blob not null default x'', sha256 text not null default '', mtime integer not null default 0, primary key (session, path))`)
   db.run('create index if not exists files_by_path on files (path)')
+  db.run('create index if not exists files_by_mtime on files (mtime)')
   db.run(`create index if not exists files_transcripts on files (session, path, sha256) where ${IS_TRANSCRIPT_PATH}`)
   db.run('create table if not exists line_offsets (path text primary key, offset integer not null)')
   db.run(`create table if not exists sessions (
@@ -1393,11 +1394,11 @@ function statOf(path: string): Stats | undefined {
   }
 }
 
+export const CHANGED_FILES = "select files.session, path, local_size, mtime, sha256 from files join journals using (session) where stopped = '' and mtime >= ?1 and (?2 is null or session = ?2)"
+
 export async function changedFiles(capture: Capture, changedSince = 0, session?: string): Promise<Map<string, Set<string>>> {
   const { db, roots } = capture
-  const rows = db.query<{ session: string; path: string; local_size: number; mtime: number; sha256: string }, [number, string | null]>(
-    "select files.session, path, local_size, mtime, sha256 from files join journals using (session) where stopped = '' and mtime >= ?1 and (?2 is null or session = ?2)",
-  ).all(changedSince, session ?? null)
+  const rows = db.query<{ session: string; path: string; local_size: number; mtime: number; sha256: string }, [number, string | null]>(CHANGED_FILES).all(changedSince, session ?? null)
   const lines = linesFiles(roots)
   const codex = codexState(roots)
   const changed = new Map<string, Set<string>>()

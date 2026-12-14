@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { basename, dirname, join } from 'node:path'
 import { MAX_MESSAGE_BYTES } from '../../relay/protocol.ts'
 import {
-  chainOf, changedFiles, CHUNKED_FROM, compressHot, continueJournal, decompress, encodeRecord, framesOf, hotKey, isCodePart, journalOf, openCapture, openDatabase, ownIndex, QUIET_MS,
+  chainOf, changedFiles, CHANGED_FILES, CHUNKED_FROM, compressHot, continueJournal, decompress, encodeRecord, framesOf, hotKey, isCodePart, journalOf, openCapture, openDatabase, ownIndex, QUIET_MS,
   sealJournal, sealQuiet, sessionsOf, startLineOffsets, uploadSessions, type Problems, type RecordHeader,
 } from '../src/capture.ts'
 import type { Device, MachineRoots } from '../src/device.ts'
@@ -627,4 +627,12 @@ test('a database of a newer anyhost is refused whole, so an older anyhost drops 
   expect(() => openDatabase(join(folder, 'state'))).toThrow(`${join(folder, 'state', 'anyhost.db')} is a database of a newer anyhost, at version 99, and this anyhost reads version 16, so it changes nothing there. Update anyhost on this machine.`)
   const kept = new Database(join(folder, 'state', 'anyhost.db'))
   expect(kept.query<{ count: number }, []>('select count(*) as count from sessions').get()?.count).toBe(1)
+})
+
+test('the backup pass reads only the files written since the pass before, through their mtime, not every file of every journal', () => {
+  const db = openDatabase(temporaryFolder())
+
+  const plan = db.query<{ detail: string }, [number, null]>(`explain query plan ${CHANGED_FILES}`).all(Date.now(), null).map(({ detail }) => detail)
+
+  expect(plan.find((step) => step.includes(' files '))).toMatch(/^SEARCH files USING INDEX \w+ \(mtime>\?\)$/)
 })
