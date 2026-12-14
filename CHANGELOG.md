@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.18] - 2026-12-14
+
+### Fixed
+- A session you keep as a tab stays in its project's tab bar while it sleeps. Since 0.19.13 anyhost closed such a tab once its session stopped running, so a restart of anyhost emptied the tab bars.
+- A tab anyhost closes no longer archives its session. Only a tab you close yourself does.
+
 ## [0.19.17] - 2026-12-14
 
 ### Fixed
