@@ -1005,6 +1005,27 @@ describe('messages between machines', () => {
     const countOf = (label: string): number => [...Object.values(usage.days), usage.unflushed].reduce((sum, counts) => sum + (counts[label]?.count ?? 0), 0)
     expect([countOf('send statuses'), countOf('send cmod $/call cmod/Sessions list'), countOf('send cmod answer'), countOf('op get sessions'), countOf('op get shared.json')]).toEqual([2, 1, 1, 2, 1])
   })
+  test('/v1/usage counts each R2 call the relay makes, over the socket and over HTTP, by the action and key folder R2 bills it under', async () => {
+    const folder = `metered-${run}`
+    await mac.socket.request([{ op: 'put', key: `${folder}/socket.bin`, size: 4 }], [bytesOf(4)])
+    expect((await putObject(mac.token, `${folder}/http.bin`, bytesOf(MAX_MESSAGE_BYTES + 1))).status).toBe(200)
+    const key = `${folder}/multipart.bin`
+    const upload = (method: string, query: string, body?: Uint8Array | string): Promise<Json> =>
+      fetch(`${objectUrl(key)}?${query}`, { method, ...(body === undefined ? {} : { body }), headers: { authorization: `Bearer ${mac.token}` } }).then(json)
+    const { uploadId } = (await upload('POST', 'uploads')) as { uploadId: string }
+    const parts = [
+      { partNumber: 1, etag: ((await upload('PUT', `partNumber=1&uploadId=${uploadId}`, bytesOf(5 * 2 ** 20, 1))) as { etag: string }).etag },
+      { partNumber: 2, etag: ((await upload('PUT', `partNumber=2&uploadId=${uploadId}`, bytesOf(10, 2))) as { etag: string }).etag },
+    ]
+    await upload('POST', `uploadId=${uploadId}`, JSON.stringify({ parts }))
+    await mac.socket.results({ op: 'list', prefix: `${folder}/` })
+    expect((await getObject(mac.token, `${folder}/http.bin`, { range: 'bytes=0-9' })).status).toBe(206)
+
+    const usage = (await (await fetch(url('/v1/usage'), { headers: { authorization: `Bearer ${mac.token}` } })).json()) as { days: Record<string, Record<string, { count: number }>>; unflushed: Record<string, { count: number }> }
+    const countOf = (label: string): number => [...Object.values(usage.days), usage.unflushed].reduce((sum, counts) => sum + (counts[label]?.count ?? 0), 0)
+    const expected: Record<string, number> = { PutObject: 2, CreateMultipartUpload: 1, UploadPart: 2, CompleteMultipartUpload: 1, ListObjects: 1, GetObject: 1 }
+    expect(Object.fromEntries(Object.keys(expected).map((action) => [action, countOf(`r2 ${action} ${folder}`)]))).toEqual(expected)
+  })
 })
 
 describe('presence', () => {

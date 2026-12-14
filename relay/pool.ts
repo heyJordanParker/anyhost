@@ -173,7 +173,81 @@ function joiningOf(value: unknown): JoiningDevice | undefined {
   return isText(id) && isText(name) && isText(os) && isText(arch) && roots !== undefined ? { id, name, os, arch, roots } : undefined
 }
 
-export async function conditionalPut(bucket: R2Bucket, key: string, body: ReadableStream | Uint8Array | null, onlyIf: Headers): Promise<{ readonly stored: R2Object } | { readonly etag: string | undefined }> {
+export type R2Action = 'PutObject' | 'GetObject' | 'HeadObject' | 'ListObjects' | 'DeleteObjects' | 'CreateMultipartUpload' | 'UploadPart' | 'CompleteMultipartUpload' | 'AbortMultipartUpload'
+export type R2Call = { readonly action: R2Action; readonly key: string }
+export type Bucket = {
+  put(key: string, value: ReadableStream | ArrayBuffer | ArrayBufferView | string | null | Blob, options?: R2PutOptions): Promise<R2Object | null>
+  get(key: string, options?: R2GetOptions): Promise<R2ObjectBody | R2Object | null>
+  head(key: string): Promise<R2Object | null>
+  list(options?: R2ListOptions): Promise<R2Objects>
+  delete(keys: string | string[]): Promise<void>
+  createMultipartUpload(key: string): Promise<R2MultipartUpload>
+  resumeMultipartUpload(key: string, uploadId: string): R2MultipartUpload
+}
+const CLASS_A: ReadonlySet<R2Action> = new Set(['PutObject', 'ListObjects', 'CreateMultipartUpload', 'UploadPart', 'CompleteMultipartUpload'])
+const CLASS_B: ReadonlySet<R2Action> = new Set(['GetObject', 'HeadObject'])
+const R2_LABEL = /^r2 (\S+) /
+const r2Label = ({ action, key }: R2Call): string => `r2 ${action} ${key.split('/')[0] ?? ''}`
+const isR2Call = (value: unknown): value is R2Call => isRecord(value) && typeof value['key'] === 'string' && (CLASS_A.has(value['action'] as R2Action) || CLASS_B.has(value['action'] as R2Action) || value['action'] === 'DeleteObjects' || value['action'] === 'AbortMultipartUpload')
+
+export function meteredBucket(bucket: R2Bucket, meter: (call: R2Call) => void): Bucket {
+  const metered = (upload: R2MultipartUpload): R2MultipartUpload => ({
+    key: upload.key,
+    uploadId: upload.uploadId,
+    uploadPart: (partNumber, value, options) => {
+      meter({ action: 'UploadPart', key: upload.key })
+      return upload.uploadPart(partNumber, value, options)
+    },
+    abort: () => {
+      meter({ action: 'AbortMultipartUpload', key: upload.key })
+      return upload.abort()
+    },
+    complete: (parts) => {
+      meter({ action: 'CompleteMultipartUpload', key: upload.key })
+      return upload.complete(parts)
+    },
+  })
+  return {
+    put: (key, value, options) => {
+      meter({ action: 'PutObject', key })
+      return bucket.put(key, value, options)
+    },
+    get: (key, options) => {
+      meter({ action: 'GetObject', key })
+      return bucket.get(key, options)
+    },
+    head: (key) => {
+      meter({ action: 'HeadObject', key })
+      return bucket.head(key)
+    },
+    list: (options) => {
+      meter({ action: 'ListObjects', key: options?.prefix ?? '' })
+      return bucket.list(options)
+    },
+    delete: (keys) => {
+      meter({ action: 'DeleteObjects', key: typeof keys === 'string' ? keys : (keys[0] ?? '') })
+      return bucket.delete(keys)
+    },
+    createMultipartUpload: async (key) => {
+      meter({ action: 'CreateMultipartUpload', key })
+      return metered(await bucket.createMultipartUpload(key))
+    },
+    resumeMultipartUpload: (key, uploadId) => metered(bucket.resumeMultipartUpload(key, uploadId)),
+  }
+}
+
+export function billOf(counts: Readonly<Record<string, Counted>>): { readonly classA: number; readonly classB: number } {
+  let classA = 0
+  let classB = 0
+  for (const [label, { count }] of Object.entries(counts)) {
+    const action = R2_LABEL.exec(label)?.[1] as R2Action | undefined
+    if (action !== undefined && CLASS_A.has(action)) classA += count
+    if (action !== undefined && CLASS_B.has(action)) classB += count
+  }
+  return { classA, classB }
+}
+
+export async function conditionalPut(bucket: Bucket, key: string, body: ReadableStream | Uint8Array | null, onlyIf: Headers): Promise<{ readonly stored: R2Object } | { readonly etag: string | undefined }> {
   const stored = await bucket.put(key, body, { onlyIf })
   return stored === null ? { etag: (await bucket.head(key))?.etag } : { stored }
 }
@@ -213,12 +287,14 @@ export class Pool extends DurableObject<Env> {
   readonly #ended = new WeakSet<WebSocket>()
   readonly #liveMs: number
   readonly #usage = new Map<string, Counted>()
+  readonly #bucket: Bucket
   #flushedAt = Date.now()
   #label = 'start'
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     this.#liveMs = Number(env.LIVE_MS ?? LIVE_MS)
+    this.#bucket = meteredBucket(env.BUCKET, (call) => this.#meter([call]))
     const count = (read: number, written: number): void => {
       const counted = this.#countOf(this.#label)
       counted.read += read
@@ -233,6 +309,15 @@ export class Pool extends DurableObject<Env> {
     const counted = this.#usage.get(label) ?? { count: 0, read: 0, written: 0 }
     this.#usage.set(label, counted)
     return counted
+  }
+
+  #meter(calls: readonly R2Call[]): void {
+    for (const call of calls) this.#countOf(r2Label(call)).count += 1
+  }
+
+  async meter(calls: readonly unknown[]): Promise<void> {
+    this.#counted('meter')
+    this.#meter(calls.filter(isR2Call))
   }
 
   #counted(label: string): void {
@@ -262,7 +347,9 @@ export class Pool extends DurableObject<Env> {
     this.#counted('usage')
     if (this.#tokenDevice(await sha256(token)) === undefined) return refuse(401, 'unknown_token', 'The relay knows no machine with this token. Join it with a link from Add a machine.')
     const rows = this.#sql.exec<{ day: string; counts: string }>('select day, counts from usage order by day').toArray()
-    return { status: 200, body: { days: Object.fromEntries(rows.map(({ day, counts }) => [day, jsonOf(counts)])), unflushed: Object.fromEntries(this.#usage) } }
+    const days = Object.fromEntries(rows.map(({ day, counts }) => [day, jsonOf(counts) as Record<string, Counted>]))
+    const unflushed = Object.fromEntries(this.#usage)
+    return { status: 200, body: { days, unflushed, bills: Object.fromEntries(Object.entries(days).map(([day, counts]) => [day, billOf(counts)])), unflushedBill: billOf(unflushed) } }
   }
 
   #tokenDevice(tokenSha256: string): DeviceRef | undefined {
@@ -284,7 +371,7 @@ export class Pool extends DurableObject<Env> {
       this.#sql.exec("alter table devices add column program text not null default ''")
     }
     if (this.#sql.exec("select name from sqlite_master where type = 'table' and name = 'board_log'").toArray().length > 0) {
-      await this.env.BUCKET.delete(BOARD_SNAPSHOT)
+      await this.#bucket.delete(BOARD_SNAPSHOT)
       this.#sql.exec('drop table board_log')
     }
     this.#sql.exec(CHANGES)
@@ -298,12 +385,12 @@ export class Pool extends DurableObject<Env> {
     const importEach = async (prefix: string, add: (name: string, record: Record<string, unknown>, uploaded: number) => boolean): Promise<void> => {
       let cursor: string | undefined
       do {
-        const page = await this.env.BUCKET.list({ prefix, limit: MAX_KEYS, ...(cursor === undefined ? {} : { cursor }) })
+        const page = await this.#bucket.list({ prefix, limit: MAX_KEYS, ...(cursor === undefined ? {} : { cursor }) })
         for (let at = 0; at < page.objects.length; at += IMPORT_READS) {
           await Promise.all(
             page.objects.slice(at, at + IMPORT_READS).map(async ({ key }) => {
-              const stored = await this.env.BUCKET.get(key)
-              if (stored === null) return
+              const stored = await this.#bucket.get(key)
+              if (stored === null || !('json' in stored)) return
               const record: unknown = await stored.json().catch(() => undefined)
               const name = key.slice(prefix.length, -'.json'.length)
               if (key.endsWith('.json') && isRecord(record) && add(name, record, stored.uploaded.getTime())) imported.push(key)
@@ -336,7 +423,7 @@ export class Pool extends DurableObject<Env> {
       if (this.#sql.exec('select session from claims where session = ?', session).toArray().length === 0) this.#writeClaim(session, { device })
       return true
     })
-    for (let at = 0; at < imported.length; at += MAX_KEYS) await this.env.BUCKET.delete(imported.slice(at, at + MAX_KEYS))
+    for (let at = 0; at < imported.length; at += MAX_KEYS) await this.#bucket.delete(imported.slice(at, at + MAX_KEYS))
     if (imported.length > 0) console.log(`The relay imported ${imported.length} device and claim records from R2 and deleted them there.`)
   }
 
@@ -441,7 +528,7 @@ export class Pool extends DurableObject<Env> {
     const done = rows.filter(({ frames }) => (jsonOf(frames) as BatchFrame[]).every((frame) => sealed(frame.session) >= frame.end)).map(({ key }) => key)
     for (let from = 0; from < done.length; from += MAX_KEYS) {
       const keys = done.slice(from, from + MAX_KEYS)
-      await this.env.BUCKET.delete(keys)
+      await this.#bucket.delete(keys)
       for (const key of keys) this.#sql.exec('delete from batches where key = ?', key)
     }
     if (done.length === rows.length) this.#sql.exec('delete from sealed where session = ?', session)
@@ -511,17 +598,17 @@ export class Pool extends DurableObject<Env> {
     return { status: 200, body: { ...healthOf(this.env), token, device: { id: device.id, name: device.name } } satisfies Joined }
   }
 
-  async authorize(token: string, version: string | null, holder?: string): Promise<{ refused: Reply } | { device: DeviceRef; write?: Write }> {
+  async authorize(token: string, version: string | null, holder?: string, calls: readonly unknown[] = []): Promise<{ refused: Reply } | { device: DeviceRef; write?: Write }> {
     this.#counted('authorize')
     const row = this.#deviceOf(await sha256(token), version)
     if (row === undefined) return { refused: refuse(401, 'unknown_token', 'The relay knows no machine with this token. Join it with a link from Add a machine.') }
     if ('olderProgram' in row) return { refused: refuse(426, 'older_program', row.olderProgram) }
     if (row.removed_at !== null) return { refused: refuse(403, 'removed', REMOVED_MESSAGE) }
     const device = { id: row.id, name: row.name }
-    if (holder === undefined) return { device }
-    const write = this.#startWrite(device, holder)
-    if ('holder' in write) return { refused: refuse(409, 'held', `${write.holder.name} holds the session ${holder}.`, { holder: write.holder }) }
-    return { device, write: new Write(write.done) }
+    const write = holder === undefined ? undefined : this.#startWrite(device, holder)
+    if (write !== undefined && 'holder' in write) return { refused: refuse(409, 'held', `${write.holder.name} holds the session ${holder}.`, { holder: write.holder }) }
+    this.#meter(calls.filter(isR2Call))
+    return write === undefined ? { device } : { device, write: new Write(write.done) }
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -665,7 +752,7 @@ export class Pool extends DurableObject<Env> {
         if (unless !== undefined && !(isRecord(unless) && isText(unless['noneMatch']))) return invalid('A get\'s if is {"noneMatch":"<etag>"}.')
         const range: unknown = op.range
         if (range !== undefined && !(isRecord(range) && isCount(range['position']) && isCount(range['length']) && range['length'] > 0)) return invalid('A get\'s range is {"position":<byte>,"length":<bytes>}.')
-        const object: R2Object | R2ObjectBody | null = await this.env.BUCKET.get(op.key, {
+        const object: R2Object | R2ObjectBody | null = await this.#bucket.get(op.key, {
           ...(op.if === undefined ? {} : { onlyIf: { etagDoesNotMatch: op.if.noneMatch } }),
           ...(op.range === undefined ? {} : { range: { offset: op.range.position, length: op.range.length } }),
         })
@@ -679,7 +766,7 @@ export class Pool extends DurableObject<Env> {
         if (op.holder !== undefined && !isText(op.holder)) return invalid('A put\'s holder names a session.')
         const write = op.holder === undefined ? undefined : this.#startWrite(device, op.holder)
         if (write !== undefined && 'holder' in write) return { status: 409, holder: write.holder }
-        const written = await conditionalPut(this.env.BUCKET, op.key, bytes, new Headers(op.if === undefined ? {} : conditionHeaders(op.if))).finally(write?.done)
+        const written = await conditionalPut(this.#bucket, op.key, bytes, new Headers(op.if === undefined ? {} : conditionHeaders(op.if))).finally(write?.done)
         if ('stored' in written) return { status: 200, etag: written.stored.etag }
         return written.etag === undefined ? { status: 412 } : { status: 412, etag: written.etag }
       }
@@ -719,7 +806,7 @@ export class Pool extends DurableObject<Env> {
       }
       case 'list': {
         if (typeof op.prefix !== 'string') return invalid('A list names its prefix.')
-        const page = await this.env.BUCKET.list({ prefix: op.prefix, limit: MAX_KEYS, ...(isText(op.cursor) ? { cursor: op.cursor } : {}) })
+        const page = await this.#bucket.list({ prefix: op.prefix, limit: MAX_KEYS, ...(isText(op.cursor) ? { cursor: op.cursor } : {}) })
         const objects = page.objects.map(({ key, size, uploaded, etag }) => ({ key, size, uploaded: uploaded.getTime(), etag }))
         return page.truncated ? { status: 200, objects, cursor: page.cursor } : { status: 200, objects }
       }
@@ -728,7 +815,7 @@ export class Pool extends DurableObject<Env> {
         if (op.holder !== undefined && !isText(op.holder)) return invalid('A delete\'s holder names a session.')
         const held = op.holder === undefined ? undefined : this.#holderOf(op.holder)
         if (held !== undefined && held.id !== device.id) return { status: 409, holder: held }
-        if (op.keys.length > 0) await this.env.BUCKET.delete([...op.keys])
+        if (op.keys.length > 0) await this.#bucket.delete([...op.keys])
         return { status: 200 }
       }
       case 'claim': {
