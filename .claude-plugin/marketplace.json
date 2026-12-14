@@ -10,8 +10,8 @@
       "description": "Every Claude Code and Codex session of every machine, kept in R2, listed everywhere and resumed on any machine",
       "source": {
         "source": "archive",
-        "url": "https://github.com/heyJordanParker/anyhost/releases/download/v0.19.16/anyhost-0.19.16.zip",
-        "sha256": "3780d92a7abfc88a746eba26542b225f7cd522accd2c131beb165a753e7a3154"
+        "url": "https://github.com/heyJordanParker/anyhost/releases/download/v0.19.17/anyhost-0.19.17.zip",
+        "sha256": "0f2631ffca459a49dc62136487249d88e77db107e8c4aceee79c267c164e1bfe"
       }
     },
     {
