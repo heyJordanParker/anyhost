@@ -9,8 +9,8 @@ const PUSH_GAP_MS = 10_000
 const LARGEST_CODE_FILE = 100 * 1024 * 1024
 const NETWORK_MS = 10 * 60_000
 const PART_LIMIT = 64 * 1024
-const GROUP_BYTES = 2 ** 20
-const LARGEST_GROUP = 4 * GROUP_BYTES
+const GROUP_BYTES = 2 ** 18
+const LARGEST_GROUP = 2 * GROUP_BYTES
 const GROUP_PATH_BYTES = 2 ** 17
 const EMPTY_TREE: Readonly<Record<string, string>> = {
   sha1: '4b825dc642cb6eb9a060e54bf8d69288fbee4904',
