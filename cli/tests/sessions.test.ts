@@ -209,7 +209,7 @@ test('a journal compacted after its transcript went up whole twice and its code 
   await uploaded()
   await writeIndex(writer)
 
-  const journalBytes = async (): Promise<number> => (await relay.objects.list({ prefix: `journals/${session}/` })).objects.reduce((total, { size }) => total + size, 0)
+  const journalBytes = async (): Promise<number> => (await relay.objects.list({ prefix: `journals/${session}/` })).objects.reduce((total, { size }) => total + size, 0) + (await relay.hot(session)).reduce((total, { length }) => total + length, 0)
   const restoredHome = join(temporaryFolder(), 'home')
   const restoredBy = async (device: Device): Promise<{ capture: Capture; files: Record<string, string>; code: string[] }> => {
     rmSync(restoredHome, { recursive: true, force: true })
@@ -346,7 +346,7 @@ test('a session restores on another machine byte for byte from the bucket alone,
 
   appendFileSync(transcript, line('Continue on server'))
   await uploadFiles(b.capture, session, transcript)
-  expect(await relay.read(`journals/${session}/hot/${String(end).padStart(16, '0')}.zst`)).toBeDefined()
+  expect((await relay.hot(session)).map(({ start }) => start)).toContain(end)
   const replayed = await downloadJournal(b.capture.relay, session, temporaryFolder(), ({ path }) => path)
   expect(readFileSync(replayed.files.get(transcript)?.staged ?? '').equals(readFileSync(transcript))).toBe(true)
   expect(replayed.files.get(transcript)?.segments.map(({ device }) => device)).toEqual([mac.id, mac.id, mac.id, server.id])

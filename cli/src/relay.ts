@@ -17,6 +17,7 @@ import {
   encodeMessage,
   type Answer,
   type Claimed,
+  type ByteRange,
   type Condition,
   type Delivered,
   type DeviceRef,
@@ -66,7 +67,7 @@ export type Relay = {
   run(calls: readonly Call[]): Promise<Ran>[]
   runOne<C extends Call>(call: C): Promise<RanOf<C['op']>>
   list(prefix: string): Promise<Listed[]>
-  getObject(key: string): Promise<Got | undefined>
+  getObject(key: string, range?: ByteRange): Promise<Got | undefined>
   uploadFile(key: string, path: string, options: { readonly ifAbsent: boolean }): Promise<Uploaded>
   downloadFile(key: string, path: string, range?: ByteRange): Promise<boolean>
   read(keys: readonly string[]): Promise<Read[]>
@@ -79,7 +80,6 @@ export type Relay = {
 }
 
 export type Uploaded = { readonly status: 200; readonly etag: string } | { readonly status: 412 }
-export type ByteRange = { readonly position: number; readonly length: number }
 
 export type RelayOptions = {
   readonly url: () => string | undefined
@@ -419,7 +419,7 @@ export function connectRelay(options: RelayOptions): Relay {
       throw new Refused(`The relay answered ${answer.status} with no ${answer.status === 409 ? 'holder' : 'etag'} to the PUT of ${call.key}.`)
     })
 
-  const getObject = async (key: string): Promise<Got | undefined> => {
+  const getObject = async (key: string, range?: ByteRange): Promise<Got | undefined> => {
     const parts: Uint8Array[] = []
     let got = 0
     let etag = ''
@@ -427,9 +427,10 @@ export function connectRelay(options: RelayOptions): Relay {
       const controller = new AbortController()
       let idle = setTimeout(() => controller.abort(new Error(`no byte came for ${IDLE_MS / 1000} seconds`)), IDLE_MS)
       try {
-        const answer = await fetch(objectUrl(from, key), { headers: { authorization: `Bearer ${from.token}`, 'x-anyhost-version': plugin.version, ...(got > 0 ? { range: `bytes=${got}-` } : {}) }, signal: controller.signal })
+        const asked = range === undefined ? (got > 0 ? `bytes=${got}-` : undefined) : `bytes=${range.position + got}-${range.position + range.length - 1}`
+        const answer = await fetch(objectUrl(from, key), { headers: { authorization: `Bearer ${from.token}`, 'x-anyhost-version': plugin.version, ...(asked === undefined ? {} : { range: asked }) }, signal: controller.signal })
         if (answer.status === 404) return 'missing'
-        const isNew = answer.status === 416 || (answer.status === 206 && unquoted(answer.headers.get('etag')) !== etag)
+        const isNew = answer.status === 416 || (answer.status === 206 && got > 0 && unquoted(answer.headers.get('etag')) !== etag)
         if (answer.status === 200 || isNew) {
           parts.length = 0
           got = 0
@@ -440,8 +441,8 @@ export function connectRelay(options: RelayOptions): Relay {
         }
         if (answer.status !== 200 && answer.status !== 206) return await failureOf(answer)
         etag = unquoted(answer.headers.get('etag'))
-        const range = answer.headers.get('content-range')
-        const size = range === null ? Number(answer.headers.get('content-length')) : Number(range.split('/')[1])
+        const served = answer.headers.get('content-range')
+        const size = range !== undefined ? range.length : served === null ? Number(answer.headers.get('content-length')) : Number(served.split('/')[1])
         const reader = answer.body?.getReader()
         for (let chunk = await reader?.read(); chunk !== undefined && !chunk.done; chunk = await reader?.read()) {
           parts.push(chunk.value)
@@ -565,7 +566,7 @@ export function connectRelay(options: RelayOptions): Relay {
           if (result === undefined) throw new Error(`The relay answered no result for ${call.op}${'key' in call ? ` ${call.key}` : ''}.`)
           if ('error' in result) throw new Error(result.message)
           if (result.status === 413 && call.op === 'get' && 'etag' in result && result.etag === call.if?.noneMatch) return { status: 304, etag: result.etag }
-          if (result.status === 413 && call.op === 'get') return (await getObject(call.key)) ?? { status: 404 }
+          if (result.status === 413 && call.op === 'get') return (await getObject(call.key, call.range)) ?? { status: 404 }
           return keptWrite(call, written(call, result as Ran))
         })
       }
@@ -575,6 +576,7 @@ export function connectRelay(options: RelayOptions): Relay {
     for (const call of calls) {
       if (call.op === 'claim') claiming({ session: call.session, call })
       if (call.op === 'put' && call.holder !== undefined) claiming({ session: call.holder, call })
+      if (call.op === 'commit') for (const session of new Set(call.frames.map((frame) => frame.session))) claiming({ session, call })
     }
     for (const [position, call] of calls.entries()) {
       if (call.op === 'put' && call.bytes.length > MAX_MESSAGE_BYTES) {

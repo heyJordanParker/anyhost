@@ -37,29 +37,29 @@ const readOf = (capture: Capture) => async () => ({ shared: await sharedOf(captu
 test('purging refuses an agent with no parent, even one asked to purge, and its journal and files stay', async () => {
   const relay = await memoryRelay()
   const { capture, parent } = await family(relay)
-  const journal = await relay.keys(`journals/${PARENT}/`)
+  const journal = await relay.journal(PARENT)
   await askPurge(capture.relay, PARENT)
 
   const refused = await purgeSession(capture, PARENT, readOf(capture)).then(() => '', (error: unknown) => (error instanceof Error ? error.message : String(error)))
 
   expect(journal.length).toBeGreaterThan(0)
   expect(refused).toBe(`anyhost purges no ${PARENT.slice(0, 8)}: it has no parent, and anyhost purges only a subagent.`)
-  expect(await relay.keys(`journals/${PARENT}/`)).toEqual(journal)
+  expect(await relay.journal(PARENT)).toEqual(journal)
   expect(existsSync(parent)).toBe(true)
 })
 
 test("a deleted subagent's purge removes its journal, chunks and files, keeps its row as Purged, and leaves its parent whole", async () => {
   const relay = await memoryRelay()
   const { capture, parent, child } = await family(relay)
-  const parentJournal = await relay.keys(`journals/${PARENT}/`)
-  const childJournal = await relay.keys(`journals/${CHILD}/`)
+  const parentJournal = await relay.journal(PARENT)
+  const childJournal = await relay.journal(CHILD)
   await askPurge(capture.relay, CHILD)
 
   await purgeSession(capture, CHILD, readOf(capture))
   const listed = (await agentsOf(capture)).agents.find(({ id }) => id === CHILD)
 
   expect(childJournal.length).toBeGreaterThan(0)
-  expect([await relay.keys(`journals/${CHILD}/`), await relay.keys(`chunks/${CHILD}/`), existsSync(child)]).toEqual([[], [], false])
+  expect([await relay.journal(CHILD), await relay.keys(`chunks/${CHILD}/`), existsSync(child)]).toEqual([[], [], false])
   expect({ title: listed?.title, parent: listed?.parent, state: listed?.state }).toEqual({ title: 'Book the hotel', parent: PARENT, state: 'purged' })
-  expect([await relay.keys(`journals/${PARENT}/`), existsSync(parent)]).toEqual([parentJournal, true])
+  expect([await relay.journal(PARENT), existsSync(parent)]).toEqual([parentJournal, true])
 })

@@ -2,7 +2,7 @@ import { expect, setSystemTime } from 'bun:test'
 import { test } from './test.ts'
 import { appendFileSync, chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { decompress, hotKey, journalOf, openCapture, openDatabase, uploadSessions } from '../src/capture.ts'
+import { journalOf, openCapture, openDatabase, uploadSessions } from '../src/capture.ts'
 import { failTest, memoryRelay, noCode, until, welcomed } from './memory.ts'
 import { decoder, HOST, isUploaded, isWatcherProblem, machineFor, PASS_MS, problemsOn, roots, serveOn, SESSION } from './program.ts'
 
@@ -26,9 +26,9 @@ test.serial("the program's start stats every captured file, and uploads a line a
   appendFileSync(transcript, line('Book the train'))
 
   await serveOn(host.env)
-  await until(() => relay.puts.some(({ key }) => key === hotKey(SESSION, end)), 'the line uploaded')
-  const frame = relay.puts.find(({ key }) => key === hotKey(SESSION, end))?.body ?? new Uint8Array()
-  expect(decoder.decode(await decompress(frame))).toEndWith(line('Book the train'))
+  await until(() => isUploaded(relay, SESSION, 'Book the train'), 'the line uploaded')
+  expect((await relay.hot(SESSION)).map(({ start }) => start)).toContain(end)
+  expect(decoder.decode(await relay.hotBytes(SESSION))).toEndWith(line('Book the train'))
 }, 20_000)
 
 test('a watched folder the watcher cannot watch at its start, as one removed after the program found it, costs only that folder: the watcher gets ready and hears a new session, and the next backup pass lists that folder and uploads a session written there', async () => {

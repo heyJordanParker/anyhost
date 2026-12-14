@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { basename, dirname, join } from 'node:path'
 import { MAX_MESSAGE_BYTES } from '../../relay/protocol.ts'
 import {
-  chainOf, changedFiles, CHANGED_FILES, CHUNKED_FROM, compressHot, continueJournal, decompress, encodeRecord, framesOf, hotKey, isCodePart, journalOf, openCapture, openDatabase, ownIndex, QUIET_MS,
+  chainOf, changedFiles, CHANGED_FILES, CHUNKED_FROM, compressHot, continueJournal, decompress, encodeRecord, framesOf, isCodePart, journalOf, openCapture, openDatabase, ownIndex, QUIET_MS, spoolOf,
   sealJournal, sealQuiet, sessionsOf, startLineOffsets, uploadSessions, type Problems, type RecordHeader,
 } from '../src/capture.ts'
 import type { Device, MachineRoots } from '../src/device.ts'
@@ -54,9 +54,8 @@ function recordsOf(body: Uint8Array): { header: RecordHeader; text: string }[] {
   return records
 }
 
-const hotFrames = (relay: MemoryRelay, session = SESSION): Promise<string[]> => relay.keys(`journals/${session}/hot/`)
+const hotFrames = async (relay: MemoryRelay, session = SESSION): Promise<number[]> => (await relay.hot(session)).map(({ start }) => start)
 const frameOf = async (relay: MemoryRelay, key: string): Promise<Uint8Array> => decompress((await relay.read(key)) ?? new Uint8Array())
-const journalBytes = async (relay: MemoryRelay): Promise<Uint8Array> => Buffer.concat(await Promise.all((await hotFrames(relay)).map((key) => frameOf(relay, key))))
 
 test('offset capture never re-uploads a byte', async () => {
   const relay = await memoryRelay()
@@ -69,7 +68,7 @@ test('offset capture never re-uploads a byte', async () => {
   appendFileSync(transcript, lines[2]?.slice(20) ?? '')
   await upload(transcript)
 
-  const records = recordsOf(await journalBytes(relay)).filter(({ header }) => header.path === transcript)
+  const records = recordsOf(await relay.hotBytes(SESSION)).filter(({ header }) => header.path === transcript)
   expect(records.map(({ text }) => text)).toEqual(lines)
   expect(records.map(({ header }) => header.at)).toEqual([0, Buffer.byteLength(lines[0] ?? ''), Buffer.byteLength(`${lines[0]}${lines[1]}`)])
   expect(records.at(-1)?.header.after).toEqual({ size: Bun.file(transcript).size, sha256: new Bun.CryptoHasher('sha256').update(readFileSync(transcript)).digest('hex') })
@@ -96,7 +95,7 @@ test('a code part of 1 MiB or more goes up as chunks under each session that hol
 
   expect(relay.puts.filter(({ key }) => key.startsWith('chunks/')).map(({ key }) => key.split('/')[1])).toEqual([SESSION, OTHER])
   for (const session of [SESSION, OTHER]) {
-    const records = (await Promise.all((await hotFrames(relay, session)).map(async (key) => recordsOf(await frameOf(relay, key))))).flat()
+    const records = recordsOf(await relay.hotBytes(session))
     expect(records.filter(({ header }) => header.path === partOf(session)).map(({ header }) => [header.size, header.chunks?.length])).toEqual([[0, 1]])
     const replayed = await downloadJournal(capture.relay, session, temporaryFolder(), ({ path }) => path)
     expect(Buffer.from(readFileSync(replayed.files.get(partOf(session))?.staged ?? '')).equals(Buffer.from(bytes))).toBe(true)
@@ -137,7 +136,7 @@ test("a session's subagents, tool results, plan, pasted text and history lines e
   writeFileSync(join(claude, 'history.jsonl'), `{"display":"other","pastedContents":{},"project":"/work","sessionId":"${OTHER}"}\n${mine}`)
   await upload(transcript)
 
-  const records = recordsOf(await journalBytes(relay))
+  const records = recordsOf(await relay.hotBytes(SESSION))
   for (const [name, path] of Object.entries(files)) expect(records.find(({ header }) => header.path === path)?.text).toBe(`${name}\n`)
   expect(records.find(({ header }) => header.path === join(claude, 'history.jsonl'))?.text).toBe(mine)
   expect(records.some(({ header }) => header.path === atomicWrite)).toBe(false)
@@ -153,9 +152,9 @@ test('a frame over 1 MiB goes up by HTTP beside the request, and the journal rea
   writeFileSync(transcript, lines[0] ?? '')
   await upload(transcript, ...toolResults)
 
-  const [frame = ''] = await hotFrames(relay)
-  expect((await relay.read(frame))?.length).toBeGreaterThan(MAX_MESSAGE_BYTES)
-  expect(relay.requests.flat().some((op) => op.op === 'put' && op.key === frame)).toBe(false)
+  const [frame] = await relay.hot(SESSION)
+  expect((await relay.read(frame?.key ?? ''))?.length).toBeGreaterThan(MAX_MESSAGE_BYTES)
+  expect(relay.requests.flat().some((op) => op.op === 'put' && op.key === frame?.key)).toBe(false)
   const replayed = await downloadJournal(capture.relay, SESSION, temporaryFolder(), ({ path }) => path)
   expect(toolResults.map((path) => readFileSync(replayed.files.get(path)?.staged ?? '', 'utf8'))).toEqual(incompressible)
 })
@@ -181,54 +180,10 @@ test('a code record whose upload failed goes up with the next drain, since captu
   await capture.codeRuns.get(SESSION)
   await upload(`${TRIP}/`)
 
-  const code = recordsOf(await journalBytes(relay))
+  const code = recordsOf(await relay.hotBytes(SESSION))
     .filter(({ header }) => isCodePart(header.path) || header.path.endsWith('/'))
     .map(({ header, text }) => `${header.path} ${text}`)
   expect(code).toEqual([`${bundle.path} a bundle`, `${TRIP}/ header 1`, `${TRIP}/ header 2`])
-})
-
-test('a refused position stops a machine that goes on with its journal, and its lines from there are a fork', async () => {
-  const relay = await memoryRelay()
-  const a = machine(deviceA, relay)
-  const b = machine(deviceB, relay)
-  const bytes = new TextEncoder().encode(lines[0])
-  await relay.objects.put(hotKey(SESSION, 0), await compressHot(Buffer.concat(encodeRecord({ device: deviceA.id, path: a.transcript, at: 0, size: bytes.length, after: { size: bytes.length, sha256: '' } }, bytes))))
-  continueJournal(b.capture.db, { session: SESSION, tool: 'claude', end: 0, sealed: 0 }, [])
-  writeFileSync(b.transcript, lines[1] ?? '')
-  await welcomed(a.capture.relay)
-  const logged = spyOn(console, 'error').mockImplementation(() => undefined)
-
-  expect(await b.upload(b.transcript)).toEqual([new Set()])
-  appendFileSync(b.transcript, lines[2] ?? '')
-  await b.upload(b.transcript)
-
-  expect(await hotFrames(relay)).toEqual([hotKey(SESSION, 0)])
-  expect(recordsOf(await journalBytes(relay)).map(({ text }) => text)).toEqual([lines[0] ?? ''])
-  expect(journalOf(b.capture.db, SESSION)).toMatchObject({
-    holder: 'anyhost-a',
-    stopped: expect.stringContaining(`Another machine wrote byte 0 of the session ${SESSION}'s journal first, so anyhost-b stops capturing it`),
-  })
-  expect(logged).toHaveBeenCalledTimes(1)
-  logged.mockRestore()
-})
-
-test('a frame another machine wrote at this machine\'s position after this machine took the session, as a write the relay let through as it restarted, is written over, and capture goes on', async () => {
-  const relay = await memoryRelay()
-  const a = machine(deviceA, relay)
-  writeFileSync(a.transcript, lines[0] ?? '')
-  await a.upload(a.transcript)
-  const start = journalOf(a.capture.db, SESSION)?.end ?? 0
-  const late = new TextEncoder().encode(lines[1])
-  await relay.objects.put(hotKey(SESSION, start), await compressHot(Buffer.concat(encodeRecord({ device: deviceB.id, path: a.transcript, at: start, size: late.length, after: { size: late.length, sha256: '' } }, late))))
-  const logged = spyOn(console, 'error').mockImplementation(() => undefined)
-
-  appendFileSync(a.transcript, lines[2] ?? '')
-  await a.upload(a.transcript)
-
-  expect(recordsOf(await journalBytes(relay)).map(({ text }) => text)).toEqual([lines[0] ?? '', lines[2] ?? ''])
-  expect(journalOf(a.capture.db, SESSION)).toMatchObject({ holder: '', stopped: '' })
-  expect(logged).toHaveBeenCalledWith(expect.stringContaining(`writes its own frame over it`))
-  logged.mockRestore()
 })
 
 test('a session another machine holds refuses this machine\'s frames, and it stops capturing the session', async () => {
@@ -240,7 +195,7 @@ test('a session another machine holds refuses this machine\'s frames, and it sto
   await a.upload(a.transcript)
 
   expect(await b.upload(b.transcript)).toEqual([new Set()])
-  expect(await hotFrames(relay)).toEqual([hotKey(SESSION, 0)])
+  expect(await hotFrames(relay)).toEqual([0])
   expect(journalOf(b.capture.db, SESSION)).toMatchObject({ holder: 'anyhost-a', stopped: expect.stringContaining('anyhost-a took the session') })
 })
 
@@ -261,7 +216,7 @@ test('a file the session deleted goes up as a deletion record, heard from the wa
   await upload(plan)
   expect(await changedFiles(capture)).toEqual(new Map())
 
-  const deletions = recordsOf(await journalBytes(relay)).filter(({ header }) => header.after === null)
+  const deletions = recordsOf(await relay.hotBytes(SESSION)).filter(({ header }) => header.after === null)
   expect(deletions.map(({ header }) => [header.path, header.at, header.size])).toEqual([
     [task, 0, 0],
     [plan, 0, 0],
@@ -287,7 +242,7 @@ async function rewrittenAndSealed(relay: MemoryRelay, { transcript, upload, capt
   await upload(transcript)
   writeFileSync(transcript, rewritten)
   await upload(transcript)
-  const records = recordsOf(await journalBytes(relay)).map(({ header }) => [header.at, header.checkout ?? ''])
+  const records = recordsOf(await relay.hotBytes(SESSION)).map(({ header }) => [header.at, header.checkout ?? ''])
   expect(records).toEqual([[0, ''], [0, TRIP], [Buffer.byteLength(`${lines[2]}${lines[1]}`), TRIP], [0, TRIP]])
   await sealJournal(capture, SESSION, 'claude', failTest)
   return journalOf(capture.db, SESSION)?.end ?? 0
@@ -446,11 +401,12 @@ async function lostFrame(relay: MemoryRelay) {
     appendFileSync(toolResult, `ran ${line.length}\n`)
     await upload(transcript, toolResult)
   }
-  const [, lost] = await hotFrames(relay)
-  await relay.objects.delete(lost ?? '')
+  const [, lost] = await relay.hot(SESSION)
+  await relay.objects.delete(lost?.key ?? '')
+  rmSync(join(spoolOf(capture.db, SESSION), String(lost?.start)))
   const end = journalOf(capture.db, SESSION)?.end ?? 0
   const quiet = (journalOf(capture.db, SESSION)?.writtenAt ?? 0) + QUIET_MS + 60_000
-  return { roots, transcript, toolResult, upload, capture, lostAt: Number(/(\d+)\.zst$/.exec(lost ?? '')?.[1]), end, quiet }
+  return { roots, transcript, toolResult, upload, capture, lostAt: lost?.start ?? 0, end, quiet }
 }
 
 test('a journal R2 lost a frame of, whose transcript is gone here, names the lost span once as a problem, and no seal reads it each minute', async () => {
@@ -707,4 +663,26 @@ test('a list after the program starts again, or after another process pruned pas
   expect(readByRestarted()).toBe(40)
   expect([afterRestart, afterPrune].map((listed) => listed.some(({ id }) => id === ids[3]))).toEqual([false, false])
   expect([afterRestart, afterPrune].map((listed) => listed.length)).toEqual([39, 39])
+})
+
+test("an upload pass writes one R2 object for every session it carries, and each session's journal reads back from it", async () => {
+  const relay = await memoryRelay()
+  const { roots, capture } = machine(deviceA, relay)
+  const sessions = Array.from({ length: 12 }, (_, at) => `00000000-0000-4000-8000-${String(at).padStart(12, '0')}`)
+  const transcripts = sessions.map((session) => {
+    const transcript = join(roots.home, '.claude', 'projects', '-work-trip', `${session}.jsonl`)
+    writeFileSync(transcript, `{"type":"user","message":{"role":"user","content":"Plan trip ${session}"},"cwd":${JSON.stringify(TRIP)},"sessionId":"${session}"}\n`)
+    return transcript
+  })
+  const pass = (): Promise<Set<string>[]> => Promise.all(uploadSessions(capture, sessions.map((session, at) => ({ session, tool: 'claude' as const, paths: new Set([transcripts[at] ?? '']) })), failTest).map(([, left]) => left))
+  await pass()
+  for (const transcript of transcripts) appendFileSync(transcript, `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Booked."}]},"sessionId":"x"}\n`)
+  const before = relay.requests.length
+
+  await pass()
+  const puts = relay.requests.slice(before).flat().filter((op) => op.op === 'put')
+  const replayed = await Promise.all(sessions.map((session) => downloadJournal(capture.relay, session, temporaryFolder(), ({ path }) => path)))
+
+  expect(puts.length).toBe(1)
+  expect(replayed.map((journal, at) => readFileSync(journal.files.get(transcripts[at] ?? '')?.staged ?? '', 'utf8').endsWith('"Booked."}]},"sessionId":"x"}\n'))).toEqual(sessions.map(() => true))
 })

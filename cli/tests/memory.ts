@@ -1,7 +1,8 @@
 import type { ServerWebSocket } from 'bun'
+import { zstdDecompressSync } from 'node:zlib'
 import { Miniflare, convertV4MiniflareOptions } from '../../relay/node_modules/miniflare'
 import { bundleRelay } from '../../relay/build.ts'
-import { ANSWER, COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, REQUEST, decodeMessage, encodeMessage, type Answer, type Op, type Request, type Result } from '../../relay/protocol.ts'
+import { ANSWER, COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, REQUEST, decodeMessage, encodeMessage, type Answer, type HotFrame, type Op, type Request, type Result } from '../../relay/protocol.ts'
 import type { Code, Problems } from '../src/capture.ts'
 import type { Device, MachineRoots } from '../src/device.ts'
 import { connectRelay, type Relay } from '../src/relay.ts'
@@ -53,6 +54,9 @@ export type MemoryRelay = {
   mostAtOnce: number
   keys(prefix: string): Promise<string[]>
   read(key: string): Promise<Uint8Array | undefined>
+  hot(session: string): Promise<HotFrame[]>
+  journal(session: string): Promise<string[]>
+  hotBytes(session: string): Promise<Uint8Array>
   claims(): Promise<Map<string, string>>
   wanted(): Promise<Map<string, string>>
   join(device: Device, roots: MachineRoots): Promise<string>
@@ -348,6 +352,24 @@ export async function memoryRelay(bucket = MEMORY): Promise<MemoryRelay> {
     async read(key) {
       const object = await objects.get(key)
       return object === null ? undefined : new Uint8Array(await object.arrayBuffer())
+    },
+    async hot(session) {
+      const rows = await pool.exec<{ key: string; written: number; frames: string }>('select key, written, frames from batches')
+      const [sealed] = await pool.exec<{ end: number }>('select end from sealed where session = ?', session)
+      const frames = rows.flatMap(({ key, written, frames: each }) => (JSON.parse(each) as Omit<HotFrame, 'key' | 'written'>[]).flatMap((frame) => (frame.session === session && frame.end > (sealed?.end ?? -1) ? [{ ...frame, key, written }] : [])))
+      return frames.toSorted((a, b) => a.start - b.start || a.written - b.written)
+    },
+    async journal(session) {
+      return [...(await this.keys(`journals/${session}/`)), ...(await this.hot(session)).map(({ key, position }) => `${key}@${position}`)]
+    },
+    async hotBytes(session) {
+      const parts = await Promise.all(
+        (await this.hot(session)).map(async ({ key, position, length }) => {
+          const object = await objects.get(key, { range: { offset: position, length } })
+          return object === null ? new Uint8Array() : zstdDecompressSync(new Uint8Array(await object.arrayBuffer()))
+        }),
+      )
+      return Buffer.concat(parts)
     },
     async claims() {
       const rows = await pool.exec<{ session: string; device: string }>("select session, device from claims where device != ''")

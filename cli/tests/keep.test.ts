@@ -3,7 +3,7 @@ import { test } from './test.ts'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
-import { claimOn, copiesOn, hookOn, isUploaded, keepsWriting, LAPTOP, postTo, runningOn, SESSION, stepsOf, WORKER, workerOn } from './program.ts'
+import { claimOn, copiesOn, hookOn, isUploaded, keepsWriting, LAPTOP, postTo, runningOn, SESSION, stepsOf, uploadsOf, WORKER, workerOn } from './program.ts'
 
 test("Keep it here after the worker ran the session and wrote to it, before it marked the move done, brings the session back, leaves the laptop taking the next prompt with no fork, and stops the worker's copy", async () => {
   const relay = await memoryRelay()
@@ -61,7 +61,7 @@ test("Keep it here while a session that keeps writing uploads ends the move's dr
   expect((await postTo(laptop.socket, '/move/keep', { session: SESSION })).status).toBe(200)
   const { last } = await stepsOf(laptop.socket)
   await Bun.sleep(1000)
-  const frames = (): number => relay.puts.filter(({ key }) => key.startsWith(`journals/${SESSION}/hot/`)).length
+  const frames = (): number => uploadsOf(relay, SESSION)
   const kept = frames()
   await Bun.sleep(6000)
   const after = frames() - kept

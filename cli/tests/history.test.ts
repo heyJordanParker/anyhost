@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from '
 import { dirname, join } from 'node:path'
 import zlib from 'node:zlib'
 import { NOTHING_SHOWN } from '../src/activity.ts'
-import { chunkKey, compressHot, decompress, encodeRecord, hotKey, journalOf, openCapture, openDatabase, piecesOf, QUIET_MS, REWRITE_OPS_PER_DAY, rewriteNext, rewriteProgress, sealQuiet, sha256, writeIndex, type Capture, type IndexedSession, type RecordHeader } from '../src/capture.ts'
+import { chunkKey, compressHot, decompress, encodeRecord, openCapture, openDatabase, piecesOf, QUIET_MS, REWRITE_OPS_PER_DAY, rewriteNext, rewriteProgress, sealQuiet, sha256, writeIndex, type Capture, type IndexedSession, type RecordHeader } from '../src/capture.ts'
 import type { Device } from '../src/device.ts'
 import { forkAgent, type MoveHere } from '../src/move.ts'
 import { restore } from '../src/resume.ts'
@@ -73,8 +73,8 @@ const bucketBytes = async (relay: MemoryRelay): Promise<number> => {
 
 async function headersOf(relay: MemoryRelay, session: string): Promise<RecordHeader[]> {
   const headers: RecordHeader[] = []
-  for (const key of (await relay.keys(`journals/${session}/`)).sort()) {
-    const body = await decompress((await relay.read(key)) ?? new Uint8Array())
+  const sealed = await Promise.all((await relay.keys(`journals/${session}/`)).sort().map(async (key) => await decompress((await relay.read(key)) ?? new Uint8Array())))
+  for (const body of [...sealed, await relay.hotBytes(session)]) {
     for (let at = 0; at < body.length; ) {
       const newline = body.indexOf(10, at)
       const header = JSON.parse(new TextDecoder().decode(body.subarray(at, newline))) as RecordHeader
@@ -322,32 +322,6 @@ test('every machine reads not yet while one journal nobody holds keeps its old f
   expect(rewritten).toEqual([fork, { done: 1, journals: 1 }])
   expect(elsewhere).toEqual([undefined, { done: 1, journals: 1 }])
 }, 60_000)
-
-test("a first capture whose first frame meets a frame another machine wrote at its position meanwhile goes on from the journal's end in R2, and is not stopped", async () => {
-  const relay = await memoryRelay()
-  const b = captureOn(server, relay)
-  const parent = join(b.roots.claudeHome, 'projects', '-work', `${PARENT}.jsonl`)
-  mkdirSync(dirname(parent), { recursive: true })
-  writeFileSync(parent, turnOf(PARENT, 'Sent on the server'))
-  const earlier = new TextEncoder().encode(turnOf(PARENT, 'Sent on the mac'))
-  const frame = Buffer.concat(encodeRecord({ device: mac.id, path: parent, at: 0, size: earlier.length, after: { size: earlier.length, sha256: sha256(earlier) } }, earlier))
-  relay.before = async (op) => {
-    if (op.op === 'put' && op.key === hotKey(PARENT, 0)) await relay.objects.put(op.key, await compressHot(frame))
-  }
-  const logged = spyOn(console, 'error').mockImplementation(() => undefined)
-
-  expect(await uploadFiles(b.capture, PARENT, parent)).toEqual([new Set([parent])])
-  relay.before = () => undefined
-  await uploadFiles(b.capture, PARENT, parent)
-  logged.mockRestore()
-
-  expect(journalOf(b.capture.db, PARENT)).toMatchObject({ stopped: '', holder: '' })
-  expect(await relay.keys(`journals/${PARENT}/hot/`)).toEqual([hotKey(PARENT, 0), hotKey(PARENT, frame.length)])
-  expect((await replayedOf(relay, PARENT)).get(parent)).toBe(readFileSync(parent, 'utf8'))
-  expect((await relay.claims()).get(PARENT)).toBe(server.id)
-})
-
-
 
 test('a fork of version 1 derives exactly these bytes from this source, so every fork record keeps restoring as later versions come', async () => {
   const source = [

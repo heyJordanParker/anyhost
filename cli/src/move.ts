@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { AgentStatus, Delivered, DeviceRef, Mail, Mailed, Message, Offline, Routed } from '../../relay/protocol.ts'
 import { shownFrom, statusOf, WAIT_HOLD_MS, type Shown } from './activity.ts'
-import { captureAgainFrom, chainOf, changedFiles, checkoutOf, checkoutOfEntry, framesOf, holdHere, journalOf, journalPrefix, parentHere, recordSummaryFrom, sealJournal, startCode, stopJournal, uploadedSizeOf, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
+import { captureAgainFrom, chainOf, changedFiles, checkoutOf, checkoutOfEntry, holdHere, journalIn, journalOf, parentHere, recordSummaryFrom, sealJournal, startCode, stopJournal, uploadedSizeOf, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim, type Placement } from './claims.ts'
 import { run } from './claude.ts'
 import { cmod, cmodPath, devicesOf, endSession, otherMachine, stateFolder, waitFor, type Running } from './device.ts'
@@ -120,7 +120,7 @@ async function upload(capture: Capture, session: string, tool: Tool, here: MoveH
 async function continueHere(capture: Capture, session: string, tool: Tool, here: MoveHere): Promise<void> {
   const { relay, db } = capture
   const end = journalOf(db, session)?.end ?? 0
-  const { frames } = framesOf(session, await relay.list(journalPrefix(session)))
+  const { frames } = await journalIn(relay, session)
   let at = end
   for await (const { end: reached } of chainOf(relay, frames.filter((frame) => frame.start >= end), end)) at = reached
   if (at === end) return holdHere(db, session)

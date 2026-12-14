@@ -385,8 +385,15 @@ export async function anyhostOn(env: Record<string, string>, args: readonly stri
 }
 export const OTHER_SESSION = '22222222-3333-4444-5555-666666666666'
 export const CTO = 'c7000000-0000-4000-8000-000000000000'
+const committedOf = (relay: MemoryRelay, session: string): Uint8Array[] =>
+  relay.requests.flat().flatMap((op) => {
+    if (op.op !== 'commit') return []
+    const body = relay.puts.find(({ key }) => key === op.key)?.body
+    return body === undefined ? [] : op.frames.flatMap(({ session: each, position, length }) => (each === session ? [body.subarray(position, position + length)] : []))
+  })
+export const uploadsOf = (relay: MemoryRelay, session: string): number => committedOf(relay, session).length
 export const isUploaded = (relay: MemoryRelay, session: string, text: string): boolean =>
-  relay.puts.some(({ key, body }) => key.startsWith(`journals/${session}/hot/`) && textOfFrame(body).includes(text))
+  [...committedOf(relay, session), ...relay.puts.flatMap(({ key, body }) => (key.startsWith(`journals/${session}/`) ? [body] : []))].some((body) => textOfFrame(body).includes(text))
 export const whenUploaded = (relay: MemoryRelay, isDone: () => boolean): Promise<void> => {
   const { promise, resolve } = Promise.withResolvers<void>()
   const held = relay.holdAnswer
