@@ -8,7 +8,7 @@ import { NOTHING_SHOWN } from '../src/activity.ts'
 import { HeldElsewhere, takeClaim } from '../src/claims.ts'
 import { devicesOf, type Device, type MachineRoots } from '../src/device.ts'
 import { restore } from '../src/resume.ts'
-import { agentsOf, downloadJournal, listSessions } from '../src/sessions.ts'
+import { agentsOf, downloadJournal, listSessions, type Agent } from '../src/sessions.ts'
 import type { AgentStatus } from '../../relay/protocol.ts'
 import { organize, pin, settle, sharedOf, snooze, type Organize, type Shared } from '../src/shared.ts'
 import { copyT3Marks } from '../src/t3.ts'
@@ -621,4 +621,17 @@ test("a list after one session's status changes rebuilds only that session and i
   const agentOf = (agents: readonly { readonly id: string }[], n: number) => agents.find(({ id }) => id === idOf(n))
   expect([1, 2, 3, 4, 5].map((n) => agentOf(again.agents, n) === agentOf(listed.agents, n))).toEqual([false, false, true, true, true])
   expect([1, 2].map((n) => again.agents.find(({ id }) => id === idOf(n))).map((agent) => [agent?.status, agent?.isAsking])).toEqual([['', true], ['waiting', true]])
+})
+
+test("a list after a machine writes its index again, with one session changed, rebuilds only that session's Agent", async () => {
+  const { capture, relay, listed } = await listedWith([recent, recent, recent, recent, recent], {})
+  const key = `sessions/${mac.id}/index.json`
+  const index = JSON.parse(new TextDecoder().decode(await relay.read(key))) as { readonly id: string }[]
+  await relay.objects.put(key, new TextEncoder().encode(JSON.stringify(index.map((entry) => (entry.id === idOf(5) ? { ...entry, title: 'Book the hotel' } : entry)))))
+  await capture.relay.read([key])
+
+  const again = await agentsOf(capture, { ...NOTHING_SHOWN, statuses: {} }, undefined, new Map(), undefined, NOW)
+
+  expect([1, 2, 3, 4, 5].map((n) => listed.agents.includes(again.agents.find(({ id }) => id === idOf(n)) as Agent))).toEqual([true, true, true, true, false])
+  expect(again.agents.find(({ id }) => id === idOf(5))?.title).toBe('Book the hotel')
 })

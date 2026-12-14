@@ -119,7 +119,26 @@ export type Agents = {
 export type Listing = { readonly generation: number; readonly ids: ReadonlySet<string> }
 
 type Built = { readonly agent: Agent; readonly inputs: readonly unknown[]; readonly changesAt: string }
-type AgentStore = { shared: Shared | undefined; syncedAt: number; built: Map<string, Built>; generation: number; ids: ReadonlySet<string> }
+type Shape = {
+  readonly found: readonly ListedSession[]
+  readonly key: string
+  readonly parents: ReadonlyMap<string, string>
+  readonly listed: readonly ListedSession[]
+  readonly byId: ReadonlyMap<string, ListedSession>
+  readonly childrenOf: ReadonlyMap<string, readonly string[]>
+  readonly base: ReadonlyMap<string, ListedSession>
+}
+type AgentStore = { shared: Shared | undefined; syncedAt: number; built: Map<string, Built>; generation: number; ids: ReadonlySet<string>; shape: Shape | undefined }
+
+function shapeOf(capture: Capture, found: readonly ListedSession[], shown: Shown, key: string): Shape {
+  const sessions = found.map((session) => (session.parent === '' && shown.parents[session.id] !== undefined ? { ...session, parent: shown.parents[session.id] ?? '' } : session))
+  const parents = parentsOf(sessions)
+  const isProbe = (session: IndexedSession): boolean => (parents.get(session.id) ?? '') === '' && isTemporary(session.cwd, capture.roots)
+  const listed = sessions.filter((session) => (session.firstPrompt !== '' || session.named === true || (shown.statuses[session.id] ?? '') !== '') && !isProbe(session))
+  const childrenOf = new Map<string, string[]>()
+  for (const { id, parent } of listed) if (parent !== '' && parent !== id) childrenOf.set(parent, [...(childrenOf.get(parent) ?? []), id])
+  return { found, key, parents, listed, byId: new Map(listed.map((session) => [session.id, session])), childrenOf, base: new Map(found.map((session) => [session.id, session])) }
+}
 
 const agentStores = new WeakMap<Capture, Map<string, AgentStore>>()
 const generations = new WeakMap<Agent, number>()
@@ -127,7 +146,7 @@ const generations = new WeakMap<Agent, number>()
 function storeOf(capture: Capture, view: string): AgentStore {
   const views = agentStores.get(capture) ?? new Map<string, AgentStore>()
   agentStores.set(capture, views)
-  const store = views.get(view) ?? { shared: undefined, syncedAt: 0, built: new Map(), generation: 0, ids: new Set() }
+  const store = views.get(view) ?? { shared: undefined, syncedAt: 0, built: new Map(), generation: 0, ids: new Set(), shape: undefined }
   views.set(view, store)
   return store
 }
@@ -193,15 +212,13 @@ export async function agentsOf(
     known?.windows ?? capture.relay.read([windowsKeyOf(capture.device.id)]).then(([answer]) => windowsIn(answer)),
   ])
   const found = await listSessions(capture, { devices, indexes: new Map([...indexes, [capture.device.id, own]]), holders })
-  const sessions = found.map((session) => (session.parent === '' && shown.parents[session.id] !== undefined ? { ...session, parent: shown.parents[session.id] ?? '' } : session))
+  const store = storeOf(capture, shown === NOTHING_SHOWN ? 'plain' : 'shown')
+  const shapeKey = JSON.stringify([shown.parents, Object.keys(shown.statuses).filter((id) => (shown.statuses[id] ?? '') !== '')])
+  const shape = store.shape?.found === found && store.shape.key === shapeKey ? store.shape : shapeOf(capture, found, shown, shapeKey)
+  store.shape = shape
+  const { parents, listed, byId, childrenOf, base } = shape
   const background = new Set(shown.background)
-  const parents = parentsOf(sessions)
-  const isProbe = (session: IndexedSession): boolean => (parents.get(session.id) ?? '') === '' && isTemporary(session.cwd, capture.roots)
-  const listed = sessions.filter((session) => (session.firstPrompt !== '' || session.named === true || (shown.statuses[session.id] ?? '') !== '') && !isProbe(session))
-  const byId = new Map(listed.map((session) => [session.id, session]))
   const parentOf = (id: string): string => parents.get(id) ?? ''
-  const childrenOf = new Map<string, string[]>()
-  for (const { id, parent } of listed) if (parent !== '' && parent !== id) childrenOf.set(parent, [...(childrenOf.get(parent) ?? []), id])
   const familyOf = (id: string, seen: Set<string> = new Set()): IndexedSession[] => {
     const session = byId.get(id)
     if (session === undefined || seen.has(id)) return []
@@ -254,11 +271,9 @@ export async function agentsOf(
     }
     return { agent, inputs: inputsOf(session), changesAt: placed.changesAt }
   }
-  const base = new Map(found.map((session) => [session.id, session]))
   const inputsOf = (session: ListedSession): readonly unknown[] => [
     base.get(session.id), session.parent, parentOf(session.id), statusOf(session.id), shown.since[session.id], terminals.tabs.get(session.id), terminals.runners.get(session.id), background.has(session.id), shownAt.get(session.id),
   ]
-  const store = storeOf(capture, shown === NOTHING_SHOWN ? 'plain' : 'shown')
   const isEveryStale = store.shared !== shared || now - store.syncedAt >= RESYNC_MS
   const stale = new Set<string>()
   const staleWithAncestors = (id: string): void => {
@@ -266,7 +281,8 @@ export async function agentsOf(
   }
   for (const session of listed) {
     const kept = store.built.get(session.id)
-    const isStale = isEveryStale || kept === undefined || (kept.changesAt !== '' && Date.parse(kept.changesAt) <= now) || kept.inputs.some((input, at) => !Object.is(input, inputsOf(session)[at]))
+    const inputs = inputsOf(session)
+    const isStale = isEveryStale || kept === undefined || (kept.changesAt !== '' && Date.parse(kept.changesAt) <= now) || kept.inputs.some((input, at) => !Object.is(input, inputs[at]))
     if (!isStale) continue
     staleWithAncestors(session.id)
     const before = kept?.inputs[1]

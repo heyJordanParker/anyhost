@@ -2221,7 +2221,24 @@ function indexOf(db: Database): readonly IndexedSession[] {
 
 const indexKey = (device: Device): string => `sessions/${device.id}/index.json`
 
-export const indexEntriesOf = (text: string): IndexedSession[] => (JSON.parse(text) as (Omit<IndexedSession, keyof Facts | 'entrypoint'> & Partial<Facts> & { readonly entrypoint?: string })[]).map((entry) => ({ ...factsOf('', entry.entrypoint ?? ''), ...entry, entrypoint: entry.entrypoint ?? '' }))
+type IndexEntry = Omit<IndexedSession, keyof Facts | 'entrypoint'> & Partial<Facts> & { readonly entrypoint?: string }
+
+const decodedEntries = new Map<string, WeakRef<IndexedSession>>()
+const forgetEntry = new FinalizationRegistry<string>((text) => {
+  if (decodedEntries.get(text)?.deref() === undefined) decodedEntries.delete(text)
+})
+
+const decodedEntryOf = (entry: IndexEntry): IndexedSession => {
+  const text = JSON.stringify(entry)
+  const known = decodedEntries.get(text)?.deref()
+  if (known !== undefined) return known
+  const decoded = { ...factsOf('', entry.entrypoint ?? ''), ...entry, entrypoint: entry.entrypoint ?? '' }
+  decodedEntries.set(text, new WeakRef(decoded))
+  forgetEntry.register(decoded, text)
+  return decoded
+}
+
+export const indexEntriesOf = (text: string): IndexedSession[] => (JSON.parse(text) as IndexEntry[]).map(decodedEntryOf)
 
 const decodedOnce = new WeakMap<Read, IndexedSession[]>()
 
