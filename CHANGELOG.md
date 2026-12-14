@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.21] - 2026-12-14
+
+### Fixed
+- anyhost's backup pass costs less CPU. Once a minute it read every file of every session's journal, 146,284 rows on a Mac with 1,788 sessions, to find the few written since the pass before. It now reads only those.
+
 ## [0.19.20] - 2026-12-14
 
 ### Changed
