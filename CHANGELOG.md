@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.31] - 2026-12-14
+
+### Changed
+- Each machine backs your sessions up to your R2 bucket once a minute, where it did every 5 seconds. A turn's end still backs up at once when no backup ran in that minute. This keeps anyhost inside R2's free tier. The Upload every option still sets the interval.
+
 ## [0.19.30] - 2026-12-14
 
 ### Fixed
