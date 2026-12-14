@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.20] - 2026-12-14
+
+### Changed
+- A profile of `anyhost serve` names who calls each hot function, with each function's samples inclusive of its callees and the most sampled stacks.
+
 ## [0.19.19] - 2026-12-14
 
 ### Added
