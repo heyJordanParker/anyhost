@@ -145,7 +145,7 @@ Restores read fewer objects. The 196 group chunks become bytes inside journal fr
 
 The simulation lands within 2 parts of the record's count, and within 17 of its 1 to 4 MiB parts, because a patch is larger than its files. 94 single files of 1 to 4 MiB stay chunked, and one restore of this checkout makes 165 chunk gets, against 284.
 
-Most of this checkout's kept code is untracked files: `sharp/mago/corpus` (644 MB, 73,930 files) and `docs/agents/2026121*` evidence folders (642 MB). anyhost keeps untracked files by design, so this is the checkout's own content, not a fault in the grouping.
+Most of this checkout's kept code is untracked files: `sharp/mago/corpus` (644 MB, 73,930 files) and three `docs/agents/` evidence folders (642 MB), and the files of nested worktrees under `worktrees/`. anyhost keeps untracked files by design, so this is the checkout's own content, not a fault in the grouping.
 
 Batches over `MAX_MESSAGE_BYTES` happen more often, and cost nothing in Class A. A pass that carries a renewed 512 KiB group plus its transcript frames often passes 1 MiB, so its batch goes over HTTP instead of the socket. Either way it is one PutObject. With VJ in place the relay counts it the same as a socket put.
 
