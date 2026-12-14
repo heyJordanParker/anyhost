@@ -363,7 +363,7 @@ function readHotkeys(hotkeys) {
     throw new Error(`package.json "cmod.hotkeys" is not a map of hotkeys to their title and optional default combo. ${fix}`);
   return { hotkeys: checkHotkeys('package.json "cmod"', hotkeys) };
 }
-var coreVersion = "20.18.4";
+var coreVersion = "20.19.1";
 var oldestCmodVersion = "20.13.0";
 function hotkeyCommand(mod, hotkey) {
   return `${mod}--${hotkey}`;
@@ -4180,11 +4180,14 @@ var claudeCodeKinds = {
   mobile: ["Box", "Text", "Button", "Input", "Select", "Svg", "Link", "Code", "Markdown", "Progress", "Shader", "Image"],
   vscode: ["Box", "Text", "Button", "Input", "Select", "Svg", "Link", "Code", "Markdown", "Progress", "Image"]
 };
+var claudeCodeHotkeys = /^[0-9a-z!-/:-@[-`{-~]$/;
 function forClaudeCode(given, surface, open, facts = {}) {
   const kinds = claudeCodeKinds[surface];
   const table = Object.fromEntries(Object.entries(given).filter(([kind]) => kinds.includes(kind)));
   const { Button: button, Link: link, Image: image, Svg: svg, Raster: raster } = table;
-  const opening = (draw) => (props) => {
+  const opening = (draw) => (given) => {
+    const { hotkey, ...unkeyed } = given;
+    const props = typeof hotkey === "string" && claudeCodeHotkeys.test(hotkey) ? given : unkeyed;
     const { href, ...rest } = props;
     if (typeof href !== "string")
       return draw(props);
@@ -4455,6 +4458,7 @@ function createUi({ name, claude, router, report, announce, mod, borrowed, nextD
   let pressLeft;
   let queued;
   let isCooling = false;
+  let queuedWaiters = [];
   const partList = () => {
     const provides = [...provided(), ...markdownRenders.size > 0 ? [styleInterface] : []];
     return {
@@ -4522,7 +4526,9 @@ function createUi({ name, claude, router, report, announce, mod, borrowed, nextD
   };
   const tellQueued = async () => {
     const needed = withChangedParts(merged(queued ?? []));
+    const waiting = queuedWaiters;
     queued = undefined;
+    queuedWaiters = [];
     if (needed.changed !== undefined) {
       isCooling = true;
       claude.clock.after(tellGapMs, () => {
@@ -4531,7 +4537,12 @@ function createUi({ name, claude, router, report, announce, mod, borrowed, nextD
           tellQueued();
       });
     }
-    await tell(needed, false);
+    try {
+      await tell(needed, false);
+    } finally {
+      for (const resolve of waiting)
+        resolve();
+    }
   };
   const send = (update) => {
     if (collected !== undefined)
@@ -4539,10 +4550,15 @@ function createUi({ name, claude, router, report, announce, mod, borrowed, nextD
     if (beforeStart !== undefined)
       return void beforeStart.push(update);
     if (askedDepth === 0) {
+      const told = new Promise((resolve) => queuedWaiters.push(resolve));
       if (queued !== undefined)
-        return void queued.push(update);
-      queued = [update];
-      return isCooling ? undefined : Promise.resolve().then(tellQueued);
+        queued.push(update);
+      else {
+        queued = [update];
+        if (!isCooling)
+          Promise.resolve().then(tellQueued);
+      }
+      return told;
     }
     const told = tell(withChangedParts(update), true).finally(() => askedCalls.delete(told));
     askedCalls.add(told);
@@ -7574,7 +7590,7 @@ async function startMod($, eventInput, passOn) {
       append: (args) => $.session.append(args),
       send: (args) => $.session.send(args)
     },
-    prompt: { submit: (args) => $.prompt.submit(args) },
+    prompt: { submit: (args) => $.prompt.submit(args), read: () => $.prompt.read() },
     turn: { abort: (args) => $.turn.abort(args) },
     model: { complete: (request, options) => $.model.complete(request, options) },
     command: { register: (command) => $.command.register(command), list: () => $.command.list(), run: (args) => $.command.run(args) },
@@ -7732,7 +7748,7 @@ var staleMs = 15000;
 var retryWithinMs = 1000;
 var provideWithinMs = 60000;
 function program(options) {
-  const { command, environment, singleInstance = false, isService = false, isWebApp = false, processType } = options;
+  const { command, environment, singleInstance = false, isService = false, isWebApp = false, processType, socket } = options;
   return ({ mod, announce, reserveName }) => {
     const { claude, report, spawnCmod, isInstalledCopy, interfaces } = engineOf(mod);
     const [executable] = command;
@@ -7750,8 +7766,10 @@ function program(options) {
       throw new Error(`${mod.name}: ${executable}'s processType is ${String(processType)}. Give ${processTypes.join(" or ")}.`);
     if (processType !== undefined && !isService)
       throw new Error(`${mod.name}: ${executable}'s processType names the launchd class of a service. Add isService: true.`);
+    if (socket !== undefined && !isService)
+      throw new Error(`${mod.name}: ${executable}'s socket is held by a service manager. Add isService: true.`);
     const holderFlags = isWebApp ? ["--web-app"] : [];
-    const serviceClass = processType === undefined ? [] : ["--process-type", processType];
+    const serviceClass = [...processType === undefined ? [] : ["--process-type", processType], ...socket === undefined ? [] : ["--socket", socket]];
     const request = { argv: command, env: { CMOD_DATA: mod.dataFolder, CMOD_CACHE: mod.cacheFolder, ...environment } };
     let state = "stopped";
     let address;
@@ -8128,7 +8146,7 @@ function resultOf2(value) {
   return JSON.stringify(value);
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-COB1We/release/src/program.ts
+// ../../../../../tmp/cmod-publish-anyhost-if8msv/release/src/program.ts
 var READY_MS = 1e4;
 var FOLLOW_MS = 1000;
 var programs = new WeakMap;
@@ -8168,7 +8186,7 @@ async function askProgram(mod, path, body) {
   return read;
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-COB1We/release/src/agents.ts
+// ../../../../../tmp/cmod-publish-anyhost-if8msv/release/src/agents.ts
 var AGENT = { type: "string", description: "The agent id, or its first 8 characters." };
 var WAKES = "An idle agent takes the message at once, works, and rests again on its own.";
 var STARTS_TURN = new Set(["", "idle"]);
@@ -8429,7 +8447,7 @@ function agentTools(mod) {
   ];
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-COB1We/release/src/connect.tsx
+// ../../../../../tmp/cmod-publish-anyhost-if8msv/release/src/connect.tsx
 var CONNECT_WAIT_MS = 15000;
 var pause = (mod, ms) => new Promise((resolve) => void mod.after(ms, resolve));
 function follow(mod) {
@@ -8579,12 +8597,12 @@ function ConnectingView({ mod, connecting }) {
   }, connecting.error));
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-COB1We/release/src/state.ts
+// ../../../../../tmp/cmod-publish-anyhost-if8msv/release/src/state.ts
 var initialState = {
   memory: { connecting: null, isFollowing: false, joined: null, joining: null, relayState: null, machines: null, isAdding: false, removing: null, problem: null }
 };
 
-// ../../../../../tmp/cmod-publish-anyhost-COB1We/release/src/views/machines.tsx
+// ../../../../../tmp/cmod-publish-anyhost-if8msv/release/src/views/machines.tsx
 function momentOf(iso) {
   const at = new Date(iso);
   const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -8718,7 +8736,7 @@ function MachineList({ mod, machines, removing }) {
   }, "[Cancel]"))))));
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-COB1We/release/src/mod.ts
+// ../../../../../tmp/cmod-publish-anyhost-if8msv/release/src/mod.ts
 var MACHINES_EVERY_MS = 1e4;
 var MOVING = new Set(["waiting", "uploading", "moving"]);
 var anyhost = defineMod({
@@ -8875,7 +8893,7 @@ var anyhost = defineMod({
   }
 });
 
-// ../../../../../tmp/cmod-publish-anyhost-COB1We/release/hooks/register.ts
+// ../../../../../tmp/cmod-publish-anyhost-if8msv/release/hooks/register.ts
 function register(addHook, options) {
   registerMod(addHook, anyhost, options);
 }

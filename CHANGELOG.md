@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.22] - 2026-12-14
+
+### Fixed
+- A relay reconnect no longer slows every Claude Code session. Each reconnect told cmod again about every session the other machines hold, and each open session read each one back. anyhost now tells cmod only when another machine goes offline or comes back, with each session's details, so nothing reads it back.
+
 ## [0.19.21] - 2026-12-14
 
 ### Fixed
