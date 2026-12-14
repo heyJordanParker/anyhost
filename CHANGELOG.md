@@ -2,6 +2,13 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.30] - 2026-12-14
+
+### Fixed
+- anyhost reads back much less from your R2 bucket. Each new session's backup was rewritten once, which read all of it back from R2. A new session's backup is now written in its final form from the start.
+- anyhost stops listing your whole R2 bucket every hour once its cleanup of older backups is done.
+- Each machine checks only its own sessions for ones you quit, so it no longer asks your other machines every minute.
+
 ## [0.19.29] - 2026-12-14
 
 ### Fixed
