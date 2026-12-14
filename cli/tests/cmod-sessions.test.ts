@@ -2,12 +2,12 @@ import { expect } from 'bun:test'
 import { test } from './test.ts'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { memoryRelay } from './memory.ts'
+import { memoryRelay, until } from './memory.ts'
 import { cmodServeOf, hookOn, isUploaded, LAPTOP, logOf, machineFor, OTHER_SESSION, runningOn, runsOn, sentOn, serveOn, SESSION, transcriptsReadOn, watchList, withCmod, WORKER } from './program.ts'
 
 type Listed = { readonly id: string; readonly title: string; readonly cwd: string; readonly isRunning: boolean; readonly visitedAt?: string; readonly device?: { readonly id: string; readonly name: string } }
 type Refused = { readonly code: number; readonly message: string }
-type Change = { readonly session: string; readonly part: string }
+type Change = { readonly session: string; readonly part: string; readonly data?: Listed }
 
 const NOT_HELD = -32098
 const MESSAGES = [{ id: 'm1', role: 'user', text: 'Plan the trip' }]
@@ -154,4 +154,24 @@ test("cmod/Sessions answers each action on a session of a machine that is off as
   expect(surfaces).toEqual([])
   expect(visited).toBe(visitedAt)
   expect(claims.get(SESSION)).toBe(LAPTOP.id)
+}, 120_000)
+
+test("a machine going offline or back tells cmod each session it holds once, with the session's data so no listener reads it back, and this machine's own relay reconnect, with every other machine as it was, tells nothing", async () => {
+  const { relay, cmod, changes, reconnect } = await laptopOff()
+  const told = (from: number): Change[] => changes().slice(from).filter(({ session, part }) => session === SESSION && part === 'running')
+  const nextTold = (from: number): Promise<void> => cmod.once(() => told(from).length > 0)
+  const wentOff = told(0)
+
+  const beforeBack = changes().length
+  reconnect()
+  await nextTold(beforeBack)
+  const beforeOwn = changes().length
+  relay.disconnect(WORKER.id)()
+  await until(() => relay.isConnected(WORKER.id), 'the worker connecting again')
+  const reconnected = changes().length
+  relay.disconnect(LAPTOP.id)
+  await nextTold(reconnected)
+
+  expect(wentOff.map(({ data }) => data?.device)).toEqual([{ id: LAPTOP.id, name: LAPTOP.name }])
+  expect(told(beforeOwn).map(({ data }) => ({ id: data?.id, device: data?.device }))).toEqual([{ id: SESSION, device: { id: LAPTOP.id, name: LAPTOP.name } }])
 }, 120_000)

@@ -1860,11 +1860,28 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       relay.on('presence', ({ device: changed, connected }) => {
         if (connected && placedBoards.has(changed.id)) void forgetBoard(changed.id).catch((error: unknown) => console.error(`${new Date().toISOString()} anyhost could not delete the Board copy of ${changed.name}: ${error instanceof Error ? error.message : String(error)}`))
       })
-      relay.on('presence', ({ device: changed }) =>
+      const linked = new Map<string, { readonly device: DeviceRef; readonly connected: boolean }>()
+      const flipped = (changed: DeviceRef, connected: boolean): void => {
+        const was = linked.get(changed.id)?.connected
+        linked.set(changed.id, { device: changed, connected })
+        if (was === undefined || was === connected) return
         void heldSessions().then((held) => {
-          for (const { agent, machine } of held) if (machine.id === changed.id) sessions.tell('Change', { session: agent.id, part: 'running' })
-        }, readFailed(`the sessions of ${changed.name}`)),
-      )
+          for (const each of held) if (each.machine.id === changed.id) sessions.tell('Change', { session: each.agent.id, part: 'running', data: listedOf(each) })
+        }, readFailed(`the sessions of ${changed.name}`))
+      }
+      let isSyncing = true
+      const sync = (): void => {
+        isSyncing = true
+        void relay.runOne({ op: 'devices' }).then(({ devices }) => {
+          for (const each of devices) if (each.id !== device.id) flipped({ id: each.id, name: each.name }, each.connected)
+          isSyncing = false
+        }, readFailed('which machines are connected'))
+      }
+      relay.on('welcome', sync)
+      if (relay.state.is === 'connected') sync()
+      relay.on('presence', ({ device: changed, connected }) => {
+        if (!isSyncing && relay.state.is === 'connected') flipped(changed, connected)
+      })
       const listenedTerminals = new Set<string>()
       const listenToTerminals = (): void =>
         void providers('cmod/Terminal').then((terminals) => {
