@@ -113,7 +113,7 @@ Why each pass. `groupsOf` (`code.ts:420`) packs the checkout's files into groups
 
 Fix. `LARGEST_GROUP` drops below `CHUNKED_FROM`, so a group's part is under 1 MiB and rides inside the batch as a code record. A file over `PART_LIMIT` (64 KiB) is already its own part, so only a single file of 1 MiB or more still goes as chunks, and only when that file changes.
 
-Expected: chunk puts from about 230 an hour to the changes of single files over 4 MiB, near 0. `LARGEST_GROUP` becomes 512 KiB, so a group's patch stays under `CHUNKED_FROM` with room for the binary patch's base85 growth.
+Expected: chunk puts from about 230 an hour to the changes of single files of 1 MiB or more, near 0. `LARGEST_GROUP` becomes 512 KiB, so a group's patch stays under `CHUNKED_FROM` with room for the binary patch's base85 growth.
 
 ### WL: what smaller groups cost, on this Mac's largest checkout
 
@@ -123,12 +123,12 @@ The largest checkout this Mac keeps is session 345d8519's (`~/.local/state/anyho
 |---|---|---|
 | Patch parts | 1,594 | about 2,412 |
 | Parts under 1 MiB, inline in a batch | 1,350, 322 MB | about 2,170 |
-| Groups of 1 to 4 MiB, one chunk each | 196, 400 MB | 0 |
+| Parts of 1 to 4 MiB, one chunk each | 196, 400 MB | only the single files among them (a file over 64 KiB is its own part); the parts record does not tell them apart |
 | Single files over 4 MiB, chunked at 8 to 16 MiB | 48, 695 MB, 70 to 94 chunks | the same |
-| Chunk gets a restore makes (Class B) | about 266 to 290 | 70 to 94 |
+| Chunk gets a restore makes (Class B) | about 266 to 290 | 70 to 94, plus one for each single file of 1 to 4 MiB |
 | Bytes a one-file change puts | its whole group as one chunk, 2.0 MB on average for these 196 | its group, at most 512 KiB, inline |
 
-Bytes stored per day fall, not rise. A chunk is 8 to 16 MiB (`SMALLEST_CHUNK`, `LARGEST_CHUNK`), so a changed group of 1 to 4 MiB went up whole as one chunk, every pass it changed. After, the same change puts only its 512 KiB group. At Dec 14's 3,609 chunk puts, mostly code, that is about 7 GB a day of whole groups before, and at most 1.8 GB after, held until compaction drops the superseded frames. The earlier line "the cost moves to storage bytes" was wrong: storage falls too.
+Bytes stored per day fall, not rise. A chunk is 8 to 16 MiB (`SMALLEST_CHUNK`, `LARGEST_CHUNK`), so a changed group of 1 to 4 MiB went up whole as one chunk, every pass it changed. After, the same change puts only its 512 KiB group. At Dec 14's 3,609 chunk puts, mostly code, that is about 7 GB a day of whole groups before, and at most 1.9 GB after, held until compaction drops the superseded frames. The earlier line "the cost moves to storage bytes" was wrong: storage falls too.
 
 Restores read fewer objects. The 196 group chunks become bytes inside journal frames, which a restore already reads in ranged gets of up to `FRAME_BYTES` (64 MiB): about 7 more ranged gets for 400 MB, against 196 fewer chunk gets.
 
