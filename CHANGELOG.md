@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.19] - 2026-12-14
+
+### Added
+- `anyhost serve` profiles itself on request. `GET /debug/profile?seconds=<n>` on its socket samples the program for 1 to 300 seconds and answers where its CPU went, as Go's pprof does for a server.
+
 ## [0.19.18] - 2026-12-14
 
 ### Fixed
