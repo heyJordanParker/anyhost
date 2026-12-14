@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { Metadata } from '@cmodjs/core/records.js'
 import type * as Protocol from '../../relay/protocol.ts'
 import { NOTHING_SHOWN, type Shown } from './activity.ts'
-import { bytesOfChunks, indexedIn, chainOf, chunkReader, chunksIn, decompressDelta, downloadBase, framesOf, journalPrefix, ownIndex, type Capture, type ChunkList, type ChunkReader, type IndexedSession, type RecordHeader } from './capture.ts'
+import { bytesOfChunks, indexedIn, chainOf, chunkReader, chunksIn, decompressDelta, downloadBase, framesOf, journalPrefix, ownIndex, RESYNC_MS, type Capture, type ChunkList, type ChunkReader, type IndexedSession, type RecordHeader } from './capture.ts'
 import { devicesOf } from './device.ts'
 import { isTemporary } from './transcript.ts'
 import type { Read, Relay } from './relay.ts'
@@ -43,25 +43,44 @@ export async function listSessions(
     readonly indexes: ReadonlyMap<string, readonly IndexedSession[]>
     readonly holders: ReadonlyMap<string, string>
   },
-): Promise<ListedSession[]> {
+): Promise<readonly ListedSession[]> {
   const { relay } = capture
   const known = read?.devices ?? (await devicesOf(relay))
   const [indexes, holders] = await Promise.all([read?.indexes ?? indexesOf(relay, known.keys()), read?.holders ?? capture.holders.current()])
   return latestSessions(known, indexes, holders)
 }
 
-export function latestSessions(known: ReadonlyMap<string, Protocol.Device>, indexes: ReadonlyMap<string, readonly IndexedSession[]>, holders: ReadonlyMap<string, string>): ListedSession[] {
+type Latest = { readonly names: string; readonly indexes: readonly (readonly [string, readonly IndexedSession[]])[]; readonly holders: ReadonlyMap<string, string>; readonly sessions: readonly ListedSession[] }
+
+let latestRead: Latest | undefined
+const listedOnce = new WeakMap<IndexedSession, ListedSession>()
+
+const isSameHolders = (a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): boolean => a === b || (a.size === b.size && [...a].every(([session, device]) => b.get(session) === device))
+
+const byActivity = (a: { readonly lastActivity: string }, b: { readonly lastActivity: string }): number => (a.lastActivity < b.lastActivity ? 1 : a.lastActivity > b.lastActivity ? -1 : 0)
+
+export function latestSessions(known: ReadonlyMap<string, Protocol.Device>, indexes: ReadonlyMap<string, readonly IndexedSession[]>, holders: ReadonlyMap<string, string>): readonly ListedSession[] {
+  const names = [...known].map(([id, { name }]) => `${id}\0${name}`).join('\0')
+  const pairs = [...indexes]
+  const read = latestRead
+  if (read !== undefined && read.names === names && read.indexes.length === pairs.length && read.indexes.every(([device, index], at) => pairs[at]?.[0] === device && pairs[at]?.[1] === index) && isSameHolders(read.holders, holders)) return read.sessions
   const latest = new Map<string, ListedSession>()
-  for (const [device, index] of indexes) {
+  for (const [device, index] of pairs) {
     for (const session of index) {
       if (session.cwd === '') continue
       const earlier = latest.get(session.id)
       const holder = holders.get(session.id)
       if (earlier !== undefined && (earlier.device === holder || (device !== holder && earlier.lastActivity >= session.lastActivity))) continue
-      latest.set(session.id, { ...session, device, machine: known.get(device)?.name ?? device, holder: holder === undefined ? '' : (known.get(holder)?.name ?? holder) })
+      const [machine, held] = [known.get(device)?.name ?? device, holder === undefined ? '' : (known.get(holder)?.name ?? holder)]
+      const once = listedOnce.get(session)
+      const listed = once !== undefined && once.device === device && once.machine === machine && once.holder === held ? once : { ...session, device, machine, holder: held }
+      listedOnce.set(session, listed)
+      latest.set(session.id, listed)
     }
   }
-  return [...latest.values()].sort((a, b) => b.lastActivity.localeCompare(a.lastActivity))
+  const sessions = [...latest.values()].sort(byActivity)
+  latestRead = { names, indexes: pairs, holders, sessions }
+  return sessions
 }
 
 export type Agent = ListedSession & {
@@ -83,6 +102,7 @@ export type Agent = ListedSession & {
 }
 export type Agents = {
   readonly agents: readonly Agent[]
+  readonly listing: Listing
   readonly changesAt: string
   readonly settleAfterDays: number | null
   readonly purgeAfterDays: number | null
@@ -96,15 +116,34 @@ export type Agents = {
   readonly preferences: Readonly<Record<string, unknown>>
   readonly windows: Windows
 }
-export type Listing = ReadonlyMap<string, number | bigint>
+export type Listing = { readonly generation: number; readonly ids: ReadonlySet<string> }
 
-export const listingOf = (agents: readonly Agent[]): Listing => new Map(agents.map((agent) => [agent.id, Bun.hash(JSON.stringify(agent))]))
+type Built = { readonly agent: Agent; readonly inputs: readonly unknown[]; readonly changesAt: string }
+type AgentStore = { shared: Shared | undefined; syncedAt: number; built: Map<string, Built>; generation: number; ids: ReadonlySet<string> }
 
-export const isSameListing = (a: Listing, b: Listing): boolean => a.size === b.size && [...a].every(([id, hash]) => b.get(id) === hash)
+const agentStores = new WeakMap<Capture, Map<string, AgentStore>>()
+const generations = new WeakMap<Agent, number>()
 
-export const changesSince =(agents: readonly Agent[], listing: Listing, before: Listing): { readonly agents: Agent[]; readonly removed: string[] } => ({
-  agents: agents.filter(({ id }) => before.get(id) !== listing.get(id)),
-  removed: [...before.keys()].filter((id) => !listing.has(id)),
+function storeOf(capture: Capture, view: string): AgentStore {
+  const views = agentStores.get(capture) ?? new Map<string, AgentStore>()
+  agentStores.set(capture, views)
+  const store = views.get(view) ?? { shared: undefined, syncedAt: 0, built: new Map(), generation: 0, ids: new Set() }
+  views.set(view, store)
+  return store
+}
+
+const isSameValue = (a: unknown, b: unknown): boolean => Object.is(a, b) || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((each, at) => Object.is(each, b[at])))
+
+const isSameAgent = (a: Agent, b: Agent): boolean => {
+  const keys = Object.keys(b) as (keyof Agent)[]
+  return Object.keys(a).length === keys.length && keys.every((key) => isSameValue(a[key], b[key]))
+}
+
+export const isSameListing = (a: Listing, b: Listing): boolean => a.generation === b.generation && a.ids === b.ids
+
+export const changesSince = (agents: readonly Agent[], listing: Listing, before: Listing): { readonly agents: Agent[]; readonly removed: string[] } => ({
+  agents: agents.filter((agent) => (generations.get(agent) ?? Infinity) > before.generation),
+  removed: listing.ids === before.ids ? [] : [...before.ids].filter((id) => !listing.ids.has(id)),
 })
 
 const NEW_SESSION = 'New session'
@@ -153,7 +192,8 @@ export async function agentsOf(
     known?.shared ?? sharedOf(capture.relay),
     known?.windows ?? capture.relay.read([windowsKeyOf(capture.device.id)]).then(([answer]) => windowsIn(answer)),
   ])
-  const sessions = (await listSessions(capture, { devices, indexes: new Map([...indexes, [capture.device.id, own]]), holders })).map((session) => (session.parent === '' ? { ...session, parent: shown.parents[session.id] ?? '' } : session))
+  const found = await listSessions(capture, { devices, indexes: new Map([...indexes, [capture.device.id, own]]), holders })
+  const sessions = found.map((session) => (session.parent === '' && shown.parents[session.id] !== undefined ? { ...session, parent: shown.parents[session.id] ?? '' } : session))
   const background = new Set(shown.background)
   const parents = parentsOf(sessions)
   const isProbe = (session: IndexedSession): boolean => (parents.get(session.id) ?? '') === '' && isTemporary(session.cwd, capture.roots)
@@ -172,8 +212,7 @@ export async function agentsOf(
   const sinceOf = (id: string): string => (shown.since[id] === undefined ? '' : new Date(shown.since[id] ?? now).toISOString())
   const latest = (times: readonly string[]): string => times.reduce((most, each) => (each > most ? each : most), '')
   const metadataOf = (session: IndexedSession): Metadata => (session.tool === 'codex' ? (shared.codexMetadata[session.id] ?? {}) : session.metadata)
-  let changesAt = ''
-  const agents = listed.map((session): Agent => {
+  const built = (session: ListedSession): Built => {
     const status = statusOf(session.id)
     const family = familyOf(session.id)
     const placed = stateOf(
@@ -191,13 +230,12 @@ export async function agentsOf(
       },
       now,
     )
-    if (placed.changesAt !== '' && (changesAt === '' || placed.changesAt < changesAt)) changesAt = placed.changesAt
-    return {
+    const agent: Agent = {
       ...session,
       title: session.title || titleOfPrompt(session.firstPrompt) || NEW_SESSION,
       terminal: terminals.tabs.get(session.id) ?? '',
       runner: terminals.runners.get(session.id) ?? '',
-      status: shown.statuses[session.id] ?? '',
+      status,
       statusSince: sinceOf(session.id),
       background: background.has(session.id),
       deleted: placed.state === 'deleted',
@@ -214,8 +252,53 @@ export async function agentsOf(
       stage: shared.staged[session.id] ?? '',
       rule: ruleOf(shared, { parent: parentOf(session.id), isHeadless: session.isHeadless, metadata: metadataOf(session), harness: session.tool === 'codex' ? 'codex' : 'claude-code' }),
     }
+    return { agent, inputs: inputsOf(session), changesAt: placed.changesAt }
+  }
+  const base = new Map(found.map((session) => [session.id, session]))
+  const inputsOf = (session: ListedSession): readonly unknown[] => [
+    base.get(session.id), session.parent, parentOf(session.id), statusOf(session.id), shown.since[session.id], terminals.tabs.get(session.id), terminals.runners.get(session.id), background.has(session.id), shownAt.get(session.id),
+  ]
+  const store = storeOf(capture, shown === NOTHING_SHOWN ? 'plain' : 'shown')
+  const isEveryStale = store.shared !== shared || now - store.syncedAt >= RESYNC_MS
+  const stale = new Set<string>()
+  const staleWithAncestors = (id: string): void => {
+    for (let at = id; at !== '' && !stale.has(at); at = byId.get(at)?.parent ?? '') stale.add(at)
+  }
+  for (const session of listed) {
+    const kept = store.built.get(session.id)
+    const isStale = isEveryStale || kept === undefined || (kept.changesAt !== '' && Date.parse(kept.changesAt) <= now) || kept.inputs.some((input, at) => !Object.is(input, inputsOf(session)[at]))
+    if (!isStale) continue
+    staleWithAncestors(session.id)
+    const before = kept?.inputs[1]
+    if (typeof before === 'string' && before !== '') staleWithAncestors(before)
+  }
+  for (const [id, kept] of store.built) {
+    if (byId.has(id)) continue
+    store.built.delete(id)
+    const before = kept.inputs[1]
+    if (typeof before === 'string' && before !== '') staleWithAncestors(before)
+  }
+  for (const id of stale) {
+    const session = byId.get(id)
+    if (session === undefined) continue
+    const next = built(session)
+    const kept = store.built.get(id)
+    if (kept !== undefined && isSameAgent(kept.agent, next.agent)) store.built.set(id, { ...next, agent: kept.agent })
+    else {
+      generations.set(next.agent, ++store.generation)
+      store.built.set(id, next)
+    }
+  }
+  if (isEveryStale) Object.assign(store, { shared, syncedAt: now })
+  if (store.ids.size !== byId.size || [...byId.keys()].some((id) => !store.ids.has(id))) store.ids = new Set(byId.keys())
+  let changesAt = ''
+  const agents = listed.map((session) => {
+    const kept = store.built.get(session.id) as Built
+    if (kept.changesAt !== '' && (changesAt === '' || kept.changesAt < changesAt)) changesAt = kept.changesAt
+    return kept.agent
   })
-  return { agents, changesAt, settleAfterDays: shared.settleAfterDays, purgeAfterDays: shared.purgeAfterDays, projectNames: shared.projectNames, projectOrder: shared.projectOrder, pinOrder: shared.pinOrder, lastMachine: shared.lastMachine, tags: shared.tags, stages: shared.stages, worktreeOrder: shared.worktreeOrder, preferences: shared.preferences, windows }
+  const listing: Listing = { generation: store.generation, ids: store.ids }
+  return { agents, listing, changesAt, settleAfterDays: shared.settleAfterDays, purgeAfterDays: shared.purgeAfterDays, projectNames: shared.projectNames, projectOrder: shared.projectOrder, pinOrder: shared.pinOrder, lastMachine: shared.lastMachine, tags: shared.tags, stages: shared.stages, worktreeOrder: shared.worktreeOrder, preferences: shared.preferences, windows }
 }
 
 export class Replay {

@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline'
 import { provide, providers, type BoardTasks, type BoardThread, type BoardThreads, type Usage } from '@cmodjs/core/mod.js'
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
 import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './activity.ts'
-import { changedFiles, countedRelay, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordSource, recordSummaryFrom, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Changed, type Fleet, type Problems } from './capture.ts'
+import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordSource, recordSummaryFrom, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Changed, type Fleet, type Problems } from './capture.ts'
 import { pausedSessions, resumeStops } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
 import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, sessionFolders, endSession, endedInCmod, stateFolder, type Running, type SessionRead, type DataFolder, type Device } from './device.ts'
@@ -19,7 +19,7 @@ import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiv
 import { connectRelay, poolLimitOf, waitAfter, type Login, type Read, type Relay, type RelayState, type Written } from './relay.ts'
 import { placeBoard, readSession } from './resume.ts'
 import { HOOK_EVENTS, MAX_KEYS, type DeviceRef, type Mail, type Mailed, type Routed } from '../../relay/protocol.ts'
-import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listingOf, listSessions, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
+import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listSessions, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
 import { serveShell } from './shell.ts'
 import { profiled, PROFILE_MOST_SECONDS } from './profile.ts'
 import { hasCopyHere, markOldDeletesOnce, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
@@ -82,7 +82,6 @@ process.stdin.on('end', end).resume()
 `
 const WATCHER_MS = 10_000
 const RUNNING_MS = 2000
-const RESYNC_MS = Number(process.env['ANYHOST_RESYNC_MS'] ?? 5 * 60_000)
 const LIST_WAIT_MS = 25_000
 const LISTINGS_KEPT = 32
 const STOP_MS = Number(process.env['ANYHOST_STOP_MS'] ?? 24 * 60 * 60_000)
@@ -1190,10 +1189,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       })
     }
   }
-  const listedAgents = async (): Promise<readonly Agent[]> => {
-    const { devices } = await machinesForList()
-    return (await agentsOf(capture, await shownRead(), terminalsHere(), shownSessionsAt(), await listOf(new Map(devices.map((each) => [each.id, each]))))).agents
-  }
+  const listedAgents = async (): Promise<readonly Agent[]> => (await agentsEverywhere()).agents
   const backup = async (): Promise<void> => {
     await watchFolders()
     await Bun.write(heartbeat, '')
@@ -1389,13 +1385,13 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       const agents = await agentsEverywhere()
       if (version !== sessionsVersion()) continue
       changeAt(agents.changesAt)
-      const listing = listingOf(agents.agents)
-      const rest = Bun.hash(JSON.stringify({ ...agents, agents: [] }))
+      const { listing, ...answer } = agents
+      const rest = Bun.hash(JSON.stringify({ ...answer, agents: [] }))
       const named = listings.get(version)
       if (named !== undefined && (!isSameListing(named.agents, listing) || named.rest !== rest)) sessionsChanged()
       listings.set(sessionsVersion(), { agents: listing, rest })
       for (const old of [...listings.keys()].slice(0, -LISTINGS_KEPT)) listings.delete(old)
-      const listed = { ...agents, here: device.id, version: sessionsVersion() }
+      const listed = { ...answer, here: device.id, version: sessionsVersion() }
       const before = after === undefined ? undefined : listings.get(after)
       return before === undefined ? listed : { ...listed, since: after, ...changesSince(listed.agents, listing, before.agents) }
     }

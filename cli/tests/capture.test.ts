@@ -636,3 +636,75 @@ test('the backup pass reads only the files written since the pass before, throug
 
   expect(plan.find((step) => step.includes(' files '))).toMatch(/^SEARCH files USING INDEX \w+ \(mtime>\?\)$/)
 })
+
+const sessionsRowsRead = (db: Database): (() => number) => {
+  let read = 0
+  const query = db.query.bind(db)
+  spyOn(db, 'query').mockImplementation(((sql: string) => {
+    const statement = query(sql)
+    if (!/\bfrom sessions\b/.test(sql)) return statement
+    return new Proxy(statement, {
+      get: (target, key) => {
+        if (key === 'all') return (...params: never[]) => {
+          const rows = target.all(...params)
+          read += rows.length
+          return rows
+        }
+        if (key === 'get') return (...params: never[]) => {
+          const row = target.get(...params)
+          read += row === null ? 0 : 1
+          return row
+        }
+        const value = Reflect.get(target, key) as unknown
+        return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
+      },
+    })
+  }) as typeof db.query)
+  return () => read
+}
+
+const listedSessions = (db: Database, count: number): string[] => {
+  const ids = Array.from({ length: count }, (_, at) => `00000000-0000-4000-8000-${String(at).padStart(12, '0')}`)
+  for (const [at, id] of ids.entries()) db.query("insert into sessions (id, tool, first_prompt, cwd, last_activity) values (?, 'claude', 'Plan the trip', ?, ?)").run(id, TRIP, `2026-12-14T10:${String(at).padStart(2, '0')}:00.000Z`)
+  return ids
+}
+
+test("a list after one session's write reads only that session's row", async () => {
+  const relay = await memoryRelay()
+  const { capture } = machine(deviceA, relay)
+  const ids = listedSessions(capture.db, 40)
+  await ownIndex(capture)
+  const rowsRead = sessionsRowsRead(capture.db)
+
+  const written = ids[7] ?? ''
+  capture.db.query('update sessions set last_activity = ? where id = ?').run('2026-12-14T11:00:00.000Z', written)
+  const listed = await ownIndex(capture)
+
+  expect(rowsRead()).toBe(1)
+  expect(listed.map(({ id }) => id)).toEqual([written, ...ids.filter((id) => id !== written).reverse()])
+  expect(listed[0]?.lastActivity).toBe('2026-12-14T11:00:00.000Z')
+})
+
+test('a list after the program starts again, or after another process pruned past its cursor, reads every row once and misses no change', async () => {
+  const relay = await memoryRelay()
+  const folder = temporaryFolder()
+  const { capture } = machine(deviceA, relay, folder)
+  const ids = listedSessions(capture.db, 40)
+  await ownIndex(capture)
+  const other = machine(deviceA, relay, folder).capture
+  other.db.query('delete from sessions where id = ?').run(ids[3] ?? '')
+  await ownIndex(other)
+  const restarted = machine(deviceA, relay, folder).capture
+  const [readByRestarted, readByPruned] = [sessionsRowsRead(restarted.db), sessionsRowsRead(capture.db)]
+
+  const afterRestart = await ownIndex(restarted)
+  const afterPrune = await ownIndex(capture)
+  const fullReads = [readByRestarted(), readByPruned()]
+  restarted.db.query('update sessions set last_activity = ? where id = ?').run('2026-12-14T11:00:00.000Z', ids[9] ?? '')
+  await ownIndex(restarted)
+
+  expect(fullReads).toEqual([39, 39])
+  expect(readByRestarted()).toBe(40)
+  expect([afterRestart, afterPrune].map((listed) => listed.some(({ id }) => id === ids[3]))).toEqual([false, false])
+  expect([afterRestart, afterPrune].map((listed) => listed.length)).toEqual([39, 39])
+})

@@ -163,7 +163,7 @@ export const keptAnswer = <T>(db: Database, name: string): { readonly last: T | 
 const versionOf = (db: Database): number => db.query<{ user_version: number }, []>('pragma user_version').get()?.user_version ?? 0
 
 function startOver(db: Database): void {
-  for (const table of ['files', 'sessions', 'journals', 'line_offsets', 'holders', 'holders_changed', 'index_changed', 'chunks', 'rewrites', 'borrowed_claims', 'relay_reads', 'kept_answers']) db.run(`drop table if exists ${table}`)
+  for (const table of ['files', 'sessions', 'journals', 'line_offsets', 'holders', 'holders_changed', 'index_changed', 'index_changes', 'index_pruned', 'chunks', 'rewrites', 'borrowed_claims', 'relay_reads', 'kept_answers']) db.run(`drop table if exists ${table}`)
   for (const folder of ['code', 'spool', 'bases']) rmSync(join(dirname(db.filename), folder), { recursive: true, force: true })
   db.run(`pragma user_version = ${OLDEST_SCHEMA}`)
 }
@@ -171,12 +171,12 @@ function startOver(db: Database): void {
 const IS_TRANSCRIPT_PATH = "(path like '%.jsonl' or path like '%.jsonl.zst')"
 
 const INDEX_CHANGES = [
-  ['sessions_added', 'insert on sessions'],
-  ['sessions_changed', 'update on sessions'],
-  ['sessions_removed', 'delete on sessions'],
-  ['files_added', 'insert on files'],
-  ['files_kept', "update of sha256 on files when (old.sha256 = '') != (new.sha256 = '')"],
-  ['files_removed', 'delete on files'],
+  ['sessions_added', 'insert on sessions', 'new.id'],
+  ['sessions_changed', 'update on sessions', 'new.id'],
+  ['sessions_removed', 'delete on sessions', 'old.id'],
+  ['files_added', 'insert on files', 'new.session'],
+  ['files_kept', "update of sha256 on files when (old.sha256 = '') != (new.sha256 = '')", 'new.session'],
+  ['files_removed', 'delete on files', 'old.session'],
 ] as const
 
 function makeTables(db: Database): void {
@@ -206,7 +206,13 @@ function makeTables(db: Database): void {
   db.run('insert into holders_changed (changed) select 0 where not exists (select 1 from holders_changed)')
   db.run('create table if not exists index_changed (changed integer not null)')
   db.run('insert into index_changed (changed) select 0 where not exists (select 1 from index_changed)')
-  for (const [name, change] of INDEX_CHANGES) db.run(`create trigger if not exists ${name} after ${change} begin update index_changed set changed = changed + 1; end`)
+  db.run('create table if not exists index_changes (session text primary key, changed integer not null)')
+  db.run('create table if not exists index_pruned (below integer not null)')
+  db.run('insert into index_pruned (below) select 0 where not exists (select 1 from index_pruned)')
+  for (const [name, change, session] of INDEX_CHANGES) {
+    db.run(`create trigger if not exists ${name} after ${change} begin update index_changed set changed = changed + 1; end`)
+    db.run(`create trigger if not exists ${name}_by_session after ${change} begin insert into index_changes (session, changed) values (${session}, (select changed from index_changed)) on conflict (session) do update set changed = excluded.changed; end`)
+  }
   db.transaction(() => {
     for (const migration of MIGRATIONS.flat()) {
       if ('droppedTable' in migration) {
@@ -2144,15 +2150,9 @@ export const forgetUnstarted =(db: Database, id: string): void => void db.query(
 
 type TranscriptRow = { readonly session: string; readonly path: string; readonly kept: number }
 
-function unkeptTranscripts(db: Database): Map<string, string[]> {
-  const bySession = new Map<string, TranscriptRow[]>()
-  for (const row of db.query<TranscriptRow, []>(`select session, path, sha256 != '' as kept from files where ${IS_TRANSCRIPT_PATH}`).all()) {
-    if (!row.path.endsWith(`${row.session}.jsonl`) && !row.path.endsWith(`${row.session}.jsonl.zst`)) continue
-    const known = bySession.get(row.session)
-    if (known === undefined) bySession.set(row.session, [row])
-    else known.push(row)
-  }
-  return new Map([...bySession].filter(([, rows]) => rows.every(({ kept }) => kept === 0)).map(([session, rows]) => [session, rows.map(({ path }) => path)]))
+const unkeptPathsOf = (session: string, rows: readonly TranscriptRow[]): string[] | undefined => {
+  const own = rows.filter(({ path }) => path.endsWith(`${session}.jsonl`) || path.endsWith(`${session}.jsonl.zst`))
+  return own.length > 0 && own.every(({ kept }) => kept === 0) ? own.map(({ path }) => path) : undefined
 }
 
 export function parentHere(db: Database, session: string): string {
@@ -2160,35 +2160,63 @@ export function parentHere(db: Database, session: string): string {
   return row === null ? '' : factsOf(row.metadata, row.entrypoint).parent
 }
 
-type BuiltIndex = { readonly changed: number; readonly sessions: readonly IndexedSession[]; readonly unkept: ReadonlyMap<string, readonly string[]> }
+export const RESYNC_MS = Number(process.env['ANYHOST_RESYNC_MS'] ?? 5 * 60_000)
+
+type BuiltIndex = { readonly cursor: number; readonly readAllAt: number; readonly entries: ReadonlyMap<string, IndexedSession>; readonly sessions: readonly IndexedSession[] }
 
 const builtIndexes = new WeakMap<Database, BuiltIndex>()
 
-function builtIndexOf(db: Database): BuiltIndex {
-  const changed = db.query<{ changed: number }, []>('select changed from index_changed').get()?.changed ?? 0
-  const built = builtIndexes.get(db)
-  if (built?.changed === changed) return built
-  const onBoard = new Set(db.query<{ session: string }, [string]>('select distinct session from files where path >= ?1 and path < ?1 || char(0x10FFFF)').all(`${sessionFolders()}/`).map(({ session }) => session))
-  const sessions = db
-    .query<SessionRow, []>('select * from sessions order by last_activity desc')
-    .all()
-    .map((row) => ({
-      id: row.id, tool: row.tool, title: row.title, named: row.title_rank >= NAMED_RANK, firstPrompt: row.first_prompt, cwd: row.cwd, repo: row.repo, repoFolder: row.repo_folder,
-      entrypoint: row.entrypoint, lastSaid: row.last_said, lastActivity: row.last_activity, lastPromptAt: row.last_prompt_at, source: row.source, size: row.size, deleted: false,
-      ...factsOf(row.metadata, row.entrypoint),
-      ...(onBoard.has(row.id) ? { board: true } : {}),
-    }))
-  const rebuilt = { changed, sessions, unkept: unkeptTranscripts(db) }
-  builtIndexes.set(db, rebuilt)
-  return rebuilt
+const boardPrefix = (): string => `${sessionFolders()}/`
+
+const entryOf = (row: SessionRow, isOnBoard: boolean, unkept: readonly string[] | undefined): IndexedSession => ({
+  id: row.id, tool: row.tool, title: row.title, named: row.title_rank >= NAMED_RANK, firstPrompt: row.first_prompt, cwd: row.cwd, repo: row.repo, repoFolder: row.repo_folder,
+  entrypoint: row.entrypoint, lastSaid: row.last_said, lastActivity: row.last_activity, lastPromptAt: row.last_prompt_at, source: row.source, size: row.size,
+  deleted: unkept !== undefined && !unkept.some((path) => existsSync(path)),
+  ...factsOf(row.metadata, row.entrypoint),
+  ...(isOnBoard ? { board: true } : {}),
+})
+
+const byActivity = (a: IndexedSession, b: IndexedSession): number => (a.lastActivity < b.lastActivity ? 1 : a.lastActivity > b.lastActivity ? -1 : 0)
+
+const changeCount = (db: Database): number => db.query<{ changed: number }, []>('select changed from index_changed').get()?.changed ?? 0
+
+function readWholeIndex(db: Database): BuiltIndex {
+  return db.transaction((): BuiltIndex => {
+    const cursor = changeCount(db)
+    const onBoard = new Set(db.query<{ session: string }, [string]>('select distinct session from files where path >= ?1 and path < ?1 || char(0x10FFFF)').all(boardPrefix()).map(({ session }) => session))
+    const transcripts = new Map<string, TranscriptRow[]>()
+    for (const row of db.query<TranscriptRow, []>(`select session, path, sha256 != '' as kept from files where ${IS_TRANSCRIPT_PATH}`).all()) transcripts.set(row.session, [...(transcripts.get(row.session) ?? []), row])
+    const entries = new Map(db.query<SessionRow, []>('select * from sessions').all().map((row) => [row.id, entryOf(row, onBoard.has(row.id), unkeptPathsOf(row.id, transcripts.get(row.id) ?? []))]))
+    db.query('delete from index_changes where changed < ?1 and session not in (select id from sessions) and session not in (select session from files)').run(cursor)
+    db.query('update index_pruned set below = ?').run(cursor)
+    return { cursor, readAllAt: Date.now(), entries, sessions: [...entries.values()].sort(byActivity) }
+  }).immediate()
 }
 
-function indexOf(db: Database): IndexedSession[] {
-  const { sessions, unkept } = builtIndexOf(db)
-  return sessions.map((session) => {
-    const paths = unkept.get(session.id)
-    return paths === undefined || paths.some((path) => existsSync(path)) ? session : { ...session, deleted: true }
-  })
+function readChangedIndex(db: Database, built: BuiltIndex, cursor: number): BuiltIndex {
+  const changed = db.query<{ session: string }, [number]>('select session from index_changes where changed >= ?').all(built.cursor)
+  const entries = new Map(built.entries)
+  for (const { session } of changed) {
+    const row = db.query<SessionRow, [string]>('select * from sessions where id = ?').get(session)
+    if (row === null) {
+      entries.delete(session)
+      continue
+    }
+    const isOnBoard = db.query<{ found: number }, [string, string]>('select 1 as found from files where session = ?1 and path >= ?2 and path < ?2 || char(0x10FFFF) limit 1').get(session, boardPrefix()) !== null
+    const transcripts = db.query<TranscriptRow, [string]>(`select session, path, sha256 != '' as kept from files where session = ? and ${IS_TRANSCRIPT_PATH}`).all(session)
+    entries.set(session, entryOf(row, isOnBoard, unkeptPathsOf(session, transcripts)))
+  }
+  return { cursor, readAllAt: built.readAllAt, entries, sessions: changed.length === 0 ? built.sessions : [...entries.values()].sort(byActivity) }
+}
+
+function indexOf(db: Database): readonly IndexedSession[] {
+  const cursor = changeCount(db)
+  const built = builtIndexes.get(db)
+  if (built?.cursor === cursor && Date.now() - built.readAllAt < RESYNC_MS) return built.sessions
+  const pruned = db.query<{ below: number }, []>('select below from index_pruned').get()?.below ?? 0
+  const rebuilt = built === undefined || built.cursor < pruned || Date.now() - built.readAllAt >= RESYNC_MS ? readWholeIndex(db) : readChangedIndex(db, built, cursor)
+  builtIndexes.set(db, rebuilt)
+  return rebuilt.sessions
 }
 
 const indexKey = (device: Device): string => `sessions/${device.id}/index.json`
@@ -2277,11 +2305,17 @@ async function zstdSummaryTextOf(compressed: Readable, path: string): Promise<st
   return endsTextOf(head, last.subarray(last.length - SUMMARY_END_BYTES))
 }
 
-export async function ownIndex(capture: Capture): Promise<IndexedSession[]> {
+const ownIndexes = new WeakMap<Capture, { readonly here: readonly IndexedSession[]; readonly kept: readonly IndexedSession[]; readonly merged: readonly IndexedSession[] }>()
+
+export async function ownIndex(capture: Capture): Promise<readonly IndexedSession[]> {
   const here = indexOf(capture.db)
+  const kept = await keptIndexOf(capture)
+  const known = ownIndexes.get(capture)
+  if (known?.here === here && known.kept === kept) return known.merged
   const ids = new Set(here.map(({ id }) => id))
-  const kept = (await keptIndexOf(capture)).filter(({ id }) => !ids.has(id))
-  return [...here, ...kept].sort((a, b) => b.lastActivity.localeCompare(a.lastActivity))
+  const merged = [...here, ...kept.filter(({ id }) => !ids.has(id))].sort(byActivity)
+  ownIndexes.set(capture, { here, kept, merged })
+  return merged
 }
 
 export async function writeIndex(capture: Capture): Promise<void> {

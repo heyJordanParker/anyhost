@@ -612,3 +612,13 @@ test("a restore opens a session's transcript before the history its last compact
   expect(restorer.capture.db.query<{ local_size: number }, [string]>('select local_size from files where path = ?').get(placed)?.local_size).toBe(history.length)
   expect(chunkGets()).toBe(new Set(relay.requests.flat().flatMap((op) => (op.op === 'get' && op.key.startsWith('chunks/') ? [op.key] : []))).size)
 })
+
+test("a list after one session's status changes rebuilds only that session and its family, and every other session keeps the Agent it had", async () => {
+  const { capture, listed } = await listedWith([recent, { ...recent, parent: idOf(1) }, recent, recent, recent], {})
+
+  const again = await agentsOf(capture, { ...NOTHING_SHOWN, statuses: { [idOf(2)]: 'waiting' }, since: { [idOf(2)]: NOW - 60_000 } }, undefined, new Map(), undefined, NOW)
+
+  const agentOf = (agents: readonly { readonly id: string }[], n: number) => agents.find(({ id }) => id === idOf(n))
+  expect([1, 2, 3, 4, 5].map((n) => agentOf(again.agents, n) === agentOf(listed.agents, n))).toEqual([false, false, true, true, true])
+  expect([1, 2].map((n) => again.agents.find(({ id }) => id === idOf(n))).map((agent) => [agent?.status, agent?.isAsking])).toEqual([['', true], ['waiting', true]])
+})
