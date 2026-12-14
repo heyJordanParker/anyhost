@@ -85,6 +85,11 @@ async function headersOf(relay: MemoryRelay, session: string): Promise<RecordHea
   return headers
 }
 
+async function writtenByOlderAnyhost(relay: MemoryRelay, capture: Capture, session: string): Promise<void> {
+  capture.db.query('delete from rewrites where session = ?').run(session)
+  await relay.objects.delete(`journals/${session}/rewritten-4`)
+}
+
 async function parentOn(relay: MemoryRelay, turns = 900, home = join(temporaryFolder(), 'home'), saidBytes = 600) {
   const a = captureOn(mac, relay, home)
   const cwd = join(home, 'work')
@@ -271,9 +276,34 @@ async function oldFormOn(relay: MemoryRelay, home: string) {
 }
 
 
+test("once every journal is rewritten and R2 holds no shared chunk, the rewrite pass lists nothing in R2 again", async () => {
+  const relay = await memoryRelay()
+  const { a } = await parentOn(relay, 4)
+  await rewriteNext(a.capture, failTest)
+  const before = relay.requests.length
+
+  await rewriteNext(a.capture, failTest, Date.now() + 2 * 3_600_000)
+
+  expect(relay.requests.slice(before).flat().filter(({ op }) => op === 'list')).toEqual([])
+}, 60_000)
+
+test("a new session's journal is written under the current rules, so no rewrite reads it back from R2", async () => {
+  const relay = await memoryRelay()
+  const { a } = await parentOn(relay, 4)
+  await sealQuiet(a.capture, failTest, Date.now() + QUIET_MS + 1)
+  const before = relay.requests.length
+
+  const rewritten = await rewriteNext(a.capture, failTest)
+
+  expect(rewritten).toBeUndefined()
+  expect(relay.requests.slice(before).flat().filter(({ op }) => op === 'get')).toEqual([])
+  expect(rewriteProgress(a.capture)).toEqual({ done: 1, journals: 1 })
+}, 60_000)
+
 test('a rewrite the program stopped in the middle of waits a day as a failed one does, instead of starting over at the next start', async () => {
   const relay = await memoryRelay()
   const { a, parent, history } = await parentOn(relay, 4)
+  await writtenByOlderAnyhost(relay, a.capture, PARENT)
   await sealQuiet(a.capture, failTest, Date.now() + QUIET_MS + 1)
   let isListing = false
   relay.before = (op) => (op.op === 'list' && op.prefix === `journals/${PARENT}/` ? ((isListing = true), new Promise<void>(() => undefined)) : undefined)
@@ -380,6 +410,7 @@ test('a chunk whose key already holds other bytes is written over once read, and
 test('a chunk no record names any more leaves R2 at the first rewrite a day after another rewrite found it unnamed, and a chunk the journal names stays', async () => {
   const relay = await memoryRelay()
   const { a, parent, history } = await parentOn(relay)
+  await writtenByOlderAnyhost(relay, a.capture, PARENT)
   const named = await relay.keys(`chunks/${PARENT}/`)
   const orphan = chunkKey(PARENT, sha256(new TextEncoder().encode('a piece of a version no record names any more')))
   await relay.objects.put(orphan, new TextEncoder().encode('{}\nzstd'))
@@ -400,6 +431,7 @@ test('a chunk no record names any more leaves R2 at the first rewrite a day afte
 test("a journal whose records name chunks in the shared chunks/ folder of an older anyhost gets its own copy of them at its rewrite, the shared ones leave R2 a day after every journal has its own, and it restores without them", async () => {
   const relay = await memoryRelay()
   const { a, parent, history } = await parentOn(relay)
+  await writtenByOlderAnyhost(relay, a.capture, PARENT)
   const own = await relay.keys(`chunks/${PARENT}/`)
   for (const key of own) {
     await relay.objects.put(`chunks/${key.split('/')[2]}`, (await relay.read(key)) ?? new Uint8Array())

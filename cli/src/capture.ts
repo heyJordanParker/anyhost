@@ -57,6 +57,7 @@ const MIGRATIONS: readonly (readonly Migration[])[] = [
   [['sessions', 'metadata', "text not null default ''"]],
   [{ droppedColumn: ['journals', 'untold'] }],
   [['sessions', 'parent', "text not null default ''"]],
+  [['bucket', 'shared_chunks', 'integer not null default 1']],
 ]
 const SCHEMA = OLDEST_SCHEMA + MIGRATIONS.length
 
@@ -1495,10 +1496,15 @@ async function chainEndIn(relay: Relay, session: string): Promise<{ readonly end
   return { end, sealedEnd }
 }
 
+function bornCurrent(db: Database, session: string): number {
+  db.query("insert or replace into rewrites (session, done, at, ops, failure, rules) values (?, 1, ?, 0, '', ?)").run(session, Date.now(), REWRITE_RULES)
+  return 0
+}
+
 async function chainEndAtFirstCapture(capture: Capture, session: string): Promise<number> {
   const { relay, db, device } = capture
   const { end, sealedEnd } = await chainEndIn(relay, session)
-  if (end === 0) return 0
+  if (end === 0) return bornCurrent(db, session)
   db.query('update journals set end = ?, sealed = ? where session = ? and end = 0').run(end, sealedEnd, session)
   console.error(`${new Date().toISOString()} The journal of ${session} in R2 reaches byte ${end}, and ${device.name} held no row of it, so it uploads the files of ${session} whole from byte ${end}.`)
   return end
@@ -1979,17 +1985,20 @@ async function markRewritten(capture: Capture, session: string): Promise<void> {
 }
 
 async function readJournalsInR2(capture: Capture, now: number): Promise<void> {
-  if (now - capture.journalsInR2.readAt < JOURNALS_EVERY_MS) return
+  if (now - capture.journalsInR2.readAt < JOURNALS_EVERY_MS || capture.db.query('select 1 from bucket where shared_chunks = 0').get() !== null) return
   capture.journalsInR2 = { readAt: now, isRewritten: await journalsIn(capture.relay) }
   for (const { session } of capture.db.query<{ session: string }, [number]>('select session from rewrites where done = 1 and rules = ?').all(REWRITE_RULES)) {
     if (capture.journalsInR2.isRewritten.get(session) === false) await markRewritten(capture, session)
   }
-  if ([...capture.journalsInR2.isRewritten.values()].every((isRewritten) => isRewritten)) await deleteSharedChunks(capture.relay, now)
+  if (![...capture.journalsInR2.isRewritten.values()].every((isRewritten) => isRewritten)) return
+  if (await deleteSharedChunks(capture.relay, now)) capture.db.run('update bucket set shared_chunks = 0')
 }
 
-async function deleteSharedChunks(relay: Relay, now: number): Promise<void> {
-  const shared = (await relay.list('chunks/')).flatMap(({ key, uploaded }) => (!key.slice('chunks/'.length).includes('/') && (uploaded ?? now) <= now - DOOM_MS ? [key] : []))
-  for (let from = 0; from < shared.length; from += MAX_KEYS) await relay.runOne({ op: 'delete', keys: shared.slice(from, from + MAX_KEYS) })
+async function deleteSharedChunks(relay: Relay, now: number): Promise<boolean> {
+  const shared = (await relay.list('chunks/')).filter(({ key }) => !key.slice('chunks/'.length).includes('/'))
+  const old = shared.flatMap(({ key, uploaded }) => ((uploaded ?? now) <= now - DOOM_MS ? [key] : []))
+  for (let from = 0; from < old.length; from += MAX_KEYS) await relay.runOne({ op: 'delete', keys: old.slice(from, from + MAX_KEYS) })
+  return old.length === shared.length
 }
 
 async function giveBack(capture: Capture): Promise<void> {
