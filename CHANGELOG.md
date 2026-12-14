@@ -2,10 +2,18 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.24] - 2026-12-14
+
+### Fixed
+- cmod serve does less work for anyhost. Each time a session changed status, anyhost read that session back from cmod, up to 196 times a minute on a busy Mac. It now takes the change cmod sends as it is.
+
+### Changed
+- anyhost needs cmod 20.20.0 or later.
+
 ## [0.19.23] - 2026-12-14
 
 ### Fixed
-- anyhost uses about half the CPU it did for the session list. It rebuilt every session for each reader of the list, the pane, cmod and its own policies, and now rebuilds only the sessions that changed.
+- anyhost uses less CPU for the session list. It rebuilt every session for each reader of the list, the pane, cmod and its own policies, and now rebuilds only the sessions that changed.
 
 ## [0.19.22] - 2026-12-14
 
