@@ -132,3 +132,19 @@ test.each([
 
   expect((await statusOn(host.socket)).relay).toMatchObject({ state: 'offline', message })
 })
+
+test('GET /debug/profile samples the program for the seconds it names, as pprof profiles a Go server, and refuses a length out of range', async () => {
+  const relay = await memoryRelay()
+  const machine = await machineFor(relay, HOST)
+  await serveOn(machine.env)
+  const profiled = (seconds: string): Promise<Response> => fetch(`http://localhost/debug/profile?seconds=${seconds}`, { unix: machine.socket })
+
+  const [answer, refused] = await Promise.all([profiled('1'), profiled('0')])
+  const profile = (await answer.json()) as { seconds: number; functions: string; bytecodes: string }
+
+  expect(answer.status).toBe(200)
+  expect(profile.seconds).toBe(1)
+  expect(profile.functions).toContain('Total samples')
+  expect(refused.status).toBe(400)
+  expect(await refused.text()).toContain('/debug/profile takes seconds, a whole number from 1 to 300, not 0.')
+}, 60_000)

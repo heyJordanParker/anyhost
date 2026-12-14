@@ -21,6 +21,7 @@ import { placeBoard, readSession } from './resume.ts'
 import { HOOK_EVENTS, MAX_KEYS, type DeviceRef, type Mail, type Mailed, type Routed } from '../../relay/protocol.ts'
 import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listingOf, listSessions, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
 import { serveShell } from './shell.ts'
+import { profiled, PROFILE_MOST_SECONDS } from './profile.ts'
 import { hasCopyHere, markOldDeletesOnce, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
 import { anyhostEntryOf, archive, askPurge, markDeleted, tagsOf, taggedMetadata, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, LEFT_SCREEN_MS, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
 import { copyT3Marks } from './t3.ts'
@@ -94,7 +95,7 @@ const UPDATE_FIRST_MS = 60_000
 const UPDATE_MOST_MS = 60 * 60_000
 const SHOWN_EVERY_MS = 30_000
 const CMOD_SHOWN_EVERY_MS = 5000
-const ROUTES = 'anyhost serves GET /status, /machines, /agents, /shell and /claims/<session>, POST /connect, /connect/account, /connect/r2, /join, /machines/add, /machines/invite, /machines/remove, /move, /move/keep, /new, /agents/tell, /agents/open, /agents/archive, /agents/settle, /agents/snooze, /agents/visit, /agents/pin, /agents/delete, /agents/fork, /agents/show, /organize, /projects/name, /settings, /sessions/changed and /shown'
+const ROUTES = 'anyhost serves GET /status, /machines, /agents, /shell, /claims/<session> and /debug/profile?seconds=<n>, POST /connect, /connect/account, /connect/r2, /join, /machines/add, /machines/invite, /machines/remove, /move, /move/keep, /new, /agents/tell, /agents/open, /agents/archive, /agents/settle, /agents/snooze, /agents/visit, /agents/pin, /agents/delete, /agents/fork, /agents/show, /organize, /projects/name, /settings, /sessions/changed and /shown'
 
 export const serveSocket = (): string => join(stateFolder(), 'serve.sock')
 
@@ -1931,6 +1932,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           }
         })
       if (request.method === 'GET' && pathname === '/shell') return Response.json({ url: shell.url, token: shell.token })
+      if (request.method === 'GET' && pathname === '/debug/profile') {
+        const seconds = Number(new URL(request.url).searchParams.get('seconds') ?? 30)
+        if (!(Number.isInteger(seconds) && seconds >= 1 && seconds <= PROFILE_MOST_SECONDS)) return failed(400, `/debug/profile takes seconds, a whole number from 1 to ${PROFILE_MOST_SECONDS}, not ${String(seconds)}.`)
+        return Response.json(await profiled(seconds))
+      }
       if (request.method === 'GET' && pathname === '/agents') {
         const after = new URL(request.url).searchParams.get('after')
         return await throughRelay(() => (after === null ? listNow() : listChangedAfter(after)))
