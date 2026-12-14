@@ -3,6 +3,7 @@ import { test } from './test.ts'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join, relative } from 'node:path'
+import { CHUNKED_FROM } from '../src/capture.ts'
 import { captureCode, cloneRemote, restoreCode } from '../src/code.ts'
 import { temporaryFolder } from './program.ts'
 
@@ -247,7 +248,7 @@ test('a part over 64 KiB is its own record, returned once, so the next change re
   expect(filesOf(restored)).toEqual(filesOf(work))
 })
 
-test('a small edit beside 15 MB of new files returns only the part around it, and the checkout restores whole', async () => {
+test('a small edit beside 15 MB of new files returns only the parts around it, small enough to ride inside the batch rather than go to R2 as chunks, and the checkout restores whole', async () => {
   const { base, work } = repository()
   for (let at = 0; at < 300; at += 1) write(join(work, `corpus/${String(at).padStart(3, '0')}.txt`), `${createHash('sha512').update(String(at)).digest('hex').repeat(400)}\n`)
   const journal = journalOf()
@@ -258,8 +259,8 @@ test('a small edit beside 15 MB of new files returns only the part around it, an
   for (const part of second?.parts ?? []) journal.records.set(part.path, part.bytes)
   const restored = await journal.restore(second?.header ?? new Uint8Array(), join(base, 'restored'))
 
-  expect(second?.parts.length).toBe(1)
-  expect(second?.parts[0]?.bytes.length).toBeLessThan(4 * 2 ** 20)
+  expect(second?.parts.length).toBeLessThanOrEqual(2)
+  expect((second?.parts ?? []).filter((part) => part.bytes.length >= CHUNKED_FROM)).toEqual([])
   expect(filesOf(restored)).toEqual(filesOf(work))
 })
 
