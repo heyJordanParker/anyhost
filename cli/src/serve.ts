@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline'
 import { provide, providers, type BoardTasks, type BoardThread, type BoardThreads, type Usage } from '@cmodjs/core/mod.js'
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
 import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './activity.ts'
-import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordSource, recordSummaryFrom, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Changed, type Fleet, type Problems } from './capture.ts'
+import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordParent, recordSource, recordSummaryFrom, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Changed, type Fleet, type Problems } from './capture.ts'
 import { pausedSessions, resumeStops } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
 import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, type SessionChange, sessionFolders, endSession, endedInCmod, stateFolder, type Running, type SessionRead, type DataFolder, type Device } from './device.ts'
@@ -590,6 +590,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     const isSame = isRunningRead && Bun.deepEquals(found, runningNow)
     const isEnded = runningNow.some(({ id }) => !found.some((each) => each.id === id))
     runningNow = found
+    if (found.map(({ id, parent }) => recordParent(capture.db, id, parent ?? '')).some(Boolean)) sessionsChanged()
     if (isEnded) archiveQuitsNow()
     for (const [session, stopped] of mover.stopping) if (found.some(({ id, process }) => id === session && process.id !== stopped)) mover.stopping.delete(session)
     isRunningRead = true

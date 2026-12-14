@@ -376,10 +376,10 @@ export type Facts = { readonly parent: string; readonly isHeadless: boolean; rea
 
 const isHeadlessEntrypoint = (entrypoint: string): boolean => entrypoint.startsWith('sdk-') || entrypoint === 'codex_exec' || entrypoint === 'mcp'
 
-export function factsOf(metadata: string, entrypoint: string): Facts {
+export function factsOf(metadata: string, entrypoint: string, parent = ''): Facts {
   const found = metadata === '' ? undefined : sessionMetadataFrom(JSON.parse(metadata))
-  if (found === undefined) return { parent: '', isHeadless: isHeadlessEntrypoint(entrypoint), metadata: {} }
-  return { parent: found.parent ?? '', isHeadless: found.isHeadless, metadata: found.metadata }
+  if (found === undefined) return { parent, isHeadless: isHeadlessEntrypoint(entrypoint), metadata: {} }
+  return { parent: found.parent === undefined || found.parent === '' ? parent : found.parent, isHeadless: found.isHeadless, metadata: found.metadata }
 }
 
 const MARKS = {

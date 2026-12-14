@@ -5,6 +5,8 @@ import { dirname, join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
 import { anyhostOn, hookOn, isUploaded, LAPTOP, logOf, machineFor, OTHER_SESSION, runningOn, serveOn, SESSION, watchList, watchMachines, WORKER, workerOn, type ListedAgent, type ListedMachine } from './program.ts'
 
+const firstPassRead = (lists: () => string[]): Promise<void> => until(() => lists().includes('sessions list --every-project --since 1h --json'), "the first backup pass's read of the sessions cmod ended")
+
 test("a hook that changes no running session only asks this machine's cmod which sessions run, so an idle machine sends nothing to the others", async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay, LAPTOP, {}, ['sleep', '600'], { ANYHOST_BACKUP_MS: '3600000', ANYHOST_STOP_MS: '120000' })
@@ -13,7 +15,7 @@ test("a hook that changes no running session only asks this machine's cmod which
     await hookOn(laptop.socket, 'turnEnd', laptop.cwd)
     await anyhostOn(laptop.env, ['list', '--json', '--brief'])
   }
-  await until(() => lists().includes('sessions list --every-project --since 1h --json'), "the first backup pass's read of the sessions cmod ended")
+  await firstPassRead(lists)
   await hookRead()
   const before = lists()
 
@@ -29,6 +31,7 @@ test("a session whose status changes only reads which sessions run, and reads th
   const laptop = await runningOn(relay, LAPTOP, {}, ['sleep', '600'], { ANYHOST_BACKUP_MS: '3600000', ANYHOST_STOP_MS: '120000' })
   const lists = (): string[] => logOf(laptop.folder, 'lists.log')
   const listed = async (): Promise<string | undefined> => (JSON.parse((await anyhostOn(laptop.env, ['list', '--json', '--brief'])).out) as { agents: { id: string; status: string }[] }).agents.find(({ id }) => id === SESSION)?.status
+  await firstPassRead(lists)
   await laptop.status('busy')
   await listed()
   const before = lists()
@@ -100,6 +103,22 @@ test("the sidebar's list names a task's parent from its first moment, before its
   await laptop.status('busy')
 
   expect(await agent()).toMatchObject({ parent: OTHER_SESSION, runner: 't2n5' })
+}, 60_000)
+
+test("a task keeps the parent cmod names for it once it stops running, so it stays under its agent", async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay)
+  const parentOf = (agents: readonly ListedAgent[]): string | undefined => agents.find(({ id }) => id === SESSION)?.parent
+  writeFileSync(join(laptop.folder, 'cmod.parents'), `${SESSION} ${OTHER_SESSION}\n`)
+  await laptop.status('busy')
+  await watchList(laptop.socket, (agents) => parentOf(agents) === OTHER_SESSION)
+
+  laptop.claude.kill('SIGKILL')
+  await laptop.claude.exited
+  await hookOn(laptop.socket, 'ended', laptop.cwd)
+  await watchList(laptop.socket, (agents) => agents.find(({ id }) => id === SESSION)?.status === '')
+
+  expect(parentOf(JSON.parse((await anyhostOn(laptop.env, ['list', '--json'])).out).agents)).toBe(OTHER_SESSION)
 }, 60_000)
 
 test("a change Claude Code reports, a new session, a /rename and a /cd alike, reaches a list read that waits for it at once, long before the next upload", async () => {

@@ -56,6 +56,7 @@ const MIGRATIONS: readonly (readonly Migration[])[] = [
   [{ droppedTable: 'slots' }],
   [['sessions', 'metadata', "text not null default ''"]],
   [{ droppedColumn: ['journals', 'untold'] }],
+  [['sessions', 'parent', "text not null default ''"]],
 ]
 const SCHEMA = OLDEST_SCHEMA + MIGRATIONS.length
 
@@ -126,7 +127,7 @@ export type Journal = { readonly session: string; readonly tool: Tool; readonly 
 
 type FileRow = { session: string; path: string; journal_size: number; local_size: number; tail: Uint8Array; sha256: string; mtime: number }
 type JournalRow = { session: string; tool: Tool; end: number; sealed: number; written_at: number; stopped: string; holder: string }
-type SessionRow = { id: string; tool: Tool; title: string; title_rank: number; first_prompt: string; cwd: string; repo: string; repo_folder: string; entrypoint: string; last_said: string; last_activity: string; last_prompt_at: string; source: string; metadata: string; size: number }
+type SessionRow = { id: string; tool: Tool; title: string; title_rank: number; first_prompt: string; cwd: string; repo: string; repo_folder: string; entrypoint: string; last_said: string; last_activity: string; last_prompt_at: string; source: string; metadata: string; parent: string; size: number }
 type Source = { readonly size: number; readonly mtime: number; read(from: number, to: number): Promise<Uint8Array> }
 type Change = { readonly header: RecordHeader; readonly bytes: Uint8Array; readonly region?: { readonly from: number; readonly to: number }; readonly state: FileState; readonly hasher: Bun.CryptoHasher; readonly isPartial: boolean }
 
@@ -2125,7 +2126,7 @@ export function checkoutOf(cwd: string): Promise<Checkout> {
 function sessionRow(db: Database, id: string, tool: Tool): SessionRow {
   return (
     db.query<SessionRow, [string]>('select * from sessions where id = ?').get(id) ?? {
-      id, tool, title: '', title_rank: 0, first_prompt: '', cwd: '', repo: '', repo_folder: '', entrypoint: '', last_said: '', last_activity: '', last_prompt_at: '', source: '', metadata: '', size: 0,
+      id, tool, title: '', title_rank: 0, first_prompt: '', cwd: '', repo: '', repo_folder: '', entrypoint: '', last_said: '', last_activity: '', last_prompt_at: '', source: '', metadata: '', parent: '', size: 0,
     }
   )
 }
@@ -2153,6 +2154,11 @@ export async function recordSummaryFrom(capture: Pick<Capture, 'db' | 'roots'>, 
   const text = (await Promise.all(files.map(({ path }) => summaryTextOf(path)))).join('')
   const size = files.reduce((total, { info }) => total + info.size, 0)
   return await recordSummary(capture, id, tool, [text], size, new Date(Math.max(...files.map(({ info }) => info.mtimeMs))).toISOString())
+}
+
+export function recordParent(db: Database, id: string, parent: string): boolean {
+  if (parent === '' || parent === id) return false
+  return db.query('update sessions set parent = ? where id = ? and parent != ?').run(parent, id, parent).changes > 0
 }
 
 export function recordSource(db: Database, id: string, source: string): boolean {
@@ -2183,8 +2189,8 @@ const unkeptPathsOf = (session: string, rows: readonly TranscriptRow[]): string[
 }
 
 export function parentHere(db: Database, session: string): string {
-  const row = db.query<Pick<SessionRow, 'metadata' | 'entrypoint'>, [string]>('select metadata, entrypoint from sessions where id = ?').get(session)
-  return row === null ? '' : factsOf(row.metadata, row.entrypoint).parent
+  const row = db.query<Pick<SessionRow, 'metadata' | 'entrypoint' | 'parent'>, [string]>('select metadata, entrypoint, parent from sessions where id = ?').get(session)
+  return row === null ? '' : factsOf(row.metadata, row.entrypoint, row.parent).parent
 }
 
 export const RESYNC_MS = Number(process.env['ANYHOST_RESYNC_MS'] ?? 5 * 60_000)
@@ -2199,7 +2205,7 @@ const entryOf = (row: SessionRow, isOnBoard: boolean, unkept: readonly string[] 
   id: row.id, tool: row.tool, title: row.title, named: row.title_rank >= NAMED_RANK, firstPrompt: row.first_prompt, cwd: row.cwd, repo: row.repo, repoFolder: row.repo_folder,
   entrypoint: row.entrypoint, lastSaid: row.last_said, lastActivity: row.last_activity, lastPromptAt: row.last_prompt_at, source: row.source, size: row.size,
   deleted: unkept !== undefined && !unkept.some((path) => existsSync(path)),
-  ...factsOf(row.metadata, row.entrypoint),
+  ...factsOf(row.metadata, row.entrypoint, row.parent),
   ...(isOnBoard ? { board: true } : {}),
 })
 
