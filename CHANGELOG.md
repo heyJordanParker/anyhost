@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.16] - 2026-12-14
+
+### Changed
+- anyhost costs every Claude Code session less idle CPU. Each session checked which one runs the anyhost program every 5 seconds, and now checks once a minute, still following a change of runner at once.
+
 ## [0.19.15] - 2026-12-13
 
 ### Fixed
