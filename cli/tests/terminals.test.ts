@@ -94,17 +94,34 @@ test('Sleep releases a session through cmod, which ends its Claude Code, and the
   expect((await sharedIn(relay)).archived?.[SESSION]).toBeUndefined()
 }, 60_000)
 
-test('a tab herdr-core kept as a shell that runs cmod sessions attach closes once its session no longer runs, as a tab cmod released does', async () => {
+test('a tab herdr-core kept as a shell that runs cmod sessions attach stays when its session no longer runs and the program starts again, while a released tab that runs cmod sessions attach itself closes', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   const cwd = transcriptIn(laptop)
-  coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t1', SHELL, { 'anyhost.session': SESSION }, ['cmod', 'sessions', 'attach', SESSION])] })
+  const kept = terminalIn('t1', SHELL, { 'anyhost.session': SESSION }, ['cmod', 'sessions', 'attach', SESSION])
+  const released = terminalIn('t2', ['cmod', 'sessions', 'attach', OTHER_SESSION], { 'anyhost.session': OTHER_SESSION })
+  coreSays(laptop.folder, { seq: 1, terminals: [kept, released] })
 
   await serveOn({ ...laptop.env, ANYHOST_ASLEEP_TAB_MS: '1000' })
   await hookOn(laptop.socket, 'started', cwd)
-  await loggedIn(laptop.folder, 'calls.log', 'kill t1')
+  await loggedIn(laptop.folder, 'calls.log', 'kill t2')
 
-  expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('kill'))).toEqual(['kill t1'])
+  expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('kill'))).toEqual(['kill t2'])
+}, 60_000)
+
+test('a tab the program closes itself archives nothing, even when herdr-core reports it finished with its session label still on, while a tab the person closes archives its session', async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const cwd = transcriptIn(laptop)
+  coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t2', ['cmod', 'sessions', 'attach', OTHER_SESSION], { 'anyhost.session': OTHER_SESSION }), terminalIn('t3', SHELL, { 'anyhost.session': THIRD_SESSION }, CLAUDE)] })
+
+  await serveOn({ ...laptop.env, ANYHOST_ASLEEP_TAB_MS: '1000' })
+  await hookOn(laptop.socket, 'started', cwd)
+  await loggedIn(laptop.folder, 'calls.log', 'kill t2')
+  coreSays(laptop.folder, coreEvent('finished', 't2', { exit_code: null, finished_ms: Date.now(), reason: 'killed', signal: 1 }), coreEvent('finished', 't3', { exit_code: null, finished_ms: Date.now(), reason: 'killed', signal: 1 }))
+  await watchList(laptop.socket, async () => (await sharedIn(relay)).archived?.[THIRD_SESSION]?.archived === true)
+
+  expect((await sharedIn(relay)).archived?.[OTHER_SESSION]).toBeUndefined()
 }, 60_000)
 
 test('Restart of a session that runs in a tab of its own, as an older anyhost started them, archives nothing when cmod kills the tab, while a tab the person closes still archives its session', async () => {

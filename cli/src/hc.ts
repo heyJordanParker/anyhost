@@ -82,7 +82,7 @@ export const shellsOf = (terminals: ReadonlyMap<string, Terminal>, session: stri
 
 const runsAttach = (argv: readonly string[]): boolean => argv[1] === 'sessions' && argv[2] === 'attach'
 
-export const isAttach = (terminal: Terminal): boolean => runsAttach(terminal.argv) || runsAttach(terminal.foreground?.argv ?? [])
+export const isAttach = (terminal: Terminal): boolean => runsAttach(terminal.argv)
 
 export const isTab = (terminal: Terminal): boolean => runsShell(terminal) || isAttach(terminal)
 
