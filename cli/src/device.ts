@@ -39,11 +39,28 @@ export async function cmodPath(): Promise<string> {
   return program
 }
 
-export async function cmod(args: readonly string[], stdin?: string, env: Readonly<Record<string, string | undefined>> = process.env): Promise<string> {
+const CMOD_DEADLINE_MS = Number(process.env['ANYHOST_CMOD_DEADLINE_MS'] ?? 30_000)
+export const NOT_HELD_CODE = -32098
+
+type CmodRun = { readonly stdin?: string; readonly env?: Readonly<Record<string, string | undefined>>; readonly deadlineMs?: number }
+
+export async function cmod(args: readonly string[], { stdin, env = process.env, deadlineMs = CMOD_DEADLINE_MS }: CmodRun = {}): Promise<string> {
   const child = Bun.spawn([await cmodPath(), ...args], { env, stdin: stdin === undefined ? 'ignore' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' })
-  const [output, error, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
-  if (code !== 0) throw new Error(error.trim().split('\n')[0] || `cmod ${args.slice(0, 2).join(' ')} exited with ${code}.`)
-  return output
+  let isLate = false
+  const deadline = Number.isFinite(deadlineMs)
+    ? setTimeout(() => {
+        isLate = true
+        child.kill('SIGKILL')
+      }, deadlineMs)
+    : undefined
+  try {
+    const [output, error, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+    if (isLate) throw new Error(`cmod ${args.slice(0, 2).join(' ')} gave no answer in ${Math.round(deadlineMs / 1000)} s, so anyhost stopped it.`)
+    if (code !== 0) throw new Error(error.trim().split('\n')[0] || `cmod ${args.slice(0, 2).join(' ')} exited with ${code}.`)
+    return output
+  } finally {
+    clearTimeout(deadline)
+  }
 }
 
 type Listed = ReturnType<CmodInterfaces['cmod/Sessions']['methods']['sessions']>[number]
@@ -52,22 +69,48 @@ type Listing = Pick<Listed, 'id' | 'release' | 'device' | 'parent'> & { readonly
 export type Running = Pick<Listing, 'id' | 'release' | 'parent'> & { readonly process: SessionProcess }
 type WaitCondition = SessionProcess['status'] | 'ended'
 
-export const runningHere = async (device: string): Promise<Running[]> =>
-  (JSON.parse(await cmod(['sessions', 'list', '--running', '--device', device, '--json'])) as Listing[]).flatMap(({ device: on, process, ...listed }) => (on?.id === device && process !== undefined ? [{ ...listed, process }] : []))
+export type SessionRead = (session: string) => Promise<Listing | undefined>
+export type RunningReader = { readonly all: () => Promise<readonly Running[]>; readonly one: (session: string) => Promise<readonly Running[]> }
 
-export function runningReader(device: string): () => Promise<readonly Running[]> {
+const runsOn =
+  (device: string) =>
+  ({ device: on, process, ...listed }: Listing): Running[] =>
+    on?.id === device && process !== undefined ? [{ ...listed, process }] : []
+const byId = (a: Running, b: Running): number => a.id.localeCompare(b.id)
+
+export const runningHere = async (device: string): Promise<Running[]> => (JSON.parse(await cmod(['sessions', 'list', '--running', '--device', device, '--json'])) as Listing[]).flatMap(runsOn(device)).sort(byId)
+
+export function runningReader(device: string, sessionRead: () => SessionRead | undefined): RunningReader {
+  let known: readonly Running[] = []
   let reading: Promise<unknown> = Promise.resolve()
-  let queued: Promise<Running[]> | undefined
-  return () => {
-    queued ??= reading
-      .catch(() => undefined)
-      .then(() => {
-        queued = undefined
-        return runningHere(device)
-      })
-    reading = queued
-    return queued
+  let queuedAll: Promise<readonly Running[]> | undefined
+  const queuedOne = new Map<string, Promise<readonly Running[]>>()
+  const inTurn = (read: () => Promise<readonly Running[]>): Promise<readonly Running[]> => {
+    const turn = reading.catch(() => undefined).then(read)
+    reading = turn
+    return turn
   }
+  const listed = async (): Promise<readonly Running[]> => (known = await runningHere(device))
+  const all = (): Promise<readonly Running[]> =>
+    (queuedAll ??= inTurn(() => {
+      queuedAll = undefined
+      return listed()
+    }))
+  const one = (session: string): Promise<readonly Running[]> => {
+    const read = sessionRead()
+    if (read === undefined) return all()
+    const queued = queuedAll ?? queuedOne.get(session)
+    if (queued !== undefined) return queued
+    const turn = inTurn(async () => {
+      queuedOne.delete(session)
+      const found = await read(session).catch(() => null)
+      if (found === null) return await listed()
+      return (known = [...known.filter(({ id }) => id !== session), ...(found === undefined ? [] : runsOn(device)(found))].sort(byId))
+    })
+    queuedOne.set(session, turn)
+    return turn
+  }
+  return { all, one }
 }
 
 const seconds = (ms: number): string => `${Math.max(1, Math.ceil(ms / 1000))}s`
@@ -88,13 +131,13 @@ export async function waitFor(session: string, condition: readonly WaitCondition
   }
 }
 
-export async function callerSession(): Promise<string> {
-  const child = Bun.spawn([await cmodPath(), 'sessions', 'current', '--json'], { env: process.env, stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' })
-  const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
-  return code === 0 ? (JSON.parse(output) as { readonly id: string }).id : ''
-}
+export const callerSession = async (): Promise<string> =>
+  await cmod(['sessions', 'current', '--json']).then(
+    (output) => (JSON.parse(output) as { readonly id: string }).id,
+    () => '',
+  )
 
-export const endSession =async (session: string, message = ''): Promise<void> => void (await cmod(['sessions', 'end', session, ...(message === '' ? [] : ['--message', message])]))
+export const endSession = async (session: string, message = ''): Promise<void> => void (await cmod(['sessions', 'end', session, ...(message === '' ? [] : ['--message', message])], { deadlineMs: Infinity }))
 
 type EndedInCmod = Pick<Listed, 'id' | 'end'>
 
@@ -131,6 +174,9 @@ export async function dataFolders(): Promise<readonly DataFolder[]> {
       return [...answer, boardData()]
     })
     dataRead = { write, folders }
+    folders.catch(() => {
+      if (dataRead?.folders === folders) dataRead = undefined
+    })
   }
   return await dataRead.folders
 }
@@ -168,7 +214,7 @@ const inTurn = (write: () => Promise<void>): Promise<void> => {
 
 export async function saveRelayLogin({ url, token }: Login): Promise<void> {
   await inTurn(async () => {
-    await cmod(['secrets', 'store', 'anyhost', 'token'], token)
+    await cmod(['secrets', 'store', 'anyhost', 'token'], { stdin: token, deadlineMs: Infinity })
     mkdirSync(stateFolder(), { recursive: true })
     await Bun.write(relayFile(), `${JSON.stringify({ url })}\n`)
   })
@@ -178,7 +224,7 @@ export async function forgetRelayLogin(refused: Login): Promise<void> {
   await inTurn(async () => {
     if (tokenRead?.token !== refused.token || tokenRead.write !== (await lastWriteOf(relayFile()))) return
     await rm(relayFile(), { force: true })
-    await cmod(['secrets', 'delete', 'anyhost', 'token'])
+    await cmod(['secrets', 'delete', 'anyhost', 'token'], { deadlineMs: Infinity })
   })
 }
 

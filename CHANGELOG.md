@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.17] - 2026-12-14
+
+### Fixed
+- anyhost's backups no longer stop when a cmod command never answers. A `cmod options get` that hung kept a Mac's backups, index, release policies and purges from running for hours. anyhost now stops a cmod read that gives no answer in 30 seconds, notes it as a problem, and goes on.
+- cmod serve no longer works for anyhost on every status change. Each change of a session's status made anyhost list every session running on the machine, up to 100 times a minute. anyhost now reads only the session that changed, and lists them all once a minute.
+
 ## [0.19.16] - 2026-12-14
 
 ### Changed

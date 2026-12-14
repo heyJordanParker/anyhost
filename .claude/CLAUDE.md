@@ -52,7 +52,8 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 - The Pool counts a socket alive only if heard within `LIVE_MS`, as Cloudflare lists a sleeping machine's half-open socket. An auto-answered ping never wakes the Pool, so its alarm sends `presence` for silent sockets.
 - Bun 1.4.4's `fs.watch` on macOS freezes its thread when fseventsd hangs (Bun issue #43870), so each watch runs in its own process (`WATCHER` in `serve.ts`).
 - macOS refuses a unix socket path over 104 bytes, so tests keep `XDG_STATE_HOME` short.
-- cmod's `sessions list --running --device` is the one source of the sessions that run here, read only by `runningHere` in `device.ts`. The list shows the last read, refreshed on cmod `Change` events, hooks and terminal changes, and only a read that differs acts. A decision reads fresh (`here.running()`).
+- Running sessions follow a Kubernetes informer (`runningReader` in `device.ts`): a list at start, on connect and each backup, and a `cmod/Sessions` `session` read per `Change` or hook. A decision lists anew (`here.running()`).
+- `cmod()` kills a read unanswered in 30 s. A write or a wait passes `deadlineMs: Infinity`.
 - workerd closes a hibernated socket that never sent a frame only on eviction (workerd issue #7566), so sockets ping as they open.
 - The Herdr app cuts a render off after 50 ms and an event after 500 ms (`Budgets` in gpui-kit's `sandbox.rs`), with no `catch` or `finally`. So a render only draws a model built in a task (`computeModel`), and the pane holds no flag across an `await`.
 - Herdr's shared state cuts keys at a NUL.

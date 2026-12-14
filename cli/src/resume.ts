@@ -249,7 +249,7 @@ export async function keepConflictedCopy(capture: Capture, session: string, loca
 
 export async function openSession(tool: Tool, id: string, cwd: string): Promise<number> {
   process.chdir(cwd)
-  if (tool === 'claude') await cmod(['sessions', 'open', id])
+  if (tool === 'claude') await cmod(['sessions', 'open', id], { deadlineMs: Infinity })
   const argv = tool === 'codex' ? ['codex', 'resume', id] : [await cmodPath(), 'sessions', 'attach', id]
   return await Bun.spawn(argv, { env: process.env, stdio: ['inherit', 'inherit', 'inherit'] }).exited
 }
@@ -395,7 +395,7 @@ export async function readSession(capture: Capture, session: ListedSession, part
       await mkdir(dirname(path), { recursive: true })
       await rename(file.staged, path)
     }
-    return JSON.parse(await cmod(['sessions', 'read', part, session.id, '--transcripts', claudeHome, ...flagsOf(options), '--json']))
+    return JSON.parse(await cmod(['sessions', 'read', part, session.id, '--transcripts', claudeHome, ...flagsOf(options), '--json'], { deadlineMs: Infinity }))
   } finally {
     await rm(folder, { recursive: true, force: true })
   }

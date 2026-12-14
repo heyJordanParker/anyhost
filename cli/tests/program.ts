@@ -581,6 +581,7 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
   const provided: string[] = []
   const shown: string[] = []
   const sent: unknown[] = []
+  const reads: string[] = []
   const listening: { readonly id: string; readonly name: string; readonly event: string }[] = []
   const here = { id: machine.env['ANYHOST_DEVICE_ID'], name: machine.env['ANYHOST_DEVICE_NAME'] }
   const terminal = { mod: 'cmod', program: 'cmod', device: here }
@@ -616,8 +617,19 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
       answers.set(id, (answer) => (answer.error === undefined ? resolve(answer.result) : reject(Object.assign(new Error(answer.error.message), { code: answer.error.code }))))
       send({ jsonrpc: '2.0', id, method, params })
     })
+  const runningSession = async (id: number | string, session: string): Promise<void> => {
+    const child = spawnForTest([...STANDIN, 'list', dirname(machine.env['XDG_STATE_HOME'] ?? '')], { env: { ...process.env, ...machine.env }, stdout: 'pipe' })
+    const found = (JSON.parse(await new Response(child.stdout).text()) as { readonly id: string }[]).find((each) => each.id === session)
+    send(found === undefined ? { jsonrpc: '2.0', id, error: { code: -32098, message: `No session ${session} on this computer.` } } : { jsonrpc: '2.0', id, result: found })
+  }
   const receive = (message: Rpc): void => {
     const params = (message.params ?? {}) as Record<string, unknown>
+    if (message.method === 'cmod/Sessions.session' && message.id !== undefined) {
+      const session = String((message.params as readonly unknown[])[0])
+      reads.push(session)
+      changed()
+      return void runningSession(message.id, session)
+    }
     if (message.method === '$/on') heard.push({ event: events.get(String(params['id'])) ?? '', payload: params['payload'] })
     if (message.method === '$/provide') provided.push(String(params['interface']))
     if (message.method === '$/listen') listening.push({ id: String(params['id']), name: String(params['interface']), event: String(params['event']) })
@@ -658,6 +670,7 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
     heard,
     shown,
     sent,
+    reads,
     once,
     provides: (name: string): Promise<void> => once(() => provided.includes(name)),
     listens: (name: string, event: string): Promise<void> => once(() => listening.some((each) => each.name === name && each.event === event)),

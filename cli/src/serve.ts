@@ -11,7 +11,7 @@ import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './
 import { changedFiles, countedRelay, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordSource, recordSummaryFrom, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Changed, type Fleet, type Problems } from './capture.ts'
 import { pausedSessions, resumeStops } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
-import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, sessionFolders, endSession, endedInCmod, stateFolder, type Running, type DataFolder, type Device } from './device.ts'
+import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, sessionFolders, endSession, endedInCmod, stateFolder, type Running, type SessionRead, type DataFolder, type Device } from './device.ts'
 import { closeTerminal, followTerminals, hcPath, isAttach, isKeptShell, isTab, shownAt, label, machinesReached, sendTo, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SPACE_LABEL, type Terminal, type TerminalChange } from './hc.ts'
 import { PLACES, type Place } from './herdr.ts'
 import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machines.ts'
@@ -578,25 +578,26 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       await writeIndex(capture)
     })
   })
-  const readRunning = runningReader(device.id)
+  let sessionRead: SessionRead | undefined
+  const readRunning = runningReader(device.id, () => sessionRead)
   let runningNow: readonly Running[] = []
   let shownHere: Shown = NOTHING_SHOWN
   const shownNow = (): Shown => (shownHere = shownOf(runningNow, shownHere))
   const runningHeard = new Set<() => void>()
   let changeRead: Promise<void> = Promise.resolve()
   let isRunningRead = false
-  const readRunningNow = (): Promise<readonly Running[]> =>
-    readRunning().then((found) => {
-      const isSame = isRunningRead && Bun.deepEquals(found, runningNow)
-      const isEnded = runningNow.some(({ id }) => !found.some((each) => each.id === id))
-      runningNow = found
-      if (isEnded) archiveQuitsNow()
-      for (const [session, stopped] of mover.stopping) if (found.some(({ id, process }) => id === session && process.id !== stopped)) mover.stopping.delete(session)
-      isRunningRead = true
-      if (isSame) runningRead()
-      else runningChanged()
-      return found
-    })
+  const runningFound = (found: readonly Running[]): readonly Running[] => {
+    const isSame = isRunningRead && Bun.deepEquals(found, runningNow)
+    const isEnded = runningNow.some(({ id }) => !found.some((each) => each.id === id))
+    runningNow = found
+    if (isEnded) archiveQuitsNow()
+    for (const [session, stopped] of mover.stopping) if (found.some(({ id, process }) => id === session && process.id !== stopped)) mover.stopping.delete(session)
+    isRunningRead = true
+    if (isSame) runningRead()
+    else runningChanged()
+    return found
+  }
+  const readRunningNow = (): Promise<readonly Running[]> => readRunning.all().then(runningFound)
   const shownRead = async (): Promise<Shown> => {
     await changeRead
     return shownNow()
@@ -621,6 +622,12 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   const refreshRunning = (): void => {
     changeRead = readRunningNow().then(() => undefined, readFailed('the sessions cmod runs here'))
+  }
+  const refreshSession = (session: string): void => {
+    changeRead = readRunning
+      .one(session)
+      .then(runningFound)
+      .then(() => undefined, readFailed('the sessions cmod runs here'))
   }
   followRunning()
   const othersStatuses = new Map<string, { readonly shown: Shown; readonly at: number }>()
@@ -900,7 +907,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     terminals = now
     if (change?.type === 'labels' || change?.type === 'removed') ownLabels.delete(change.address)
     for (const wake of [...runnerWaits]) wake()
-    if (change === undefined || change.type === 'created' || change.type === 'removed' || change.type === 'foreground') refreshRunning()
+    if (change === undefined) refreshRunning()
     if (change === undefined || change.type === 'created' || change.type === 'removed') closeAsleepNow()
     if (change === undefined || change.type === 'created' || change.type === 'restarted' || (change.type === 'foreground' && isCodexRun(now.get(change.address)?.foreground?.argv ?? []))) labelNow()
     if (change === undefined || change.type === 'foreground' || change.type === 'lost') attachNow()
@@ -1144,7 +1151,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       try {
         await joinRelay(link, device, cloudflare)
       } finally {
-        await cmod(['options', 'set', 'anyhost', 'join', ''])
+        await cmod(['options', 'set', 'anyhost', 'join', ''], { deadlineMs: Infinity })
       }
       joined()
     } catch (error) {
@@ -1171,7 +1178,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       if (release?.idleAfterMs === idleAfterMs || refusedPolicies.get(sessionId) === tried) continue
       await settle(`release policy of ${sessionId.slice(0, 8)}`, async () => {
         refusedPolicies.set(sessionId, tried)
-        await cmod(['sessions', 'update', sessionId, '--release', JSON.stringify({ idleAfterMs })])
+        await cmod(['sessions', 'update', sessionId, '--release', JSON.stringify({ idleAfterMs })], { deadlineMs: Infinity })
         refusedPolicies.delete(sessionId)
       })
     }
@@ -1197,7 +1204,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     if (relay.state.is !== 'connected') return
     if (queue.uploadEvery === 0) queue.drain()
     await settle('index', () => writeIndex(capture))
-    await settle('release policies', () => setReleasePolicies())
+    releasePoliciesNow()
     archiveQuitsNow()
     await settle('purges', () => purgesNext())
     await settle('t3', () => copyT3Marks(relay, capture.db))
@@ -1511,7 +1518,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       case '/sessions/changed': {
         if (!(HOOK_EVENTS as readonly string[]).includes(event)) return failed(400, `/sessions/changed takes event, one of ${HOOK_EVENTS.join(', ')}, not ${JSON.stringify(event)}.`)
         if (Number.isNaN(Date.parse(at))) return failed(400, `/sessions/changed takes at, the ISO time its hook fired, not ${JSON.stringify(at)}.`)
-        refreshRunning()
+        refreshSession(session)
         const transcript = transcriptOf(capture.roots.claudeHome, session)
         if (transcript !== undefined) {
           if (await recordSummaryFrom(capture, session, 'claude', [transcript])) void settle('index', () => writeIndex(capture))
@@ -1546,7 +1553,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         for (const { session: tagged, tags } of asked.filter(isCmodTag)) {
           const next = taggedMetadata(metadata.get(tagged) ?? {}, tags)
           metadata.set(tagged, next)
-          await cmod(['sessions', 'update', tagged, '--metadata', `anyhost=${anyhostEntryOf(next)}`])
+          await cmod(['sessions', 'update', tagged, '--metadata', `anyhost=${anyhostEntryOf(next)}`], { deadlineMs: Infinity })
         }
         }).catch((error: unknown) => failed(400, error))
       case '/agents/visit':
@@ -1826,7 +1833,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         return boards.filter(({ files }) => files > 0)
       }
       const boardRead = async <Page,>({ machine, store }: OffBoard, as: string | null, args: readonly string[], query: object): Promise<Page> =>
-        JSON.parse(await cmod(['board', ...args, '--cli-input-json', JSON.stringify(query), '--store', store, '--device', machine, '--json'], undefined, { ...process.env, CLAUDE_CODE_SESSION_ID: as ?? '' })) as Page
+        JSON.parse(await cmod(['board', ...args, '--cli-input-json', JSON.stringify(query), '--store', store, '--device', machine, '--json'], { env: { ...process.env, CLAUDE_CODE_SESSION_ID: as ?? '' } })) as Page
       provide('cmod/Board', {
         thread: async (as, id, range = {}) => {
           const holder = id.slice(0, id.lastIndexOf('-'))
@@ -1863,11 +1870,21 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
             })
           }
         }, readFailed("cmod serve's providers of cmod/Terminal"))
+      sessionRead = async (session) => {
+        try {
+          return (await connection.call('cmod/Sessions', 'session', [session])) as Awaited<ReturnType<SessionRead>>
+        } catch (error) {
+          if ((error as { readonly code?: unknown }).code === NOT_HELD_CODE) return undefined
+          throw error
+        }
+      }
       connection.listen('cmod/Sessions', 'Change', (told) => {
-        if (['status', 'running', 'ended'].includes((told as { readonly part?: string }).part ?? '')) refreshRunning()
+        const { session, part } = told as CmodInterfaces['cmod/Sessions']['events']['Change']
+        if (part === 'status' || part === 'running') refreshSession(session)
       })
       isHearingCmod = true
       followRunning()
+      refreshRunning()
       connection.listen('cmod/Providers', 'Change', (told) => {
         const change = told as CmodInterfaces['cmod/Providers']['events']['Change']
         if (change.interface === 'cmod/Terminal' && change.device.id === device.id) listenToTerminals()
