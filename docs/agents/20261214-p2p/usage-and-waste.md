@@ -82,6 +82,29 @@ Expected: index Class A from 100 to 200 an hour to 0. Its lines ride in a batch 
 
 Red test: "a pass that changes one session's last reply puts only its batch, and the other machine lists the new reply". `memoryRelay`, two machines. The laptop's session gains a line. The laptop's ops in that pass hold one put, under `batches/`, and the worker's `/agents` shows the new last reply. On origin the pass also puts `sessions/<laptop>/index.json`.
 
+### WK: machines on mixed versions, and the index objects already in R2
+
+What a 0.19.32 machine does today: it lists each other machine's sessions from that machine's whole `sessions/<device>/index.json`, read at its start and again at each `stored` (`serve.ts:1341`, `serve.ts:1379`). It knows nothing of a history.
+
+Precedent: Kubernetes' expand and contract of a stored API version. The new form is written beside the old one until no reader of the old one is left, then the old one goes.
+
+```text
+the Pool's devices rows (program = the highest version each machine reported)
+├── some device, not removed, has program < N   <- expand: the N machine keeps
+│                                                   putting its whole index.json
+│                                                   too, at most once per
+│                                                   uploadEvery, and says `stored`
+└── every device, not removed, has program >= N <- contract: it stops, and deletes
+                                                    its own index.json once
+```
+
+- An N machine starts its history with one line per session it holds, so the history is whole from its first frame. Nothing is copied out of R2.
+- An N reader lists a machine from that machine's history once the history has a frame. A machine with no history yet, on 0.19.32 or before, it lists from its `index.json` as today. That `index.json` is the existing object in R2, read as it is: the move of existing index objects is that each machine on N writes its own history from its own database, and each old object is deleted only by its own machine at the contract.
+- A 0.19.32 machine keeps seeing every session of an N machine during the upgrade, from the `index.json` the N machine keeps putting. It never reads the history.
+- The cost of the expand: index puts stay while an old machine is registered, at most 60 an hour per busy N machine, below today's 100 to 200. A removed machine (`removedAt`) does not hold the expand open.
+
+Red test, "a machine on the new version keeps every session listed for a 0.19.32 machine, and stops putting the whole index once that machine runs the new version". `memoryRelay` with two machines. The worker joins reporting 0.19.32. The laptop runs the new version and starts a session. The worker's read path of 0.19.32, a `get` of `sessions/<laptop>/index.json`, finds the session. The worker then reports the new version, and the laptop's next change puts no `sessions/<laptop>/index.json`, deletes it, and the worker's list still shows both sessions from the laptop's history. On origin the first half passes, and the second half fails, as origin never stops the put.
+
 ## VK, code parts: why a busy session puts a chunk each pass, and the fix
 
 What puts the chunks. The 232 chunk puts of 19:30Z to 20:30Z came from 10 sessions (46, 41, 36, 36, 31 for the top five). Their keys are `chunks/<session>/<sha256>`, and the files are `anyhost:code/<session>/parts/<hash>`: the session's checkout, kept as git parts (`code.ts`).
@@ -90,7 +113,26 @@ Why each pass. `groupsOf` (`code.ts:420`) packs the checkout's files into groups
 
 Fix. `LARGEST_GROUP` drops below `CHUNKED_FROM`, so a group's part is under 1 MiB and rides inside the batch as a code record. A file over `PART_LIMIT` (64 KiB) is already its own part, so only a single file of 1 MiB or more still goes as chunks, and only when that file changes.
 
-Expected: chunk puts from about 230 an hour to the changes of single files over 1 MiB, near 0. The batch carries up to 1 MiB more per changed group, which R2 stores until the next compaction and bills as storage, not as requests.
+Expected: chunk puts from about 230 an hour to the changes of single files over 4 MiB, near 0. `LARGEST_GROUP` becomes 512 KiB, so a group's patch stays under `CHUNKED_FROM` with room for the binary patch's base85 growth.
+
+### WL: what smaller groups cost, on this Mac's largest checkout
+
+The largest checkout this Mac keeps is session 345d8519's (`~/.local/state/anyhost/code/345d8519-…/1839f115bfefa7f2.json`, its parts as of 23:10Z). Its numbers, before and after, with the after part count computed from the same parts split at 512 KiB:
+
+| | Before (4 MiB groups) | After (512 KiB groups) |
+|---|---|---|
+| Patch parts | 1,594 | about 2,412 |
+| Parts under 1 MiB, inline in a batch | 1,350, 322 MB | about 2,170 |
+| Groups of 1 to 4 MiB, one chunk each | 196, 400 MB | 0 |
+| Single files over 4 MiB, chunked at 8 to 16 MiB | 48, 695 MB, 70 to 94 chunks | the same |
+| Chunk gets a restore makes (Class B) | about 266 to 290 | 70 to 94 |
+| Bytes a one-file change puts | its whole group as one chunk, 2.0 MB on average for these 196 | its group, at most 512 KiB, inline |
+
+Bytes stored per day fall, not rise. A chunk is 8 to 16 MiB (`SMALLEST_CHUNK`, `LARGEST_CHUNK`), so a changed group of 1 to 4 MiB went up whole as one chunk, every pass it changed. After, the same change puts only its 512 KiB group. At Dec 14's 3,609 chunk puts, mostly code, that is about 7 GB a day of whole groups before, and at most 1.8 GB after, held until compaction drops the superseded frames. The earlier line "the cost moves to storage bytes" was wrong: storage falls too.
+
+Restores read fewer objects. The 196 group chunks become bytes inside journal frames, which a restore already reads in ranged gets of up to `FRAME_BYTES` (64 MiB): about 7 more ranged gets for 400 MB, against 196 fewer chunk gets.
+
+Batches over `MAX_MESSAGE_BYTES` happen more often, and cost nothing in Class A. A pass that carries a renewed 512 KiB group plus its transcript frames often passes 1 MiB, so its batch goes over HTTP instead of the socket. Either way it is one PutObject. With VJ in place the relay counts it the same as a socket put.
 
 Red test: "a session that changes one small file in a large checkout puts no chunk to R2". A checkout of 3 MiB in 300 files is captured, then one 10 KiB file changes and the next pass runs. That pass's ops hold no put under `chunks/`, and a restore replays the changed file. On origin the pass puts a chunk of the 4 MiB group.
 
