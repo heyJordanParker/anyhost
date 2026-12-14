@@ -686,3 +686,15 @@ test("an upload pass writes one R2 object for every session it carries, and each
   expect(puts.length).toBe(1)
   expect(replayed.map((journal, at) => readFileSync(journal.files.get(transcripts[at] ?? '')?.staged ?? '', 'utf8').endsWith('"Booked."}]},"sessionId":"x"}\n'))).toEqual(sessions.map(() => true))
 })
+
+test("a mod's history, whose name is longer than a session's id, reads its hot frames and seals", async () => {
+  const relay = await memoryRelay()
+  const { capture, transcript, upload } = machine(deviceA, relay)
+  const history = `cmod@${'5f2ba0b2ff3041dd81ce5d7fb79d4a51'}`
+  writeFileSync(transcript, lines[0] ?? '')
+  await upload(transcript)
+
+  const answers = [await capture.relay.runOne({ op: 'hot', session: history }), await capture.relay.runOne({ op: 'sealed', session: history, end: 0 })]
+
+  expect(answers.map(({ status }) => status)).toEqual([200, 200])
+})

@@ -437,7 +437,7 @@ export class Pool extends DurableObject<Env> {
 
   async #collectBatches(session: string): Promise<void> {
     const sealed = (each: string): number => this.#sql.exec<{ end: number }>('select end from sealed where session = ?', each).toArray()[0]?.end ?? -1
-    const rows = this.#sql.exec<{ key: string; frames: string }>('select key, frames from batches where frames like ?', `%"session":${JSON.stringify(session)}%`).toArray()
+    const rows = this.#sql.exec<{ key: string; frames: string }>('select key, frames from batches where instr(frames, ?) > 0', `"session":${JSON.stringify(session)}`).toArray()
     const done = rows.filter(({ frames }) => (jsonOf(frames) as BatchFrame[]).every((frame) => sealed(frame.session) >= frame.end)).map(({ key }) => key)
     for (let from = 0; from < done.length; from += MAX_KEYS) {
       const keys = done.slice(from, from + MAX_KEYS)
@@ -700,7 +700,7 @@ export class Pool extends DurableObject<Env> {
       }
       case 'hot': {
         if (!isText(op.session)) return invalid('A hot names its session.')
-        const rows = this.#sql.exec<{ key: string; written: number; frames: string }>('select key, written, frames from batches where frames like ?', `%"session":${JSON.stringify(op.session)}%`).toArray()
+        const rows = this.#sql.exec<{ key: string; written: number; frames: string }>('select key, written, frames from batches where instr(frames, ?) > 0', `"session":${JSON.stringify(op.session)}`).toArray()
         const sealed = this.#sql.exec<{ end: number }>('select end from sealed where session = ?', op.session).toArray()[0]?.end ?? -1
         const frames = rows.flatMap(({ key, written, frames: each }) => (jsonOf(each) as BatchFrame[]).filter((frame) => frame.session === op.session && frame.end > sealed).map((frame): HotFrame => ({ ...frame, key, written })))
         return { status: 200, frames }
