@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.26] - 2026-12-14
+
+### Fixed
+- A session's hooks no longer make anyhost ask cmod about that session. cmod's own changes already keep anyhost's list of running sessions.
+
 ## [0.19.25] - 2026-12-14
 
 ### Fixed
