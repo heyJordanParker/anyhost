@@ -48,7 +48,7 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
 
 - Cloudflare's Free plan allows a day 100,000 Worker requests, then answers 429 (`isDailyLimit` in `relay.ts`), and 100,000 Pool requests, a WebSocket message counting 1/20, then fails each Pool call (`poolLimitOf`). So a machine sends cmod at most `CMOD_PER_SECOND`, lists follow pushed messages, re-reading every `RESYNC_MS`, and journal rewrites stop daily at `REWRITE_OPS_PER_DAY`.
 - The Pool's SQLite allows 5,000,000 rows read a day free, so the `claims` op reads only the rows under a prefix.
-- R2's free tier allows 1,000,000 Class A requests a month, so an upload pass is one put, every `uploadEvery` (5 s).
+- R2's free tier allows 1,000,000 Class A requests a month, so a machine puts one batch per `uploadEvery` (60 s).
 - The Pool counts a socket alive only if heard within `LIVE_MS`, as Cloudflare lists a sleeping machine's half-open socket. An auto-answered ping never wakes the Pool, so its alarm sends `presence` for silent sockets.
 - Bun 1.4.4's `fs.watch` on macOS freezes its thread when fseventsd hangs (Bun issue #43870), so each watch runs in its own process (`WATCHER` in `serve.ts`).
 - macOS refuses a unix socket path over 104 bytes, so tests keep `XDG_STATE_HOME` short.

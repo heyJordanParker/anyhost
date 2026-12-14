@@ -124,7 +124,7 @@ export async function askProgram<T>(path: string, body?: object, waitMs = 0): Pr
   }
 }
 
-export const uploadEveryOf = (chosen: number | undefined): number => chosen ?? 5
+export const uploadEveryOf = (chosen: number | undefined): number => chosen ?? 60
 const MOD_EVERY_MS = 60_000
 
 export type Status = {
@@ -154,7 +154,8 @@ export class UploadQueue {
   private readonly ended = new Map<string, ((end: Uploaded) => void)[]>()
   private readonly relayWaits = new Set<() => void>()
   private readonly drainedAt = new Map<string, number>()
-  private timer: ReturnType<typeof setInterval> | undefined
+  private passAt = -Infinity
+  private timer: ReturnType<typeof setTimeout> | undefined
   private every: number
   private readonly upload: Upload
   private readonly onFailure: (session: string, error: unknown) => void
@@ -191,12 +192,14 @@ export class UploadQueue {
 
   drain(now = Date.now()): void {
     for (const wake of this.relayWaits) wake()
-    this.drainSessions([...this.queued].filter(([session, { tool }]) => tool !== 'mod' || now - (this.drainedAt.get(session) ?? -Infinity) >= MOD_EVERY_MS).map(([session]) => session), now)
+    if (this.drainSessions([...this.queued].filter(([session, { tool }]) => tool !== 'mod' || now - (this.drainedAt.get(session) ?? -Infinity) >= MOD_EVERY_MS).map(([session]) => session), now)) this.passAt = now
+    this.schedule(now)
   }
 
-  uploadNow(session: string): void {
+  turnEnded(session: string, now = Date.now()): void {
+    if (now - this.passAt < this.every * 1000) return
     if (this.uploading.has(session)) this.asked.add(session)
-    else this.drainSessions([session])
+    this.drain(now)
   }
 
   async flush(session: string, signal: AbortSignal, onRelay: (isConnected: boolean) => void): Promise<void> {
@@ -257,13 +260,14 @@ export class UploadQueue {
     for (const resolve of waiting) resolve(end)
   }
 
-  private schedule(): void {
-    clearInterval(this.timer)
-    this.timer = this.every > 0 ? setInterval(() => this.drain(), this.every * 1000) : undefined
+  private schedule(now = Date.now()): void {
+    clearTimeout(this.timer)
+    const due = this.passAt + this.every * 1000 - now
+    this.timer = this.every > 0 ? setTimeout(() => this.drain(), due > 0 ? due : this.every * 1000) : undefined
   }
 
-  private drainSessions(sessions: readonly string[], now = Date.now()): void {
-    if (!this.isReady()) return
+  private drainSessions(sessions: readonly string[], now = Date.now()): boolean {
+    if (!this.isReady()) return false
     const drained: Changed[] = []
     for (const session of sessions) {
       const queued = this.queued.get(session)
@@ -273,7 +277,7 @@ export class UploadQueue {
       this.drainedAt.set(session, now)
       drained.push({ session, ...queued })
     }
-    if (drained.length === 0) return
+    if (drained.length === 0) return false
     for (const [queued, upload] of this.upload(drained)) {
       const { session } = queued
       upload.then(
@@ -298,6 +302,7 @@ export class UploadQueue {
         },
       )
     }
+    return true
   }
 }
 
@@ -1114,7 +1119,9 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     }
   }
   const sweepsAgain = new Map<string, boolean>()
-  const sweepSoon = (session: string): void => {
+  const turnsEnded = new Set<string>()
+  const sweepSoon = (session: string, isTurnEnd: boolean): void => {
+    if (isTurnEnd) turnsEnded.add(session)
     if (sweepsAgain.has(session)) return void sweepsAgain.set(session, true)
     sweepsAgain.set(session, true)
     void settle('backup', async () => {
@@ -1122,7 +1129,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         while (sweepsAgain.get(session) === true) {
           sweepsAgain.set(session, false)
           queueFiles(await changedFiles(capture, Date.now() - RECENT_MS, session))
-          queue.uploadNow(session)
+          if (turnsEnded.delete(session)) queue.turnEnded(session)
         }
       } finally {
         sweepsAgain.delete(session)
@@ -1538,7 +1545,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         placeSource(session)
         if (event === 'started') void releaseHeld(new Set([session])).catch(readFailed('the machine that holds a session started here'))
         if (transcript !== undefined) queue.add(session, 'claude', transcript)
-        sweepSoon(session)
+        sweepSoon(session, event === 'turnEnd' || event === 'ended')
         return Response.json({})
       }
       case '/agents/pin':

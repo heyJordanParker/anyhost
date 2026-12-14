@@ -159,7 +159,6 @@ test("a change Claude Code reports, a new session, a /rename and a /cd alike, re
 
   appendFileSync(transcript, `{"type":"custom-title","customTitle":"Trip to Lisbon","sessionId":"${SESSION}"}\n`)
   await hookOn(laptop.socket, 'renamed', cwd)
-  await until(() => isUploaded(relay, SESSION, 'Trip to Lisbon'), 'the rename uploaded', 3000)
   await until(async () => (await session())?.title === 'Trip to Lisbon', 'the rename listed', 3000)
 
   await hookOn(laptop.socket, 'moved', moved)

@@ -21,8 +21,8 @@ export const anyhost = defineMod({
   options: {
     uploadEvery: option.number({
       title: 'Upload every',
-      description: 'Seconds between uploads of a session to your Cloudflare account. 0 uploads every write.',
-      default: 5,
+      description: "Seconds between uploads of your sessions to your Cloudflare account. A turn's end uploads at once when none ran in that time. 0 uploads every write.",
+      default: 60,
       min: 0,
     }),
     checkouts: option.folder({
