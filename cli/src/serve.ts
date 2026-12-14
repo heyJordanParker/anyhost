@@ -700,7 +700,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   const archiveQuits = async (): Promise<void> => {
     const { archived } = sharedIn(relay.cached([SHARED_KEY])[0])
-    for (const { id, end } of await endedInCmod()) {
+    for (const { id, end } of await endedInCmod(device.id)) {
       if (end?.reason !== 'quit' || (archived[id]?.at ?? '') >= end.at) continue
       await unlabelShellsOf(id)
       await archiveSession(id, true)

@@ -5,7 +5,17 @@ import { dirname, join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
 import { anyhostOn, hookOn, isUploaded, LAPTOP, logOf, machineFor, OTHER_SESSION, runningOn, serveOn, SESSION, watchList, watchMachines, WORKER, workerOn, type ListedAgent, type ListedMachine } from './program.ts'
 
-const firstPassRead = (lists: () => string[]): Promise<void> => until(() => lists().includes('sessions list --every-project --since 1h --json'), "the first backup pass's read of the sessions cmod ended")
+const firstPassRead = (lists: () => string[]): Promise<void> => until(() => lists().some((line) => line.includes('--since 1h')), "the first backup pass's read of the sessions cmod ended")
+
+test("the backup pass asks only this machine's cmod which sessions ended, so no other machine hears from it", async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay, LAPTOP, {}, ['sleep', '600'], { ANYHOST_BACKUP_MS: '3600000', ANYHOST_STOP_MS: '120000' })
+  const lists = (): string[] => logOf(laptop.folder, 'lists.log')
+
+  await firstPassRead(lists)
+
+  expect(lists().filter((line) => line.includes('--since 1h'))).toEqual([`sessions list --every-project --device ${laptop.env['ANYHOST_DEVICE_ID']} --since 1h --json`])
+}, 60_000)
 
 test("a hook that changes no running session only asks this machine's cmod which sessions run, so an idle machine sends nothing to the others", async () => {
   const relay = await memoryRelay()
