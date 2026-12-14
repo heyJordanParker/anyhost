@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.28] - 2026-12-14
+
+### Fixed
+- A mod's history, such as cmod's Board, saves to R2 again. Since 0.19.27 the relay refused it, because its name is longer than a session's.
+
 ## [0.19.27] - 2026-12-14
 
 ### Fixed
