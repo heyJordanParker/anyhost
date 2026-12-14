@@ -1,0 +1,149 @@
+samples 8719 cpuSecs 15.719999999999999 wall 120.107
+--- self
+1141 spawn
+1074 all
+521 update
+398 stringify
+266 pull
+254 Set
+231 Map
+176 onReadableStreamToBytesFulfilled
+140 existsSync
+130 map[?]
+113 filter[?]
+111 onRSDefaultControllerPullFulfilled
+108 parse
+107 __scanSync
+84 E[src/sessions.ts:171]
+84 run
+82 Qf[src/code.ts:173]
+81 Bd[src/sessions.ts:61]
+80 cloneObject
+75 onNativePullFulfilled
+75 send
+72 (anonymous)[src/sessions.ts:215]
+68 ed[src/transcript.ts:59]
+65 en[src/sessions.ts:164]
+65 statSync
+64 (anonymous)[src/sessions.ts:213]
+63 (anonymous)[src/sessions.ts:208]
+62 decode
+57 flatMap[?]
+55 (anonymous)[src/sessions.ts:173]
+55 Dh[src/shared.ts:130]
+54 (anonymous)[src/sessions.ts:178]
+53 q[src/sessions.ts:168]
+52 (anonymous)[src/capture.ts:2188]
+52 (anonymous)[src/code.ts:253]
+50 (anonymous)[src/capture.ts:2282]
+49 toISOString
+48 entries
+48 sh[src/code.ts:443]
+48 (anonymous)[src/code.ts:448]
+47 (anonymous)[src/sessions.ts:160]
+47 sh[src/code.ts:444]
+44 hash
+42 Dh[src/shared.ts:130]
+41 Qn[src/transcript.ts:61]
+41 write
+40 U[src/sessions.ts:172]
+40 Xo[src/code.ts:190]
+38 get
+37 q[src/sessions.ts:169]
+35 (anonymous)
+35 (anonymous)[src/sessions.ts:64]
+34 (anonymous)[src/capture.ts:2283]
+33 (anonymous)[src/sessions.ts:156]
+33 (anonymous)[src/sessions.ts:201]
+32 Dh[src/shared.ts:130]
+31 Dh[src/shared.ts:131]
+30 Nh[src/shared.ts:51]
+29 (anonymous)[src/sessions.ts:195]
+28 q[src/sessions.ts:165]
+--- total
+2615 map[?]
+1597 en[src/sessions.ts:176]
+1172 Lt[src/code.ts:92]
+1141 spawn
+1133 Lt[src/code.ts:79]
+1074 all
+1020 xe[src/code.ts:93]
+1020 xe[src/code.ts:98]
+773 sh[src/code.ts:451]
+714 (anonymous)[?]
+714 M[?]
+684 Jd[src/capture.ts:2286]
+678 Yr[src/capture.ts:1416]
+662 en[src/sessions.ts:221]
+659 en[src/sessions.ts:151]
+639 Yr[src/capture.ts:1400]
+611 Jd[src/capture.ts:2280]
+546 filter[?]
+521 update
+512 Zt[src/code.ts:75]
+474 (anonymous)[src/sessions.ts:179]
+462 Zo[src/code.ts:402]
+462 sh[src/code.ts:451]
+404 (anonymous)[?]
+404 (anonymous)[?]
+404 Kb[?]
+404 (anonymous)[?]
+398 stringify
+388 sS[src/capture.ts:2186]
+378 onRSDefaultControllerPullFulfilled
+372 (anonymous)[?]
+295 (anonymous)[?]
+284 (anonymous)[?]
+284 Kh[src/sessions.ts:101]
+279 some[?]
+274 (anonymous)[?]
+274 (anonymous)[?]
+274 (anonymous)[?]
+266 pull
+265 (anonymous)[src/sessions.ts:178]
+254 Set
+245 (anonymous)[src/sessions.ts:101]
+238 en[src/sessions.ts:160]
+231 Map
+214 cs[src/sessions.ts:50]
+207 (anonymous)[src/sessions.ts:160]
+189 (anonymous)[src/sessions.ts:215]
+179 Ca[?]
+176 (anonymous)[?]
+176 onReadableStreamToBytesFulfilled
+171 nS[src/capture.ts:2173]
+167 nS[src/capture.ts:2180]
+149 y[src/sessions.ts:159]
+141 existsSync[?]
+141 (anonymous)[src/capture.ts:2189]
+141 (anonymous)[src/capture.ts:2189]
+140 existsSync
+137 f[src/claims.ts:108]
+137 en[src/sessions.ts:158]
+134 flatMap[?]
+--- stacks
+739 spawn < Lt[src/code.ts:79] < Lt[src/code.ts:92] < xe[src/code.ts:93] < xe[src/code.ts:98] < sh[src/code.ts:451]
+454 update < Zt[src/code.ts:75] < Zo[src/code.ts:402] < sh[src/code.ts:451]
+402 all < Yr[src/capture.ts:1400] < Yr[src/capture.ts:1416] < (anonymous)[?] < (anonymous)[?] < (anonymous)[?] < M[?] < Kb[?]
+266 pull < onRSDefaultControllerPullFulfilled
+243 stringify < (anonymous)[src/sessions.ts:101] < map[?] < Kh[src/sessions.ts:101] < (anonymous)[?]
+237 all < Yr[src/capture.ts:1400] < Yr[src/capture.ts:1416] < (anonymous)[?] < (anonymous)[?] < (anonymous)[?] < M[?] < (anonymous)[?]
+176 onReadableStreamToBytesFulfilled
+117 all < tS[src/capture.ts:2148] < nS[src/capture.ts:2180] < sS[src/capture.ts:2186] < Jd[src/capture.ts:2280] < Jd[src/capture.ts:2286] < en[src/sessions.ts:151] < en[src/sessions.ts:221]
+117 Set < hh[src/code.ts:252]
+111 onRSDefaultControllerPullFulfilled
+107 __scanSync < (anonymous)[?] < An[src/transcript.ts:429] < (anonymous)[?] < ix[?] < fetch[?]
+103 existsSync < existsSync[?] < (anonymous)[src/capture.ts:2189] < some[?] < (anonymous)[src/capture.ts:2189] < map[?] < Jd[src/capture.ts:2280] < Jd[src/capture.ts:2286]
+96 stringify < sh[src/code.ts:449]
+83 all < nS[src/capture.ts:2173] < sS[src/capture.ts:2186] < Jd[src/capture.ts:2280] < Jd[src/capture.ts:2286] < en[src/sessions.ts:151] < en[src/sessions.ts:221] < (anonymous)[?]
+82 Qf[src/code.ts:173]
+81 all < f[src/claims.ts:108] < (anonymous)[?] < Ca[?] < (anonymous)[?]
+81 Bd[src/sessions.ts:61] < cs[src/sessions.ts:50]
+76 all < nS[src/capture.ts:2173] < sS[src/capture.ts:2186] < Jd[src/capture.ts:2280] < Jd[src/capture.ts:2286] < en[src/sessions.ts:151] < en[src/sessions.ts:221] < (anonymous)[?]
+75 onNativePullFulfilled
+72 (anonymous)[src/sessions.ts:215] < map[?] < en[src/sessions.ts:176]
+65 en[src/sessions.ts:164]
+64 (anonymous)[src/sessions.ts:213] < map[?] < en[src/sessions.ts:176]
+63 (anonymous)[src/sessions.ts:208] < map[?] < en[src/sessions.ts:176]
+55 (anonymous)[src/sessions.ts:173] < reduce[?] < (anonymous)[src/sessions.ts:187] < map[?] < en[src/sessions.ts:176]
+55 Dh[src/shared.ts:130] < (anonymous)[src/sessions.ts:179] < map[?] < en[src/sessions.ts:176]
