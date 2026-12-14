@@ -10,10 +10,10 @@ test('deleting an agent stops it and lists it as Deleted, while its files and it
   const laptop = await runningOn(relay)
   const listed = async (): Promise<{ readonly deleted: boolean; readonly state: string } | undefined> =>
     ((await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()) as { agents: { id: string; deleted: boolean; state: string }[] }).agents.find(({ id }) => id === SESSION)
-  const journal = await relay.keys(`journals/${SESSION}/`)
+  const journal = await relay.journal(SESSION)
 
   const deleted = await postTo(laptop.socket, '/agents/delete', { session: SESSION.slice(0, 8) })
-  const whileDeleted = { transcript: existsSync(laptop.transcript), journal: await relay.keys(`journals/${SESSION}/`), listed: await listed() }
+  const whileDeleted = { transcript: existsSync(laptop.transcript), journal: await relay.journal(SESSION), listed: await listed() }
   const opened = await postTo(laptop.socket, '/agents/open', { session: SESSION.slice(0, 8) })
   const restored = await listed()
 

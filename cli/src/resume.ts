@@ -4,7 +4,7 @@ import { appendFile, mkdir, mkdtemp, open, readdir, rename, rm, stat, writeFile 
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import type * as Protocol from '../../relay/protocol.ts'
-import { basesOf, checkoutOf, checkoutOfEntry, continueJournal, isCodePart, journalOf, journalPrefix, linesOf, recordForkStarts, recordSource, recordSummary, saveFile, sha256, stopJournal, tailOf, workingFolderOf, writeIndex, type Capture, type FileState, type IndexedSession, type RecordHeader } from './capture.ts'
+import { basesOf, checkoutOf, checkoutOfEntry, continueJournal, isCodePart, journalIn, journalOf, linesOf, recordForkStarts, recordSource, recordSummary, saveFile, sha256, stopJournal, tailOf, workingFolderOf, writeIndex, type Capture, type FileState, type IndexedSession, type RecordHeader } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim } from './claims.ts'
 import { cloneRemote } from './code.ts'
 import { boardData, cmod, cmodPath, dataFolders, devicesOf, runningHere, type MachineRoots } from './device.ts'
@@ -427,7 +427,7 @@ export async function placeBoard(capture: Capture, machine: string, sessions: re
   const staging = join(folder, 'staging')
   const board = historyOf(boardData().mod, machine)
   try {
-    let files = (await capture.relay.list(journalPrefix(board))).length === 0 ? 0 : await placeJournal(capture, board, join(store, 'board'), ({ checkout, path }) => (checkout === undefined ? undefined : below(checkout, path)), join(staging, board))
+    let files = (await journalIn(capture.relay, board)).frames.length === 0 ? 0 : await placeJournal(capture, board, join(store, 'board'), ({ checkout, path }) => (checkout === undefined ? undefined : below(checkout, path)), join(staging, board))
     for (const session of sessions) files += await placeJournal(capture, session, join(store, 'sessions', session), inSessionFolder(session), join(staging, session))
     return { store, files }
   } finally {

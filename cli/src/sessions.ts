@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { Metadata } from '@cmodjs/core/records.js'
 import type * as Protocol from '../../relay/protocol.ts'
 import { NOTHING_SHOWN, type Shown } from './activity.ts'
-import { bytesOfChunks, indexedIn, chainOf, chunkReader, chunksIn, decompressDelta, downloadBase, framesOf, journalPrefix, ownIndex, RESYNC_MS, type Capture, type ChunkList, type ChunkReader, type IndexedSession, type RecordHeader } from './capture.ts'
+import { bytesOfChunks, indexedIn, chainOf, chunkReader, chunksIn, decompressDelta, downloadBase, journalIn, ownIndex, RESYNC_MS, type Capture, type ChunkList, type ChunkReader, type IndexedSession, type RecordHeader } from './capture.ts'
 import { devicesOf } from './device.ts'
 import { isTemporary } from './transcript.ts'
 import type { Read, Relay } from './relay.ts'
@@ -490,7 +490,7 @@ export class Replay {
 }
 
 export async function downloadJournal(relay: Relay, session: string, into: string, identify: (header: RecordHeader) => string, bases = join(into, 'bases'), isLater: (path: string) => boolean = () => false): Promise<Replayed> {
-  const { frames, sealedEnd } = framesOf(session, await relay.list(journalPrefix(session)))
+  const { frames, sealedEnd } = await journalIn(relay, session)
   if (frames[0]?.start !== 0) throw new Error(`The bucket holds no journal of ${session} from byte 0.`)
   mkdirSync(into, { recursive: true })
   const replay = new Replay(into, identify, (base) => downloadBase(relay, bases, base), chunkReader(relay, session))

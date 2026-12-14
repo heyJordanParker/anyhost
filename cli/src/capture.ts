@@ -5,11 +5,11 @@ import { basename, dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { promisify } from 'node:util'
 import zlib from 'node:zlib'
-import { MAX_KEYS, MAX_MESSAGE_BYTES, MAX_OPS, type Claimed, type DeviceRef, type Listed } from '../../relay/protocol.ts'
-import { claimsOf, followHolders, type Holders } from './claims.ts'
+import { BATCHES, MAX_KEYS, MAX_MESSAGE_BYTES, MAX_OPS, type BatchFrame, type ByteRange, type Claimed, type DeviceRef, type HotFrame, type Listed } from '../../relay/protocol.ts'
+import { followHolders, type Holders } from './claims.ts'
 import { captureCode, restoreCode, type CodeCapture } from './code.ts'
 import { devicesOf, sessionFolders, stateFolder, type DataFolder, type Device, type MachineRoots } from './device.ts'
-import type { Call, RanOf, Read, ReadsKept, Relay } from './relay.ts'
+import type { Call, Read, ReadsKept, Relay } from './relay.ts'
 import { relocate } from './relocate.ts'
 import { Replay } from './sessions.ts'
 import { codexNameOf, codexState, cutsOf, filesOf, filesUnder, firstUuidIn, forkedTranscript, forkIn, forkStartsIn, historyOf, isTemporary, linesFiles, NAMED_RANK, namedIn, namesFork, oneLine, ownerOf, parentOf, piecesFrom, RENAMED_RANK, summarize, SUMMARY_RULES, transcriptOf, transcriptsOn, uuidsIn, factsOf, type Facts, type Fork, type Summary, type Tool } from './transcript.ts'
@@ -118,7 +118,9 @@ export type RecordHeader = {
   readonly fork?: Fork
 }
 export type ChunkList = readonly (readonly [sha256: string, size: number])[]
-export type Frame = { readonly key: string; readonly start: number; readonly end?: number; readonly size: number; readonly uploaded?: number; readonly written?: number }
+export type Frame = { readonly key: string; readonly start: number; readonly end?: number; readonly size: number; readonly uploaded?: number; readonly written?: number; readonly position?: number }
+
+const frameId = (frame: Frame): string => (frame.position === undefined ? frame.key : `${frame.key}@${frame.position}`)
 export type FileState = { readonly session: string; readonly path: string; readonly journalSize: number; readonly localSize: number; readonly tail: Uint8Array; readonly sha256: string; readonly mtime: number }
 export type Journal = { readonly session: string; readonly tool: Tool; readonly end: number; readonly sealed: number; readonly writtenAt: number; readonly stopped: string; readonly holder: string }
 
@@ -289,7 +291,7 @@ export function openCapture(
     fleet: UNREAD_FLEET, journalsInR2: { readAt: 0, isRewritten: new Map() }, dataFolders: [], lastIndex: '',
   }
   relay.on('claiming', ({ session, call }) => {
-    if (call.op === 'claim' || (call.op === 'put' && call.key.startsWith(`${journalPrefix(session)}hot/`))) db.query('delete from borrowed_claims where session = ?').run(session)
+    if (call.op === 'claim' || call.op === 'commit') db.query('delete from borrowed_claims where session = ?').run(session)
   })
   return capture
 }
@@ -330,7 +332,6 @@ const isTranscript = (path: string, roots: MachineRoots): boolean => {
 
 const position = (at: number): string => String(at).padStart(16, '0')
 export const journalPrefix = (session: string): string => `journals/${session}/`
-export const hotKey = (session: string, start: number): string => `${journalPrefix(session)}hot/${position(start)}.zst`
 const sealedKey = (session: string, start: number, end: number): string => `${journalPrefix(session)}sealed/${position(start)}-${position(end)}.zst`
 const rewrittenName = (start: number, end: number, written: number): string => `${position(start)}-${position(end)}-${position(written)}.zst`
 const isCompacted = (frame: Frame): boolean => frame.key.includes('/compacted/')
@@ -561,7 +562,7 @@ export async function chunkListOf(capture: Pick<Capture, 'relay' | 'db'>, sessio
 
 export const encodeRecord = (header: RecordHeader, bytes: Uint8Array): Uint8Array[] => [new TextEncoder().encode(`${JSON.stringify(header)}\n`), bytes]
 
-export function framesOf(session: string, listed: readonly Listed[]): { readonly frames: Frame[]; readonly sealedEnd: number; readonly stale: string[] } {
+export function framesOf(session: string, listed: readonly Listed[], batched: readonly HotFrame[] = []): { readonly frames: Frame[]; readonly sealedEnd: number; readonly stale: string[] } {
   const sealed: (Frame & { readonly end: number })[] = []
   const hot: Frame[] = []
   for (const { key, size, uploaded } of listed) {
@@ -573,6 +574,13 @@ export function framesOf(session: string, listed: readonly Listed[]): { readonly
     const hotStart = /^hot\/(\d+)\.zst$/.exec(rest)?.[1]
     if (hotStart !== undefined) hot.push({ key, start: Number(hotStart), size })
   }
+  const newest = new Map<number, HotFrame>()
+  for (const frame of batched) if ((newest.get(frame.start)?.written ?? -1) <= frame.written) newest.set(frame.start, frame)
+  const listedStarts = new Set(hot.map(({ start }) => start))
+  for (const { key, start, length, position } of newest.values()) {
+    if (listedStarts.has(start)) hot.splice(hot.findIndex((frame) => frame.start === start), 1)
+    hot.push({ key, start, size: length, position })
+  }
   const frames: Frame[] = []
   let sealedEnd = 0
   for (;;) {
@@ -583,7 +591,12 @@ export function framesOf(session: string, listed: readonly Listed[]): { readonly
   }
   const covered = sealed.filter((frame) => !frames.includes(frame) && frame.end <= sealedEnd)
   frames.push(...hot.filter((frame) => frame.start >= sealedEnd).sort((a, b) => a.start - b.start))
-  return { frames, sealedEnd, stale: [...hot.filter((frame) => frame.start < sealedEnd), ...covered].map(({ key }) => key) }
+  return { frames, sealedEnd, stale: [...hot.filter((frame) => frame.start < sealedEnd && frame.position === undefined), ...covered].map(({ key }) => key) }
+}
+
+export async function journalIn(relay: Relay, session: string): Promise<{ readonly listed: readonly Listed[]; readonly frames: Frame[]; readonly sealedEnd: number; readonly stale: string[] }> {
+  const [listed, batched] = await Promise.all([relay.list(journalPrefix(session)), relay.runOne({ op: 'hot', session })])
+  return { listed, ...framesOf(session, listed, batched.frames) }
 }
 
 export const spoolOf = (db: Database, session: string): string => join(dirname(db.filename), 'spool', session)
@@ -594,12 +607,12 @@ function dropSealedSpool(db: Database, session: string, sealedEnd: number): void
 }
 
 export async function* chainOf(relay: Relay, frames: readonly Frame[], from: number, spool?: string): AsyncGenerator<{ readonly frame: Frame; readonly bytes: Uint8Array; readonly end: number }> {
-  const spooled = new Map(spool === undefined ? [] : frames.flatMap((frame) => (frame.end === undefined && existsSync(join(spool, String(frame.start))) ? [[frame.key, join(spool, String(frame.start))] as const] : [])))
+  const spooled = new Map(spool === undefined ? [] : frames.flatMap((frame) => (frame.end === undefined && existsSync(join(spool, String(frame.start))) ? [[frameId(frame), join(spool, String(frame.start))] as const] : [])))
   const requests: Frame[][] = []
   const requestOf: number[] = []
   let bytes = 0
   for (const frame of frames) {
-    if (spooled.has(frame.key)) {
+    if (spooled.has(frameId(frame))) {
       requestOf.push(-1)
       continue
     }
@@ -610,35 +623,38 @@ export async function* chainOf(relay: Relay, frames: readonly Frame[], from: num
     bytes = fits ? bytes + frame.size : frame.size
     requestOf.push(requests.length - 1)
   }
-  const bodies: Promise<Map<string, Uint8Array>>[] = []
-  const fetchRequest = (index: number): Promise<Map<string, Uint8Array>> =>
+  const bodies: Promise<Map<string, Uint8Array | null>>[] = []
+  const fetchRequest = (index: number): Promise<Map<string, Uint8Array | null>> =>
     (bodies[index] ??= (async () => {
       const asked = requests[index] ?? []
       const [only] = asked
-      const found = only !== undefined && only.size > MAX_MESSAGE_BYTES ? [await relay.getObject(only.key)] : await Promise.all(relay.run(asked.map(({ key }) => ({ op: 'get', key }))))
+      const rangeOf = ({ position, size }: Frame): { readonly range?: ByteRange } => (position === undefined ? {} : { range: { position, length: size } })
+      const found = only !== undefined && only.size > MAX_MESSAGE_BYTES ? [await relay.getObject(only.key, rangeOf(only).range)] : await Promise.all(relay.run(asked.map((frame) => ({ op: 'get', key: frame.key, ...rangeOf(frame) }))))
       return new Map(
-        asked.map(({ key }, at) => {
+        asked.map((frame, at) => {
           const got = found[at]
-          if (got === undefined || !('bytes' in got)) throw new Error(`${key} disappeared while anyhost read it.`)
-          return [key, got.bytes]
+          if (frame.position !== undefined && (got === undefined || got.status === 404)) return [frameId(frame), null]
+          if (got === undefined || !('bytes' in got)) throw new Error(`${frame.key} disappeared while anyhost read it.`)
+          return [frameId(frame), got.bytes]
         }),
       )
     })())
-  const fetchedBytes = async (fetched: Map<string, Uint8Array>, key: string): Promise<Uint8Array> => {
+  const fetchedBytes = async (fetched: Map<string, Uint8Array | null>, key: string): Promise<Uint8Array | undefined> => {
     const frameBytes = fetched.get(key)
     if (frameBytes === undefined) throw new Error(`The journal's chain holds ${key} twice.`)
     fetched.delete(key)
-    return await decompress(frameBytes)
+    return frameBytes === null ? undefined : await decompress(frameBytes)
   }
   let end = from
   for (const [index, frame] of frames.entries()) {
     if (frame.start > end) break
     if (frame.start < end) continue
-    const local = spooled.get(frame.key)
+    const local = spooled.get(frameId(frame))
     const request = requestOf[index] ?? -1
     const nextRequest = request >= 0 ? request : (requestOf.slice(index).find((each) => each >= 0) ?? requests.length)
     for (let ahead = nextRequest; ahead < Math.min(requests.length, nextRequest + REQUESTS_AHEAD); ahead += 1) void fetchRequest(ahead).catch(() => undefined)
-    const bytes = local === undefined ? await fetchedBytes(await fetchRequest(request), frame.key) : new Uint8Array(readFileSync(local))
+    const bytes = local === undefined ? await fetchedBytes(await fetchRequest(request), frameId(frame)) : new Uint8Array(readFileSync(local))
+    if (bytes === undefined) break
     const compactedEnd = isCompacted(frame) ? frame.end : undefined
     if (compactedEnd === undefined && frame.end !== undefined && frame.start + bytes.length !== frame.end) throw new Error(`${frame.key} holds ${bytes.length} bytes, not the ${frame.end - frame.start} its name says.`)
     end = compactedEnd ?? frame.start + bytes.length
@@ -1087,7 +1103,6 @@ type Upload = {
   readonly session: string
   readonly tool: Tool
   readonly end: number
-  readonly isFirst: boolean
   readonly changes: readonly Change[]
   readonly frames: readonly (readonly Change[])[]
   readonly code: { readonly isDone: boolean }
@@ -1096,7 +1111,8 @@ type Upload = {
 }
 
 export type Changed = { readonly session: string; readonly tool: Tool; readonly paths: ReadonlySet<string> }
-type Put = { readonly start: number; readonly body: Uint8Array; readonly records: readonly Change[]; readonly put: Promise<RanOf<'put'>> }
+type Committed = { readonly status: 200 } | { readonly status: 409; readonly holder: DeviceRef }
+type Put = { readonly start: number; readonly body: Uint8Array; readonly records: readonly Change[]; readonly put: Promise<Committed> }
 
 export function uploadSessions(capture: Capture, sessions: readonly Changed[], problems: Problems, isEveryWrite = false): (readonly [Changed, Promise<Set<string>>])[] {
   const drains = sessions.map((changed) => ({
@@ -1107,25 +1123,63 @@ export function uploadSessions(capture: Capture, sessions: readonly Changed[], p
   void Promise.allSettled(drains.map(async ({ upload, answered }) => ({ upload: await upload, answered }))).then(async (all) => {
     const sending = all.flatMap((done) => (done.status === 'rejected' || done.value.upload instanceof Set ? [] : [{ upload: done.value.upload, answered: done.value.answered }]))
     try {
-      const calls: Promise<Call>[] = []
       const asked = sending.map(({ upload: { session, end, frames }, answered }) => {
         let start = end
         const framed = frames.map((records) => {
           const body = Buffer.concat(records.flatMap((record) => encodeRecord(record.header, record.bytes)))
-          const key = hotKey(session, start)
-          const frame = { start, body, records, call: calls.push(compressHot(body).then((bytes): Call => ({ op: 'put', key, bytes, if: { none: '*' }, holder: session }))) - 1 }
+          const frame = { session, start, body, records }
           start += body.length
           return frame
         })
         return { answered, frames: framed }
       })
-      const answers = capture.relay.run(await Promise.all(calls))
-      for (const { answered, frames } of asked) answered.resolve(frames.map(({ call, ...frame }): Put => ({ ...frame, put: answers[call] as Promise<RanOf<'put'>> })))
+      const written = await writeBatches(capture, asked.flatMap(({ frames }) => frames))
+      for (const { answered, frames } of asked) answered.resolve(frames.map(({ session, ...frame }): Put => ({ ...frame, put: written.get(`${session}@${frame.start}`) ?? Promise.reject(new Error(`No batch carried byte ${frame.start} of ${session}.`)) })))
     } catch (error) {
       for (const { answered } of sending) answered.reject(error)
     }
   })
   return drains.map(({ changed, upload, answered }) => [changed, upload.then(async (read) => (read instanceof Set ? read : await finishUpload(capture, read, await answered.promise, problems)))])
+}
+
+type Framed = { readonly session: string; readonly start: number; readonly body: Uint8Array }
+
+async function writeBatches(capture: Capture, frames: readonly Framed[]): Promise<Map<string, Promise<Committed>>> {
+  const { relay, device } = capture
+  const packed = await Promise.all(frames.map(async (frame) => ({ ...frame, bytes: await compressHot(frame.body) })))
+  const batches: (typeof packed)[] = []
+  let bytes = 0
+  for (const frame of packed) {
+    const last = batches.at(-1)
+    const fits = last !== undefined && last.length < MAX_KEYS && bytes + frame.bytes.length <= FRAME_BYTES
+    if (fits) last.push(frame)
+    else batches.push([frame])
+    bytes = fits ? bytes + frame.bytes.length : frame.bytes.length
+  }
+  const written = new Map<string, Promise<Committed>>()
+  for (const batch of batches) {
+    const key = `${BATCHES}${device.id}/${String(Date.now()).padStart(15, '0')}-${crypto.randomUUID().slice(0, 8)}.zst`
+    let position = 0
+    const placed: BatchFrame[] = batch.map(({ session, start, body, bytes: packedBytes }) => {
+      const frame = { session, start, end: start + body.length, position, length: packedBytes.length }
+      position += packedBytes.length
+      return frame
+    })
+    const committed = relay.runOne({ op: 'put', key, bytes: Buffer.concat(batch.map((frame) => frame.bytes)), if: { none: '*' } }).then(async (put) => {
+      if (put.status !== 200) throw new Error(`The relay answered ${put.status} to the put of ${key}.`)
+      return await relay.runOne({ op: 'commit', key, frames: placed })
+    })
+    for (const { session, start } of placed) {
+      written.set(
+        `${session}@${start}`,
+        committed.then((commit): Committed => {
+          const holder = commit.refused[session]
+          return holder === undefined ? { status: 200 } : { status: 409, holder }
+        }),
+      )
+    }
+  }
+  return written
 }
 
 async function readUpload(capture: Capture, session: string, tool: Tool, paths: ReadonlySet<string>, problems: Problems, isEveryWrite: boolean): Promise<Upload | Set<string>> {
@@ -1191,16 +1245,16 @@ async function readUpload(capture: Capture, session: string, tool: Tool, paths: 
         throw error
       })
     : journal.end
-  return { session, tool, end, isFirst, changes, frames, code, waiting, left }
+  return { session, tool, end, changes, frames, code, waiting, left }
 }
 
 async function finishUpload(capture: Capture, upload: Upload, puts: readonly Put[], problems: Problems): Promise<Set<string>> {
   const { db, roots } = capture
-  const { session, tool, isFirst, changes, code, waiting, left } = upload
+  const { session, tool, changes, code, waiting, left } = upload
   type Outcome = { readonly frame: Put; readonly landed: Landed } | { readonly frame: Put; readonly error: unknown }
   const outcomes = await Promise.all(
     puts.map((frame) =>
-      frame.put.then((put) => frameWritten(capture, session, tool, frame.start, frame.body, put, isFirst)).then(
+      frame.put.then((committed) => frameWritten(capture, session, tool, frame.start, frame.body, committed)).then(
         (landed): Outcome => ({ frame, landed }),
         (error: unknown): Outcome => ({ frame, error }),
       ),
@@ -1208,11 +1262,6 @@ async function finishUpload(capture: Capture, upload: Upload, puts: readonly Put
   )
   const landed = new Set(outcomes.flatMap((outcome) => ('landed' in outcome ? [outcome.landed] : [])))
   if (landed.has('refused')) return new Set()
-  if (landed.has('behind')) {
-    db.query('delete from journals where session = ? and end = ?').run(session, upload.end)
-    rmSync(spoolOf(db, session), { recursive: true, force: true })
-    return new Set([...changes.map(({ header }) => header.path), ...left])
-  }
   const failure = outcomes.find((outcome) => 'error' in outcome)
   const counted = failure === undefined ? outcomes : outcomes.slice(0, outcomes.indexOf(failure))
   const records = counted.flatMap(({ frame }) => frame.records)
@@ -1250,36 +1299,12 @@ async function finishUpload(capture: Capture, upload: Upload, puts: readonly Put
   return left
 }
 
-type Landed = 'written' | 'refused' | 'behind'
+type Landed = 'written' | 'refused'
 
-async function frameWritten(capture: Capture, session: string, tool: Tool, start: number, body: Uint8Array, put: RanOf<'put'>, isFirst: boolean): Promise<Landed> {
-  const { relay, db, device } = capture
-  const key = hotKey(session, start)
-  let answer = put
-  if (answer.status === 412) {
-    const there = await relay.runOne({ op: 'get', key })
-    const written = there.status === 200 ? await decompress(there.bytes) : undefined
-    const writer = written === undefined ? undefined : (JSON.parse(new TextDecoder().decode(written.subarray(0, written.indexOf(10)))) as RecordHeader).device
-    const isStale = !isFirst && start > 0 && writer !== undefined && writer !== device.id && (await claimsOf(relay, session)).get(session)?.id === device.id
-    if (writer === device.id || writer === undefined || isStale) {
-      if (isStale) console.error(`${new Date().toISOString()} ${device.name} holds the session ${session}, and a frame another machine wrote after it took the session sits at byte ${start} of its journal, so ${device.name} writes its own frame over it.`)
-      answer = await relay.runOne({ op: 'put', key, bytes: await compressHot(body), if: there.status === 200 ? { match: there.etag } : { none: '*' }, holder: session })
-    }
-    if (answer.status === 412 && isFirst) {
-      console.error(`${new Date().toISOString()} Another machine wrote byte ${start} of the session ${session}'s journal as ${device.name} started capturing it, so ${device.name} starts again from the end of the journal in R2.`)
-      return 'behind'
-    }
-    if (answer.status === 412) {
-      const fork = `${new Date().toISOString()} Another machine wrote byte ${start} of the session ${session}'s journal first, so ${device.name} stops capturing it, and its lines from here are a fork of the session.`
-      console.error(fork)
-      const machine = writer === undefined || writer === device.id ? undefined : (await devicesOf(relay)).get(writer)?.name
-      if (machine === undefined) stopJournal(db, session, tool, fork)
-      else holdElsewhere(db, session, machine, fork, tool)
-      return 'refused'
-    }
-  }
-  if (answer.status === 409) {
-    releasedTo(capture, session, answer.holder, `${new Date().toISOString()} ${answer.holder.name} took the session ${session} over, so ${device.name} stops capturing it.`, tool)
+async function frameWritten(capture: Capture, session: string, tool: Tool, start: number, body: Uint8Array, committed: Committed): Promise<Landed> {
+  const { db, device } = capture
+  if (committed.status === 409) {
+    releasedTo(capture, session, committed.holder, `${new Date().toISOString()} ${committed.holder.name} took the session ${session} over, so ${device.name} stops capturing it.`, tool)
     return 'refused'
   }
   await Bun.write(join(spoolOf(db, session), String(start)), body)
@@ -1423,10 +1448,9 @@ export async function changedFiles(capture: Capture, changedSince = 0, session?:
 export async function seal(capture: Capture, session: string): Promise<number> {
   const { relay, db } = capture
   const end = journalOf(db, session)?.end ?? 0
-  const listed = await relay.list(journalPrefix(session))
-  const { frames, sealedEnd, stale } = framesOf(session, listed)
+  const { listed, frames, sealedEnd, stale } = await journalIn(relay, session)
   const leftover = listed.flatMap(({ key }) => (key.startsWith(nextPrefix(session)) ? [key] : []))
-  const hot = frames.filter((frame) => frame.key.includes('/hot/') && frame.start < end)
+  const hot = frames.filter((frame) => frame.end === undefined && frame.start < end)
   let at = sealedEnd
   let run: Uint8Array[] = []
   let runBytes = 0
@@ -1444,7 +1468,9 @@ export async function seal(capture: Capture, session: string): Promise<number> {
     runBytes += bytes.length
   }
   await flush()
-  await deleteFrames(relay, session, [...stale, ...hot.map(({ key }) => key), ...leftover])
+  await deleteFrames(relay, session, [...stale, ...hot.flatMap((frame) => (frame.position === undefined ? [frame.key] : [])), ...leftover])
+  const told = await relay.runOne({ op: 'sealed', session, end: at })
+  if (told.status !== 200) throw new Error(`${told.holder.name} holds ${session}, so ${capture.device.name} tells the relay of no seal of it.`)
   dropSealedSpool(db, session, at)
   return at
 }
@@ -1462,7 +1488,7 @@ async function deleteReplaced(relay: Relay, session: string): Promise<void> {
 }
 
 async function chainEndIn(relay: Relay, session: string): Promise<{ readonly end: number; readonly sealedEnd: number }> {
-  const { frames, sealedEnd } = framesOf(session, await relay.list(journalPrefix(session)))
+  const { frames, sealedEnd } = await journalIn(relay, session)
   let end = sealedEnd
   for await (const { end: reached } of chainOf(relay, frames.filter((frame) => frame.start >= sealedEnd), sealedEnd)) end = reached
   return { end, sealedEnd }
@@ -1942,6 +1968,7 @@ export async function journalsIn(relay: Relay): Promise<Map<string, boolean>> {
     }
     cursor = answer.cursor
   } while (cursor !== undefined)
+  for (const session of (await relay.runOne({ op: 'batched' })).sessions) if (!isRewritten.has(session)) isRewritten.set(session, false)
   return isRewritten
 }
 

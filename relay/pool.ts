@@ -1,6 +1,7 @@
 import { DurableObject, RpcTarget } from 'cloudflare:workers'
 import {
   ANSWER,
+  BATCHES,
   CLOSE_DEVICE_LIVE,
   CLOSE_OLDER_PROGRAM,
   CLOSE_REMOVED,
@@ -22,10 +23,12 @@ import {
   isOlder,
   tokenOf,
   type Answer,
+  type BatchFrame,
   type Claimed,
   type DeviceRef,
   type ErrorCode,
   type Health,
+  type HotFrame,
   type JoiningDevice,
   type Joined,
   type Op,
@@ -62,7 +65,7 @@ type DeviceRow = {
   program: string
 }
 
-type Fetched = { readonly object: R2ObjectBody }
+type Fetched = { readonly object: R2ObjectBody; readonly size: number }
 
 const SCHEMA = `
 create table if not exists devices (id text primary key, name text not null, os text not null, arch text not null,
@@ -73,6 +76,8 @@ create table if not exists claims (session text primary key, device text not nul
 drop table if exists waiting;
 create table if not exists meta (key text primary key, value text not null);
 create table if not exists usage (day text primary key, counts text not null);
+create table if not exists batches (key text primary key, device text not null, written integer not null, frames text not null);
+create table if not exists sealed (session text primary key, end integer not null);
 drop table if exists wakes;
 delete from meta where key = 'board_timer_at';`
 
@@ -92,6 +97,8 @@ const encoder = new TextEncoder()
 const iso = (ms: number): string => new Date(ms).toISOString()
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 const isText = (value: unknown): value is string => typeof value === 'string' && value !== ''
+const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
+const isBatchFrame = (value: unknown): value is BatchFrame => isRecord(value) && isText(value['session']) && isCount(value['start']) && isCount(value['end']) && isCount(value['position']) && isCount(value['length'])
 const LABEL_PART_LENGTH = 40
 const labelParts = (...values: readonly unknown[]): string[] => values.filter((value): value is string => isText(value) && value.length <= LABEL_PART_LENGTH)
 function sentLabel(t: string, carried: unknown): string {
@@ -428,6 +435,18 @@ export class Pool extends DurableObject<Env> {
     if (this.#liveDevices().length > 1 && (alarm === null || alarm > Date.now() + this.#liveMs)) await this.ctx.storage.setAlarm(Date.now() + this.#liveMs)
   }
 
+  async #collectBatches(session: string): Promise<void> {
+    const sealed = (each: string): number => this.#sql.exec<{ end: number }>('select end from sealed where session = ?', each).toArray()[0]?.end ?? -1
+    const rows = this.#sql.exec<{ key: string; frames: string }>('select key, frames from batches where frames like ?', `%"session":${JSON.stringify(session)}%`).toArray()
+    const done = rows.filter(({ frames }) => (jsonOf(frames) as BatchFrame[]).every((frame) => sealed(frame.session) >= frame.end)).map(({ key }) => key)
+    for (let from = 0; from < done.length; from += MAX_KEYS) {
+      const keys = done.slice(from, from + MAX_KEYS)
+      await this.env.BUCKET.delete(keys)
+      for (const key of keys) this.#sql.exec('delete from batches where key = ?', key)
+    }
+    if (done.length === rows.length) this.#sql.exec('delete from sealed where session = ?', session)
+  }
+
   override async alarm(): Promise<void> {
     this.#counted('alarm')
     this.#closeSilent(this.ctx.getWebSockets())
@@ -614,16 +633,16 @@ export class Pool extends DurableObject<Env> {
         results.push(result)
         continue
       }
-      const { object } = result
+      const { object, size } = result
       try {
-        if (object.size > room) {
+        if (size > room) {
           await object.body.cancel()
-          results.push({ status: 413, size: object.size, etag: object.etag })
+          results.push({ status: 413, size, etag: object.etag })
           continue
         }
         parts.push(new Uint8Array(await object.arrayBuffer()))
-        room -= object.size
-        results.push({ status: 200, etag: object.etag, size: object.size })
+        room -= size
+        results.push({ status: 200, etag: object.etag, size })
       } catch (error) {
         console.error(`The relay failed to read ${object.key}: ${String(error)}`)
         results.push({ status: 500, error: 'storage', message: String(error) })
@@ -644,9 +663,14 @@ export class Pool extends DurableObject<Env> {
         if (!isText(op.key)) return invalid('A get names its key.')
         const unless: unknown = op.if
         if (unless !== undefined && !(isRecord(unless) && isText(unless['noneMatch']))) return invalid('A get\'s if is {"noneMatch":"<etag>"}.')
-        const object: R2Object | R2ObjectBody | null = await this.env.BUCKET.get(op.key, op.if === undefined ? {} : { onlyIf: { etagDoesNotMatch: op.if.noneMatch } })
+        const range: unknown = op.range
+        if (range !== undefined && !(isRecord(range) && isCount(range['position']) && isCount(range['length']) && range['length'] > 0)) return invalid('A get\'s range is {"position":<byte>,"length":<bytes>}.')
+        const object: R2Object | R2ObjectBody | null = await this.env.BUCKET.get(op.key, {
+          ...(op.if === undefined ? {} : { onlyIf: { etagDoesNotMatch: op.if.noneMatch } }),
+          ...(op.range === undefined ? {} : { range: { offset: op.range.position, length: op.range.length } }),
+        })
         if (object === null) return { status: 404 }
-        return 'body' in object ? { object } : { status: 304, etag: object.etag }
+        return 'body' in object ? { object, size: op.range === undefined ? object.size : Math.min(op.range.length, object.size - op.range.position) } : { status: 304, etag: object.etag }
       }
       case 'put': {
         if (!isText(op.key)) return invalid('A put names its key.')
@@ -658,6 +682,40 @@ export class Pool extends DurableObject<Env> {
         const written = await conditionalPut(this.env.BUCKET, op.key, bytes, new Headers(op.if === undefined ? {} : conditionHeaders(op.if))).finally(write?.done)
         if ('stored' in written) return { status: 200, etag: written.stored.etag }
         return written.etag === undefined ? { status: 412 } : { status: 412, etag: written.etag }
+      }
+      case 'commit': {
+        if (!isText(op.key) || !op.key.startsWith(`${BATCHES}${device.id}/`)) return invalid(`A commit names a batch of this machine under ${BATCHES}${device.id}/.`)
+        if (!Array.isArray(op.frames) || op.frames.length > MAX_KEYS || !op.frames.every(isBatchFrame)) return invalid(`A commit names up to ${MAX_KEYS} frames, each {"session","start","end","position","length"}.`)
+        const refused: Record<string, DeviceRef> = {}
+        const writes: (() => void)[] = []
+        for (const session of new Set(op.frames.map((frame) => frame.session))) {
+          const write = this.#startWrite(device, session)
+          if ('holder' in write) refused[session] = write.holder
+          else writes.push(write.done)
+        }
+        const kept = op.frames.filter((frame) => refused[frame.session] === undefined)
+        if (kept.length > 0) this.#sql.exec('insert or replace into batches (key, device, written, frames) values (?, ?, ?, ?)', op.key, device.id, Date.now(), JSON.stringify(kept))
+        for (const done of writes) done()
+        return { status: 200, refused }
+      }
+      case 'hot': {
+        if (!isText(op.session)) return invalid('A hot names its session.')
+        const rows = this.#sql.exec<{ key: string; written: number; frames: string }>('select key, written, frames from batches where frames like ?', `%"session":${JSON.stringify(op.session)}%`).toArray()
+        const sealed = this.#sql.exec<{ end: number }>('select end from sealed where session = ?', op.session).toArray()[0]?.end ?? -1
+        const frames = rows.flatMap(({ key, written, frames: each }) => (jsonOf(each) as BatchFrame[]).filter((frame) => frame.session === op.session && frame.end > sealed).map((frame): HotFrame => ({ ...frame, key, written })))
+        return { status: 200, frames }
+      }
+      case 'batched': {
+        const sessions = new Set(this.#sql.exec<{ frames: string }>('select frames from batches').toArray().flatMap(({ frames }) => (jsonOf(frames) as BatchFrame[]).map(({ session }) => session)))
+        return { status: 200, sessions: [...sessions] }
+      }
+      case 'sealed': {
+        if (!isText(op.session) || !isCount(op.end)) return invalid('A sealed names its session and the end it sealed up to.')
+        const held = this.#holderOf(op.session)
+        if (held !== undefined && held.id !== device.id) return { status: 409, holder: held }
+        this.#sql.exec('insert into sealed (session, end) values (?, ?) on conflict (session) do update set end = max(end, excluded.end)', op.session, op.end)
+        await this.#collectBatches(op.session)
+        return { status: 200 }
       }
       case 'list': {
         if (typeof op.prefix !== 'string') return invalid('A list names its prefix.')

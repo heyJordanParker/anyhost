@@ -3,7 +3,7 @@ import { test, whenTestEnds } from './test.ts'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { MAX_MESSAGE_BYTES, cloneFixFor } from '../../relay/protocol.ts'
-import { hotKey, journalOf, openDatabase } from '../src/capture.ts'
+import { journalOf, openDatabase } from '../src/capture.ts'
 import { followHolders } from '../src/claims.ts'
 import { devicesOf, inviteMachine, machinesOf, removeMachine, type Device } from '../src/device.ts'
 import { CMOD_LIMIT, connectRelay, PART_BYTES, type Relay, type RelayOptions } from '../src/relay.ts'
@@ -26,11 +26,10 @@ test('a request whose answer the dropped socket lost goes again on the next sock
   mkdirSync(dirname(transcript), { recursive: true })
   writeFileSync(transcript, `{"type":"user","message":{"role":"user","content":"Plan the trip"},"sessionId":"${SESSION}"}\n`)
   await capture.holders.current()
-  const frame = hotKey(SESSION, 0)
-  let isDropped = false
+  let frame = ''
   relay.before = (op) => {
-    if (op.op !== 'put' || op.key !== frame || isDropped) return undefined
-    isDropped = true
+    if (op.op !== 'put' || frame !== '') return undefined
+    frame = op.key
     relay.dropAnswers = 1
     return undefined
   }
@@ -38,6 +37,7 @@ test('a request whose answer the dropped socket lost goes again on the next sock
   await uploadFiles(capture, SESSION, transcript)
   expect(relay.requests.filter((ops) => ops.some((op) => op.op === 'put' && op.key === frame))).toHaveLength(2)
   expect(relay.puts.filter(({ key }) => key === frame)).toHaveLength(1)
+  expect((await relay.hot(SESSION)).map(({ key }) => key)).toEqual([frame])
   expect(journalOf(capture.db, SESSION)?.end).toBeGreaterThan(0)
 })
 

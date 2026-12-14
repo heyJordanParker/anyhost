@@ -69,6 +69,7 @@ export async function purgeSession(capture: Capture, session: string, read: () =
   if (refusal !== '') throw new Error(`anyhost purges no ${session.slice(0, 8)}: ${refusal}.`)
   await deleteUnder(capture.relay, session, journalPrefix(session))
   await deleteUnder(capture.relay, session, chunksPrefix(session))
+  await capture.relay.runOne({ op: 'sealed', session, end: Number.MAX_SAFE_INTEGER })
   await purgeHere(capture, session)
   await updateShared(capture.relay, (current) => ({ ...current, purged: { ...current.purged, [session]: new Date(now).toISOString() } }))
   await writeIndex(capture)

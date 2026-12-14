@@ -2,9 +2,8 @@ import { expect } from 'bun:test'
 import { test } from './test.ts'
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { hotKey } from '../src/capture.ts'
 import { memoryRelay, until } from './memory.ts'
-import { claimOn, LAPTOP, logOf, postTo, roots, runningOn, runsOn, serveOn, SESSION, stepsOf, stopsOf, textOfFrame, WORKER, workerOn } from './program.ts'
+import { claimOn, isUploaded, LAPTOP, logOf, postTo, roots, runningOn, runsOn, serveOn, SESSION, stepsOf, stopsOf, uploadsOf, WORKER, workerOn } from './program.ts'
 
 test("a move waits for the turn to end, releases the laptop's copy through cmod, uploads and seals the session, and the worker restores it and opens it through cmod, which resumes it as the same agent", async () => {
   const relay = await memoryRelay()
@@ -45,15 +44,16 @@ test('a move of a session whose first frame R2 lost uploads its files whole agai
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
   writeFileSync(laptop.transcript, `{"type":"user","cwd":"${laptop.cwd}","sessionId":"${SESSION}","message":{"role":"user","content":"Book the train"}}\n`, { flag: 'a' })
-  await until(() => relay.puts.some(({ key, body }) => key.includes('/hot/') && textOfFrame(body).includes('Book the train')), 'the second line uploading', 15_000)
-  await relay.objects.delete(hotKey(SESSION, 0))
+  await until(() => isUploaded(relay, SESSION, 'Book the train'), 'the second line uploading', 15_000)
+  const [first] = await relay.hot(SESSION)
+  await relay.objects.delete(first?.key ?? '')
   const worker = await workerOn(relay)
 
   await postTo(laptop.socket, '/move', { session: SESSION, machine: WORKER.name })
   const { last } = await stepsOf(laptop.socket)
 
   expect(last.step).toBe('moved')
-  expect(await relay.keys(`journals/${SESSION}/hot/`)).toEqual([])
+  expect(await relay.hot(SESSION)).toEqual([])
   const workerHome = worker.env['HOME'] ?? ''
   const workerCwd = join(workerHome, 'work')
   const restored = readFileSync(join(workerHome, '.claude', 'projects', workerCwd.replace(/[^a-zA-Z0-9]/g, '-'), `${SESSION}.jsonl`), 'utf8')
@@ -92,9 +92,9 @@ test('a move the worker cannot take takes the claim back, opens the session here
   expect((await claimOn(laptop.socket)).machine).toBeUndefined()
   await until(async () => (await claimOn(worker.socket)).machine === LAPTOP.name, 'the worker hearing it lost the session')
   expect(runsOn(laptop.folder).map(({ session, command }) => ({ session, command }))).toEqual([{ session: SESSION, command: `claude --resume ${SESSION}` }])
-  const frames = relay.puts.filter(({ key }) => key.startsWith(`journals/${SESSION}/hot/`)).length
+  const frames = uploadsOf(relay, SESSION)
   writeFileSync(laptop.transcript, `{"type":"user","cwd":"${laptop.cwd}","sessionId":"${SESSION}","message":{"role":"user","content":"And the hotel"}}\n`, { flag: 'a' })
-  await until(() => relay.puts.filter(({ key }) => key.startsWith(`journals/${SESSION}/hot/`)).length > frames, 'the next line uploading', 15_000)
+  await until(() => uploadsOf(relay, SESSION) > frames, 'the next line uploading', 15_000)
 }, 60_000)
 
 test('a program that restarts while a move released its copy opens that session here again through cmod once the relay welcomes it, as this machine still holds the session', async () => {

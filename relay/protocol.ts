@@ -1,4 +1,4 @@
-export const RELAY_VERSION = 20
+export const RELAY_VERSION = 21
 export const PROTOCOL_VERSION = 3
 export const COMPATIBILITY_DATE = '2026-11-01'
 export const COMPATIBILITY_FLAGS = ['nodejs_compat']
@@ -65,7 +65,11 @@ export const conditionHeaders = (condition: Condition): Record<string, string> =
 export type TakeCondition = { readonly gone: true }
 
 export type Op =
-  | { readonly op: 'get'; readonly key: string; readonly if?: { readonly noneMatch: string } }
+  | { readonly op: 'get'; readonly key: string; readonly if?: { readonly noneMatch: string }; readonly range?: ByteRange }
+  | { readonly op: 'commit'; readonly key: string; readonly frames: readonly BatchFrame[] }
+  | { readonly op: 'hot'; readonly session: string }
+  | { readonly op: 'batched' }
+  | { readonly op: 'sealed'; readonly session: string; readonly end: number }
   | { readonly op: 'put'; readonly key: string; readonly size: number; readonly if?: Condition; readonly holder?: string }
   | { readonly op: 'list'; readonly prefix: string; readonly cursor?: string }
   | { readonly op: 'delete'; readonly keys: readonly string[]; readonly holder?: string }
@@ -79,11 +83,19 @@ export type Op =
   | { readonly op: 'remove'; readonly device: string }
 
 export type Listed = { readonly key: string; readonly size: number; readonly uploaded?: number; readonly etag?: string }
+export type ByteRange = { readonly position: number; readonly length: number }
+export type BatchFrame = ByteRange & { readonly session: string; readonly start: number; readonly end: number }
+export type HotFrame = BatchFrame & { readonly key: string; readonly written: number }
+export const BATCHES = 'batches/'
 
 export type Results = {
   readonly get: { readonly status: 200; readonly etag: string; readonly size: number } | { readonly status: 304; readonly etag: string } | { readonly status: 404 } | { readonly status: 413; readonly size: number; readonly etag: string }
   readonly put: { readonly status: 200; readonly etag: string } | { readonly status: 412; readonly etag?: string } | { readonly status: 409; readonly holder: DeviceRef }
   readonly list: { readonly status: 200; readonly objects: readonly Listed[]; readonly cursor?: string }
+  readonly commit: { readonly status: 200; readonly refused: Readonly<Record<string, DeviceRef>> }
+  readonly hot: { readonly status: 200; readonly frames: readonly HotFrame[] }
+  readonly batched: { readonly status: 200; readonly sessions: readonly string[] }
+  readonly sealed: { readonly status: 200 } | { readonly status: 409; readonly holder: DeviceRef }
   readonly delete: { readonly status: 200 } | { readonly status: 409; readonly holder: DeviceRef }
   readonly claim:
     | { readonly status: 200; readonly told: true }
