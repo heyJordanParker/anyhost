@@ -140,11 +140,12 @@ test('GET /debug/profile samples the program for the seconds it names, as pprof 
   const profiled = (seconds: string): Promise<Response> => fetch(`http://localhost/debug/profile?seconds=${seconds}`, { unix: machine.socket })
 
   const [answer, refused] = await Promise.all([profiled('1'), profiled('0')])
-  const profile = (await answer.json()) as { seconds: number; functions: string; bytecodes: string }
+  const profile = (await answer.json()) as { seconds: number; samples: number; self: unknown[]; total: unknown[]; stacks: unknown[]; functions: string }
 
   expect(answer.status).toBe(200)
   expect(profile.seconds).toBe(1)
   expect(profile.functions).toContain('Total samples')
+  expect(profile.total.length).toBeGreaterThanOrEqual(profile.self.length)
   expect(refused.status).toBe(400)
   expect(await refused.text()).toContain('/debug/profile takes seconds, a whole number from 1 to 300, not 0.')
 }, 60_000)
