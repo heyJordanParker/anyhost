@@ -3,6 +3,7 @@ import { test } from './test.ts'
 import { memoryRelay, until } from './memory.ts'
 import { readFileSync } from 'node:fs'
 import { anyhostOn, LAPTOP, metadataOn, runningOn, serveOn, SESSION, workerOn } from './program.ts'
+import { SHARED_KEY } from '../src/shared.ts'
 
 test('an archive, a visit, a pin, a settle, a snooze, a project name, tags, stages, the project order and the pin order one machine sets reach every machine through the shared list, which another machine reads again only when told it changed, and --undo takes each back', async () => {
   const relay = await memoryRelay()
@@ -30,7 +31,7 @@ test('an archive, a visit, a pin, a settle, a snooze, a project name, tags, stag
   await until(async () => (await listOn(worker.socket)).state === 'archived', 'the worker reading the archive')
   const before = relay.requests.length
   await listOn(worker.socket)
-  const readAgain = relay.requests.slice(before).flat().filter((op) => op.op === 'get')
+  const readAgain = relay.requests.slice(before).flat().filter((op) => op.op === 'get' && op.key === SHARED_KEY)
   const visited = await asked('visit', id, '--at', '2026-11-11T16:00:00.000Z')
   const restored = await asked('archive', id, '--undo')
   await until(async () => (await listOn(worker.socket)).state === 'inbox', 'the worker reading the restore')
