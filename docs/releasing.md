@@ -30,7 +30,7 @@ CI then:
    - builds the mod's release from the committed files `package.json` `files` lists, bundles its hooks, and validates it with `claude plugin validate --strict`;
    - runs `bun run build` in `cli/` for every machine `package.json`'s `os` and `cpu` allow, which compiles `anyhost-darwin-arm64`, `anyhost-darwin-x64`, `anyhost-linux-arm64`, and `anyhost-linux-x64` with `bun build --compile`;
    - writes `SHA256SUMS` for the release archive and the program;
-   - commits `.claude-plugin/marketplace.json`, tags `v<version>`, pushes the tag and the `release` branch, and creates the GitHub release with every file attached and the version's changelog section as its notes.
+   - commits `.claude-plugin/marketplace.json`, which names the release archive and its sha256, as a second `release v<version>` commit, tags that commit `v<version>`, pushes it to `main` with the tag and the `release` branch, and creates the GitHub release with every file attached and the version's changelog section as its notes.
 
 ## Release from your Mac
 
