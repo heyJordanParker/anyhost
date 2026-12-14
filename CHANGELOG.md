@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.27] - 2026-12-14
+
+### Fixed
+- anyhost spends far fewer of your Cloudflare R2 write requests. Each busy session wrote its own file to R2 every 5 seconds, so a machine with many busy sessions spent more than R2's free 1,000,000 writes a month. Each upload now writes one file for every session it carries. The first program to connect updates your relay.
+
 ## [0.19.26] - 2026-12-14
 
 ### Fixed
