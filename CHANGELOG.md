@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.29] - 2026-12-14
+
+### Fixed
+- A task stays under its agent in the sidebar after it stops running. A task whose transcript never named its agent, such as one stopped early, used to move to the top of the list.
+
 ## [0.19.28] - 2026-12-14
 
 ### Fixed
