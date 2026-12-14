@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.25] - 2026-12-14
+
+### Fixed
+- anyhost uses less CPU while other machines work. Each index another machine wrote made the list rebuild every session in it, changed or not. It now rebuilds only the sessions that changed.
+
 ## [0.19.24] - 2026-12-14
 
 ### Fixed
