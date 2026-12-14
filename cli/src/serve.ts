@@ -1521,7 +1521,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       case '/sessions/changed': {
         if (!(HOOK_EVENTS as readonly string[]).includes(event)) return failed(400, `/sessions/changed takes event, one of ${HOOK_EVENTS.join(', ')}, not ${JSON.stringify(event)}.`)
         if (Number.isNaN(Date.parse(at))) return failed(400, `/sessions/changed takes at, the ISO time its hook fired, not ${JSON.stringify(at)}.`)
-        refreshSession(session)
+        if (!isHearingCmod) refreshSession(session)
         const transcript = transcriptOf(capture.roots.claudeHome, session)
         if (transcript !== undefined) {
           if (await recordSummaryFrom(capture, session, 'claude', [transcript])) void settle('index', () => writeIndex(capture))

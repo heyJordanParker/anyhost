@@ -3,7 +3,7 @@ import { test } from './test.ts'
 import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { memoryRelay } from './memory.ts'
-import { cmodServeOf, LAPTOP, logOf, machineFor, problemsOn, serveOn, SESSION, spawnForTest, watchList, withCmod } from './program.ts'
+import { cmodServeOf, hookOn, LAPTOP, logOf, machineFor, problemsOn, serveOn, SESSION, spawnForTest, watchList, withCmod } from './program.ts'
 import { whenTestEnds } from './test.ts'
 
 const CHANGES = 20
@@ -27,7 +27,7 @@ async function runningWithCmod() {
   await cmod.tell('cmod/Sessions', 'Change', { session: SESSION, part: 'status' })
   await statusIs('working')
   const lists = (): string[] => logOf(laptop.folder, 'lists.log').filter((line) => line.startsWith('sessions list --running'))
-  return { cmod, record, statusIs, lists }
+  return { cmod, record, statusIs, lists, cwd, socket: laptop.socket }
 }
 
 test("a running session's status changes read only that session from cmod, never every session that runs here", async () => {
@@ -57,6 +57,17 @@ test("a running session's status changes that carry the session's status read no
     await cmod.tell('cmod/Sessions', 'Change', { session: SESSION, part: 'status', status: { process: (await cmod.session(SESSION))?.process } })
     await statusIs(isBusy ? 'working' : 'idle')
   }
+
+  expect(lists().slice(listed)).toEqual([])
+  expect(cmod.reads.slice(read)).toEqual([])
+}, 60_000)
+
+test("the hooks a running session posts read nothing from cmod while anyhost hears cmod's Changes", async () => {
+  const { cmod, lists, cwd, socket } = await runningWithCmod()
+  const listed = lists().length
+  const read = cmod.reads.length
+
+  for (const event of ['turnStart', 'asked', 'turnEnd', 'renamed']) await hookOn(socket, event, cwd)
 
   expect(lists().slice(listed)).toEqual([])
   expect(cmod.reads.slice(read)).toEqual([])
