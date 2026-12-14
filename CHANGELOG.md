@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.32] - 2026-12-14
+
+### Changed
+- anyhost's log names each backup it writes to your R2 bucket outside its once-a-minute pass, such as a move's, and why.
+
 ## [0.19.31] - 2026-12-14
 
 ### Changed
