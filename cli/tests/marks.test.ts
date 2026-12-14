@@ -53,6 +53,7 @@ test('an archive, a visit, a pin, a settle, a snooze, a project name, tags, stag
   const whileSnoozed = await listOn(worker.socket)
   const undone = [await asked('snooze', id, '--undo'), await asked('settle', id, '--undo'), await asked('project-name', 'acme/trip', '--undo')]
   const refused = await asked('settle', '--after', '91')
+  await until(async () => (await listOn(worker.socket)).name === undefined, 'the worker reading the undone project name')
   const afterUndo = await listOn(worker.socket)
 
   const organized = await asked('organize', JSON.stringify([
