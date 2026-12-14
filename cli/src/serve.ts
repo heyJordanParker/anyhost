@@ -11,7 +11,7 @@ import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './
 import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordSource, recordSummaryFrom, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Changed, type Fleet, type Problems } from './capture.ts'
 import { pausedSessions, resumeStops } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
-import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, sessionFolders, endSession, endedInCmod, stateFolder, type Running, type SessionRead, type DataFolder, type Device } from './device.ts'
+import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, type SessionChange, sessionFolders, endSession, endedInCmod, stateFolder, type Running, type SessionRead, type DataFolder, type Device } from './device.ts'
 import { closeTerminal, followTerminals, hcPath, isAttach, isKeptShell, isTab, shownAt, label, machinesReached, sendTo, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SPACE_LABEL, type Terminal, type TerminalChange } from './hc.ts'
 import { PLACES, type Place } from './herdr.ts'
 import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machines.ts'
@@ -1211,7 +1211,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     archiveQuitsNow()
     await settle('purges', () => purgesNext())
     await settle('t3', () => copyT3Marks(relay, capture.db))
-    refreshRunning()
+    if (!isHearingCmod) refreshRunning()
     await settle('upkeep', upkeepInJob)
     await settle('herdr machines', () => keepHerdrReaching(relay, device))
   }
@@ -1898,13 +1898,34 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           throw error
         }
       }
-      connection.listen('cmod/Sessions', 'Change', (told) => {
-        const { session, part } = told as CmodInterfaces['cmod/Sessions']['events']['Change']
-        if (part === 'status' || part === 'running') refreshSession(session)
-      })
+      let initial: Set<string> | undefined = new Set()
+      const hearRunning = (found: Promise<readonly Running[]>): void => {
+        changeRead = found.then(runningFound).then(() => undefined, readFailed('the sessions cmod runs here'))
+      }
+      connection.listen(
+        'cmod/Sessions',
+        'Change',
+        (told) => {
+          const change = told as SessionChange
+          const heard = readRunning.heard(change)
+          if (initial === undefined) return hearRunning(heard)
+          initial.add(change.session)
+          heard.catch(readFailed('the sessions cmod runs here'))
+        },
+        {
+          matcher: { part: ['status', 'running'] },
+          initial: { running: true, everyProject: true },
+          onMissed: () => {
+            initial = new Set()
+          },
+          onSynced: () => {
+            hearRunning(readRunning.synced(initial ?? new Set()))
+            initial = undefined
+          },
+        },
+      )
       isHearingCmod = true
       followRunning()
-      refreshRunning()
       connection.listen('cmod/Providers', 'Change', (told) => {
         const change = told as CmodInterfaces['cmod/Providers']['events']['Change']
         if (change.interface === 'cmod/Terminal' && change.device.id === device.id) listenToTerminals()

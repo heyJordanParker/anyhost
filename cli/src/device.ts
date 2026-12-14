@@ -70,12 +70,18 @@ export type Running = Pick<Listing, 'id' | 'release' | 'parent'> & { readonly pr
 type WaitCondition = SessionProcess['status'] | 'ended'
 
 export type SessionRead = (session: string) => Promise<Listing | undefined>
-export type RunningReader = { readonly all: () => Promise<readonly Running[]>; readonly one: (session: string) => Promise<readonly Running[]> }
+export type SessionChange = CmodInterfaces['cmod/Sessions']['events']['Change']
+export type RunningReader = {
+  readonly all: () => Promise<readonly Running[]>
+  readonly one: (session: string) => Promise<readonly Running[]>
+  readonly heard: (change: SessionChange) => Promise<readonly Running[]>
+  readonly synced: (sessions: ReadonlySet<string>) => Promise<readonly Running[]>
+}
 
 const runsOn =
   (device: string) =>
-  ({ device: on, process, ...listed }: Listing): Running[] =>
-    on?.id === device && process !== undefined ? [{ ...listed, process }] : []
+  ({ device: on, process, ...listed }: Listing | NonNullable<SessionChange['data']>): Running[] =>
+    on?.id === device && process !== undefined ? [{ ...listed, process } as Running] : []
 const byId = (a: Running, b: Running): number => a.id.localeCompare(b.id)
 
 export const runningHere = async (device: string): Promise<Running[]> => (JSON.parse(await cmod(['sessions', 'list', '--running', '--device', device, '--json'])) as Listing[]).flatMap(runsOn(device)).sort(byId)
@@ -110,7 +116,15 @@ export function runningReader(device: string, sessionRead: () => SessionRead | u
     queuedOne.set(session, turn)
     return turn
   }
-  return { all, one }
+  const heard = (change: SessionChange): Promise<readonly Running[]> => {
+    const { session, part, data, status } = change
+    const process = status?.process
+    if (part === 'running' && data !== undefined) return inTurn(async () => (known = [...known.filter(({ id }) => id !== session), ...runsOn(device)(data)].sort(byId)))
+    if (part === 'status' && process !== undefined && known.some(({ id }) => id === session)) return inTurn(async () => (known = known.map((each) => (each.id === session ? ({ ...each, process } as Running) : each))))
+    return one(session)
+  }
+  const synced = (sessions: ReadonlySet<string>): Promise<readonly Running[]> => inTurn(async () => (known = known.filter(({ id }) => sessions.has(id))))
+  return { all, one, heard, synced }
 }
 
 const seconds = (ms: number): string => `${Math.max(1, Math.ceil(ms / 1000))}s`

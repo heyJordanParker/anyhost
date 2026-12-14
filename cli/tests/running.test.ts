@@ -46,6 +46,22 @@ test("a running session's status changes read only that session from cmod, never
   expect(cmod.reads.slice(read)).toEqual(Array.from({ length: CHANGES }, () => SESSION))
 }, 60_000)
 
+test("a running session's status changes that carry the session's status read nothing from cmod", async () => {
+  const { cmod, record, statusIs, lists } = await runningWithCmod()
+  const listed = lists().length
+  const read = cmod.reads.length
+
+  for (let change = 1; change <= CHANGES; change++) {
+    const isBusy = change % 2 === 0
+    record(isBusy ? 'busy' : 'idle')
+    await cmod.tell('cmod/Sessions', 'Change', { session: SESSION, part: 'status', status: { process: (await cmod.session(SESSION))?.process } })
+    await statusIs(isBusy ? 'working' : 'idle')
+  }
+
+  expect(lists().slice(listed)).toEqual([])
+  expect(cmod.reads.slice(read)).toEqual([])
+}, 60_000)
+
 test('a burst of status changes for one session reads that session at most twice', async () => {
   const { cmod, record, statusIs, lists } = await runningWithCmod()
   const listed = lists().length

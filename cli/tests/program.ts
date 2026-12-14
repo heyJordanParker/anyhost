@@ -617,10 +617,17 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
       answers.set(id, (answer) => (answer.error === undefined ? resolve(answer.result) : reject(Object.assign(new Error(answer.error.message), { code: answer.error.code }))))
       send({ jsonrpc: '2.0', id, method, params })
     })
-  const runningSession = async (id: number | string, session: string): Promise<void> => {
+  const sessionsHere = async (): Promise<readonly { readonly id: string; readonly process?: unknown }[]> => {
     const child = spawnForTest([...STANDIN, 'list', dirname(machine.env['XDG_STATE_HOME'] ?? '')], { env: { ...process.env, ...machine.env }, stdout: 'pipe' })
-    const found = (JSON.parse(await new Response(child.stdout).text()) as { readonly id: string }[]).find((each) => each.id === session)
+    return JSON.parse(await new Response(child.stdout).text()) as { readonly id: string; readonly process?: unknown }[]
+  }
+  const runningSession = async (id: number | string, session: string): Promise<void> => {
+    const found = (await sessionsHere()).find((each) => each.id === session)
     send(found === undefined ? { jsonrpc: '2.0', id, error: { code: -32098, message: `No session ${session} on this computer.` } } : { jsonrpc: '2.0', id, result: found })
+  }
+  const syncListener = async (id: string): Promise<void> => {
+    for (const data of (await sessionsHere()).filter(({ process }) => process !== undefined)) send({ jsonrpc: '2.0', method: '$/on', params: { id, payload: { session: data.id, part: 'running', data } } })
+    send({ jsonrpc: '2.0', method: '$/synced', params: { id, cursor: String(told) } })
   }
   const receive = (message: Rpc): void => {
     const params = (message.params ?? {}) as Record<string, unknown>
@@ -633,6 +640,7 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
     if (message.method === '$/on') heard.push({ event: events.get(String(params['id'])) ?? '', payload: params['payload'] })
     if (message.method === '$/provide') provided.push(String(params['interface']))
     if (message.method === '$/listen') listening.push({ id: String(params['id']), name: String(params['interface']), event: String(params['event']) })
+    if (message.method === '$/listen' && params['initial'] !== undefined) void syncListener(String(params['id']))
     if (message.method === 'cmod/UI.show') shown.push(String((message.params as readonly unknown[])[0]))
     if (message.method === 'cmod/Sessions.send') sent.push(message.params)
     const answer = message.method === 'cmod/UI.show' ? null : message.method === 'cmod/Sessions.send' ? { state: 'queued' } : message.method === '$/provide' || message.method === '$/listen' ? {} : message.method === '$/providers' ? (params['interface'] === 'cmod/Terminal' ? terminals : []) : undefined
@@ -672,6 +680,7 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
     sent,
     reads,
     once,
+    session: async (id: string) => (await sessionsHere()).find((each) => each.id === id),
     provides: (name: string): Promise<void> => once(() => provided.includes(name)),
     listens: (name: string, event: string): Promise<void> => once(() => listening.some((each) => each.name === name && each.event === event)),
     listenerCount: (name: string, event: string): number => listening.filter((each) => each.name === name && each.event === event).length,
