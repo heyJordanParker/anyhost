@@ -192,8 +192,13 @@ export class UploadQueue {
 
   drain(now = Date.now()): void {
     for (const wake of this.relayWaits) wake()
-    if (this.drainSessions([...this.queued].filter(([session, { tool }]) => tool !== 'mod' || now - (this.drainedAt.get(session) ?? -Infinity) >= MOD_EVERY_MS).map(([session]) => session), now)) this.passAt = now
+    this.drainSessions([...this.queued].filter(([session, { tool }]) => tool !== 'mod' || now - (this.drainedAt.get(session) ?? -Infinity) >= MOD_EVERY_MS).map(([session]) => session), now)
     this.schedule(now)
+  }
+
+  reconnected(): void {
+    for (const wake of this.relayWaits) wake()
+    this.drainSessions([...this.queued.keys()], Date.now(), 'a reconnect')
   }
 
   turnEnded(session: string, now = Date.now()): void {
@@ -212,7 +217,7 @@ export class UploadQueue {
         while (!this.isReady()) await this.nextDrain(signal)
         onRelay(true)
       }
-      if (!this.uploading.has(session)) this.drainSessions([session])
+      if (!this.uploading.has(session)) this.drainSessions([session], Date.now(), "a move's flush")
       if (!this.uploading.has(session)) return
       const end = await this.uploadEnd(session, signal)
       if ('error' in end) throw end.error
@@ -266,8 +271,8 @@ export class UploadQueue {
     this.timer = this.every > 0 ? setTimeout(() => this.drain(), due > 0 ? due : this.every * 1000) : undefined
   }
 
-  private drainSessions(sessions: readonly string[], now = Date.now()): boolean {
-    if (!this.isReady()) return false
+  private drainSessions(sessions: readonly string[], now = Date.now(), outside?: string): void {
+    if (!this.isReady()) return
     const drained: Changed[] = []
     for (const session of sessions) {
       const queued = this.queued.get(session)
@@ -277,7 +282,10 @@ export class UploadQueue {
       this.drainedAt.set(session, now)
       drained.push({ session, ...queued })
     }
-    if (drained.length === 0) return false
+    if (drained.length === 0) return
+    this.passAt = now
+    this.schedule(now)
+    if (outside !== undefined && this.every > 0) console.error(`${new Date(now).toISOString()} anyhost put a batch outside its ${this.every} s pass, for ${outside}: ${drained.map(({ session }) => session.slice(0, 8)).join(', ')}`)
     for (const [queued, upload] of this.upload(drained)) {
       const { session } = queued
       upload.then(
@@ -287,7 +295,7 @@ export class UploadQueue {
           const now = this.queued.get(session) ?? { tool: queued.tool, paths: new Set<string>() }
           for (const path of left) now.paths.add(path)
           if (now.paths.size > 0) this.queued.set(session, now)
-          if (this.asked.delete(session) || this.every === 0) this.drainSessions([session])
+          if (this.asked.delete(session) || this.every === 0) this.drainSessions([session], Date.now(), 'a turn that ended while it uploaded')
           this.uploaded(session, { left })
         },
         (error: unknown) => {
@@ -297,12 +305,11 @@ export class UploadQueue {
           this.onFailure(session, error)
           const failures = (this.failures.get(session) ?? 0) + 1
           this.failures.set(session, failures)
-          if (this.asked.delete(session) || this.every === 0) setTimeout(() => this.drainSessions([session]), waitAfter(failures))
+          if (this.asked.delete(session) || this.every === 0) setTimeout(() => this.drainSessions([session], Date.now(), 'a failed upload'), waitAfter(failures))
           this.uploaded(session, { error })
         },
       )
     }
-    return true
   }
 }
 
@@ -574,7 +581,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   let isTidied = false
   relay.on('welcome', () => {
     joining = undefined
-    queue.drain()
+    queue.reconnected()
     if (isTidied) return
     isTidied = true
     void settle('tidy', async () => {
