@@ -14,7 +14,7 @@ VS Code's Activity Bar lists each extension's view containers. A view sets `badg
 ```text
 VS Code                                   anyhost + cmod
 ├── extension view (TreeView/Webview)  -> a mod's computer view (cmod/ComputerViews)
-├── view.badge = { value, tooltip }    -> view.badge = { value, tooltip }      (cmod ask 1)
+├── view.badge = { value, tooltip }    -> ComputerView.badge(count | null)      (the inbox's ask, cmod ask 1)
 ├── Activity Bar: icon + badge per     -> anyhost sidebar: a row + badge per view
 │   container, draws no view
 ├── `<view>.focus` command             -> cmod/UI open('computer:<mod>', { mod, id })  (cmod ask 2)
@@ -41,7 +41,7 @@ anyhost draws no view. cmod's Herdr dock (`herdr/cmod/main.js` in cmod) stays th
 
 ## Asks to cmod, after acceptance
 
-1. **A view's badge.** A computer view carries `badge?: { value: number; tooltip: string }`. The program sets it, `views()` answers it, and a set tells `Change`, as VS Code's `view.badge`.
+1. **A view's badge.** This is the inbox's ask, the one shape: `ComputerViewInit.badge` and `ComputerView.badge(count | null)`, told as a `cmod/ComputerViews` `Change`, as VS Code's `TreeView.badge`. anyhost's one extra need is to read each view's current badge from `cmod/UI` `views` at `computer:<mod>`.
 2. **Open a computer view.** `cmod/UI` `open('computer:<mod>', { mod, id })` tells `Open` to every app, and the app that draws views opens it, as VS Code's `<view>.focus`.
 
 Both are general. Neither names anyhost.
@@ -51,12 +51,12 @@ Both are general. Neither names anyhost.
 1. serve lists the mods with `cmod/ComputerViews` and each one's `views('computer:<mod>')`.
    - It lists again on `cmod/Providers` `Change` for that interface and on `cmod/UI` `Change` at `computer:<mod>`.
    - It patches the shell model the pane reads (`serveShell`), as it does for sessions.
-2. The pane draws a "Views" section of rows from the `UI` table's tokens: the title, and a `Badge` when `value > 0`. A press posts `/views/open`, and serve calls `cmod/UI` `open`.
+2. The pane draws a "Views" section of rows from the `UI` table's tokens: the title, and a `Badge` when the count is above 0. A press posts `/views/open`, and serve calls `cmod/UI` `open`.
 3. It reaches every machine: cmod lists each device's providers, so a view of another machine lists under that machine's name.
 
 ## Red tests
 
-- "the sidebar lists each mod's computer view with its badge, and a badge change reaches it at once": stand-in cmod answers one `cmod/ComputerViews` provider and a view with `badge: { value: 3 }`, then tells `Change` with `value: 4`.
+- "the sidebar lists each mod's computer view with its badge, and a badge change reaches it at once": stand-in cmod answers one `cmod/ComputerViews` provider and a view with badge 3, then tells `Change` with badge 4.
 - "pressing a view's row asks cmod to open that view": the stand-in records `cmod/UI open('computer:claude-inbox', { mod: 'claude-inbox', id: 'inbox' })`.
 
 ## Built only after
