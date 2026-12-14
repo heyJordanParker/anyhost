@@ -132,6 +132,21 @@ Bytes stored per day fall, not rise. A chunk is 8 to 16 MiB (`SMALLEST_CHUNK`, `
 
 Restores read fewer objects. The 196 group chunks become bytes inside journal frames, which a restore already reads in ranged gets of up to `FRAME_BYTES` (64 MiB): about 7 more ranged gets for 400 MB, against 196 fewer chunk gets.
 
+### WW: the single files among those parts, from the checkout itself
+
+`code-groups-sim.ts` runs `groupsOf`'s rule, with `chanceOf` from `transcript.ts`, over session 345d8519's checkout as git sees it now: `/Users/jordan/Developer/php-sharp`, whose common dir hashes to `1839f115bfefa7f2`, the record's name. The worktree tree is the index plus `git add -A` in a temporary index, as `treesIn` builds it, and the 87,980 entries from the index tree to that tree are the changes anyhost keeps. Sizes are blob sizes, so a part's size here is its files' bytes, not its patch's.
+
+| | Before (4 MiB groups) | After (512 KiB groups) |
+|---|---|---|
+| Parts | 1,596 (the record holds 1,594) | 2,045 |
+| Parts of 1 to 4 MiB | 213: 94 single files, 119 groups (the record holds 196) | 94, all single files |
+| Parts over 4 MiB | 45 (the record holds 48) | 45 |
+| Chunk gets a restore makes (Class B) | 284 | 165 |
+
+The simulation lands within 2 parts of the record's count, and within 17 of its 1 to 4 MiB parts, because a patch is larger than its files. 94 single files of 1 to 4 MiB stay chunked, and one restore of this checkout makes 165 chunk gets, against 284.
+
+Most of this checkout's kept code is untracked files: `sharp/mago/corpus` (644 MB, 73,930 files) and `docs/agents/2026121*` evidence folders (642 MB). anyhost keeps untracked files by design, so this is the checkout's own content, not a fault in the grouping.
+
 Batches over `MAX_MESSAGE_BYTES` happen more often, and cost nothing in Class A. A pass that carries a renewed 512 KiB group plus its transcript frames often passes 1 MiB, so its batch goes over HTTP instead of the socket. Either way it is one PutObject. With VJ in place the relay counts it the same as a socket put.
 
 Red test: "a session that changes one small file in a large checkout puts no chunk to R2". A checkout of 3 MiB in 300 files is captured, then one 10 KiB file changes and the next pass runs. That pass's ops hold no put under `chunks/`, and a restore replays the changed file. On origin the pass puts a chunk of the 4 MiB group.
