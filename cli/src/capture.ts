@@ -2099,7 +2099,7 @@ export function rewriteProgress(capture: Capture): { readonly done: number; read
   return { done, journals: isRewritten.size }
 }
 
-type Checkout = { readonly repo: string; readonly folder: string }
+type Checkout = { readonly repo: string; readonly folder: string; readonly isBare?: true }
 const REPO_KEPT_MS = 15 * 60_000
 const NO_REPO_KEPT_MS = Number(process.env['ANYHOST_NO_REPO_MS'] ?? 60_000)
 const checkouts = new Map<string, { until: number; readonly checkout: Promise<Checkout> }>()
@@ -2111,8 +2111,8 @@ async function readCheckout(cwd: string): Promise<Checkout> {
     return (await child.exited) === 0 ? output.trim() : ''
   }
   if (cwd === '' || !(await stat(cwd).then((found) => found.isDirectory(), () => false))) return { repo: '', folder: '' }
-  const [inside, prefix = ''] = (await git('rev-parse', '--is-inside-work-tree', '--show-prefix')).split('\n')
-  if (inside !== 'true') return { repo: '', folder: '' }
+  const [inside, bare, prefix = ''] = (await git('rev-parse', '--is-inside-work-tree', '--is-bare-repository', '--show-prefix')).split('\n')
+  if (inside !== 'true' && bare !== 'true') return { repo: '', folder: '' }
   const remotes = new Map(
     (await git('config', '--get-regexp', '^remote\\..+\\.url$')).split('\n').flatMap((line) => {
       const [key = '', url = ''] = line.split(' ')
@@ -2120,8 +2120,11 @@ async function readCheckout(cwd: string): Promise<Checkout> {
     }),
   )
   const repo = remotes.get('origin') ?? [...remotes].sort(([a], [b]) => a.localeCompare(b))[0]?.[1] ?? ''
-  return { repo, folder: prefix.replace(/\/$/, '') }
+  return { repo, folder: prefix.replace(/\/$/, ''), ...(bare === 'true' ? { isBare: true } : {}) }
 }
+
+const lastCheckout = (row: Pick<SessionRow, 'cwd' | 'repo' | 'repo_folder'> | null, cwd: string, found: Checkout, summarized = ''): Checkout =>
+  found.repo !== '' || summarized !== '' || row === null || row.repo === '' ? found : { repo: row.repo, folder: cwd === row.cwd ? row.repo_folder : '' }
 
 export function checkoutOf(cwd: string): Promise<Checkout> {
   const kept = checkouts.get(cwd)
@@ -2146,7 +2149,7 @@ export async function recordSummary(capture: Pick<Capture, 'db' | 'roots'>, id: 
   let after: Summary = { title: row.title, titleRank: row.title_rank, firstPrompt: row.first_prompt, cwd: row.cwd, repo: tool === 'codex' ? row.repo : '', entrypoint: row.entrypoint, lastSaid: row.last_said, lastActivity: row.last_activity, lastPromptAt: row.last_prompt_at, source: row.source, metadata: row.metadata }
   for await (const text of texts) after = summarize(after, text, tool)
   const lastActivity = after.lastActivity || writtenAt
-  const checkout = await checkoutOf(after.cwd)
+  const checkout = lastCheckout(row, after.cwd, await checkoutOf(after.cwd), after.repo)
   const title = (tool === 'codex' ? await codexNameOf(id, capture.roots.codexHome) : undefined) ?? after.title
   const repo = checkout.repo || after.repo
   db.query(
@@ -2177,8 +2180,8 @@ export function recordSource(db: Database, id: string, source: string): boolean 
 
 export async function recordFolder(db: Database, id: string, cwd: string, at: string): Promise<boolean> {
   if (cwd === '') return false
-  const checkout = await checkoutOf(cwd)
   const row = db.query<Pick<SessionRow, 'cwd' | 'repo' | 'repo_folder'>, [string]>('select cwd, repo, repo_folder from sessions where id = ?').get(id)
+  const checkout = lastCheckout(row, cwd, await checkoutOf(cwd))
   if (row !== null && row.cwd === cwd && row.repo === checkout.repo && row.repo_folder === checkout.folder) return false
   if (row === null) db.query("insert into sessions (id, tool, cwd, repo, repo_folder, last_activity) values (?, 'claude', ?, ?, ?, ?)").run(id, cwd, checkout.repo, checkout.folder, at)
   else db.query('update sessions set cwd = ?, repo = ?, repo_folder = ? where id = ?').run(cwd, checkout.repo, checkout.folder, id)

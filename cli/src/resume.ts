@@ -52,7 +52,8 @@ async function findCheckout(capture: Capture, remote: string, checkouts: string)
   const names = (await isFolder(checkouts)) ? await readdir(checkouts) : []
   const children = names.filter((name) => process.platform !== 'darwin' || !PROMPTED.has(name)).map((name) => join(checkouts, name))
   for (const root of [...knownCheckouts(capture), ...children]) {
-    if (sameRepo((await checkoutOf(root)).repo, remote)) return root
+    const found = await checkoutOf(root)
+    if (found.isBare !== true && sameRepo(found.repo, remote)) return root
   }
   return undefined
 }
