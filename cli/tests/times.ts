@@ -8,7 +8,6 @@ export const NO_REPO_MS = 0
 export const WAIT_HOLD_MS = 2000
 export const TOLD_LANDS_MS = 2000
 export const JOIN_MS = 20_000
-export const GIT_MS = 1000
 
 export const TIMES: Record<string, string> = {
   ANYHOST_LIVE_MS: String(LIVE_MS),
@@ -20,7 +19,6 @@ export const TIMES: Record<string, string> = {
   ANYHOST_NO_REPO_MS: String(NO_REPO_MS),
   ANYHOST_WAIT_HOLD_MS: String(WAIT_HOLD_MS),
   ANYHOST_TOLD_LANDS_MS: String(TOLD_LANDS_MS),
-  ANYHOST_GIT_MS: String(GIT_MS),
 }
 
 Object.assign(process.env, TIMES)

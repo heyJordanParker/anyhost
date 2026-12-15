@@ -2097,12 +2097,11 @@ export function rewriteProgress(capture: Capture): { readonly done: number; read
 type Checkout = { readonly repo: string; readonly folder: string; readonly isBare?: true }
 const REPO_KEPT_MS = 15 * 60_000
 const NO_REPO_KEPT_MS = Number(process.env['ANYHOST_NO_REPO_MS'] ?? 60_000)
-const GIT_MS = Number(process.env['ANYHOST_GIT_MS'] ?? 10_000)
 const checkouts = new Map<string, { until: number; readonly checkout: Promise<Checkout> }>()
 
 async function readCheckout(cwd: string): Promise<Checkout> {
   const git = async (...args: string[]): Promise<string> => {
-    const child = Bun.spawn(['git', '-C', cwd, ...args], { env: process.env, stdout: 'pipe', stderr: 'ignore', timeout: GIT_MS })
+    const child = Bun.spawn(['git', '-C', cwd, ...args], { env: process.env, stdout: 'pipe', stderr: 'ignore' })
     const output = await new Response(child.stdout).text()
     return (await child.exited) === 0 ? output.trim() : ''
   }
