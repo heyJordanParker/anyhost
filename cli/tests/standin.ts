@@ -75,20 +75,22 @@ function wait(faked: string, session: string, options: readonly string[]): Promi
   return new Promise((resolve) => {
     let held: Timer | undefined
     const watcher = watch(recordsFolder(), () => check())
-    const end = (code: number): void => {
+    const end = (code: number, why = ''): void => {
       if (code === 0) console.log(JSON.stringify(running(faked).find((found) => found.id === session) ?? { id: session }))
+      else console.error(`cmod sessions: session ${session} ${why}`)
       watcher.close()
       clearTimeout(held)
       clearTimeout(deadline)
       resolve(code)
     }
-    const deadline = timeoutMs === undefined ? undefined : setTimeout(() => end(1), timeoutMs)
+    const conditions = [...wanted].join(' or ')
+    const deadline = timeoutMs === undefined ? undefined : setTimeout(() => end(1, `did not reach ${conditions} within ${option.get('--timeout')}.`), timeoutMs)
     const check = (): void => {
       const state = running(faked).find((found) => found.id === session)?.process.status ?? 'ended'
       if (!wanted.has(state)) {
         clearTimeout(held)
         held = undefined
-        if (state === 'ended') end(1)
+        if (state === 'ended') end(1, `ended before it reached ${conditions}.`)
         return
       }
       if (state === 'ended' || heldMs === 0) end(0)

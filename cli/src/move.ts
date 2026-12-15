@@ -175,7 +175,7 @@ async function endOnceIdle(here: MoveHere, session: string, stopped: string): Pr
       continue
     }
     await releaseRun(here, running)
-    if ((await waitFor(session, ['ended', 'running', 'waiting']))?.process === undefined) return
+    if ((await waitFor(session, ['ended', 'running', 'waiting'])).process === undefined) return
   }
 }
 
@@ -207,7 +207,7 @@ async function pauseHere(here: MoveHere, session: string): Promise<boolean> {
   await mkdir(pausedFolder(), { recursive: true })
   await writeFile(pausedFile(session), '')
   await releaseRun(here, running)
-  if ((await waitFor(session, ['ended', 'running', 'waiting']))?.process === undefined) return true
+  if ((await waitFor(session, ['ended', 'running', 'waiting'])).process === undefined) return true
   unpause(session)
   return false
 }
@@ -452,7 +452,9 @@ async function startSession(capture: Capture, session: string, spec: StartSpec, 
 async function startIn(capture: Capture, cwd: string, prompt: string, task: Task | undefined, session: string): Promise<string> {
   const { relay, device } = capture
   await cmod(['sessions', 'start', ...(prompt === '' ? [] : [prompt]), ...(task?.title === undefined || task.title === '' ? [] : ['--title', task.title]), ...(task?.parent === undefined || task.parent === '' ? [] : ['--parent', task.parent]), ...(task?.model === undefined ? [] : ['--model', task.model]), ...(task?.effort === undefined ? [] : ['--effort', task.effort]), '--cwd', cwd, '--id', session], { deadlineMs: Infinity })
-  if (!(await waitFor(session, RUNS, { timeoutMs: RUNNING_MS }))) throw new Error(`cmod listed the new session ${session.slice(0, 8)} running on ${device.name} no ${RUNNING_MS / 1000} s after it started it.`)
+  await waitFor(session, RUNS, { timeoutMs: RUNNING_MS }).catch((error: unknown) => {
+    throw new Error(`cmod did not run the new session ${session.slice(0, 8)} on ${device.name} after it started it: ${messageOf(error)}`)
+  })
   await takeClaim(relay, session, { take: false })
   return session
 }
@@ -555,7 +557,9 @@ async function placeInTerminal(capture: Capture, session: string, here: MoveHere
 async function runHere(capture: Capture, session: string, here: MoveHere): Promise<string> {
   const { device } = capture
   await cmod(['sessions', 'open', session], { deadlineMs: Infinity })
-  if (!(await waitFor(session, RUNS, { timeoutMs: RUNNING_MS }))) throw new Error(`cmod listed the session ${session.slice(0, 8)} running on ${device.name} no ${RUNNING_MS / 1000} s after it opened it.`)
+  await waitFor(session, RUNS, { timeoutMs: RUNNING_MS }).catch((error: unknown) => {
+    throw new Error(`cmod did not run ${session.slice(0, 8)} on ${device.name} after it opened it: ${messageOf(error)}`)
+  })
   const runner = await here.runnerNow(session, RUNNING_MS)
   if (runner === undefined) throw new RunsOutside(capture, session)
   return runner

@@ -81,3 +81,13 @@ test('an open of a session a connected machine runs, as a click on a list read b
   expect(runsOn(worker.folder)).toEqual([])
   expect(laptop.claude.exitCode).toBeNull()
 }, 60_000)
+
+test('an open whose session cmod finds with no process right after it opened it fails with what cmod said', async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay)
+  writeFileSync(join(laptop.folder, 'unlisted'), '')
+
+  const opened = await postTo(laptop.socket, '/agents/open', { session: SESSION.slice(0, 8) })
+
+  expect(opened.body['message']).toBe(`cmod did not run ${SESSION.slice(0, 8)} on ${LAPTOP.name} after it opened it: cmod sessions: session ${SESSION} ended before it reached starting or ready or running or waiting.`)
+}, 60_000)
