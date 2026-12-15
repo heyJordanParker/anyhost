@@ -3,7 +3,7 @@ import type { Metadata } from '@cmodjs/core/records.js'
 import { expect } from 'bun:test'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
-import { compressHot, followSummary, FRAME_BYTES, journalOf, QUIET_MS, recordSummary, relistSessions, seal, sealQuiet, uploadSessions, writeIndex, type Capture } from '../src/capture.ts'
+import { checkoutOf, compressHot, followSummary, FRAME_BYTES, journalOf, QUIET_MS, recordSummary, relistSessions, seal, sealQuiet, uploadSessions, writeIndex, type Capture } from '../src/capture.ts'
 import { NOTHING_SHOWN } from '../src/activity.ts'
 import { HeldElsewhere, takeClaim } from '../src/claims.ts'
 import { devicesOf, type Device, type MachineRoots } from '../src/device.ts'
@@ -495,6 +495,18 @@ test("a transcript cut short, replaced or rewritten shows its own last reply, ne
   ]
 
   expect(said).toEqual(['Beta shipped, with a long note about the release that runs on.', 'Gamma shipped.', 'Omega shipped.', 'Omega shipped.', ''])
+})
+
+test.serial("a folder whose git never answers, as one macOS holds behind a privacy prompt, reads as no repository within GIT_MS, so the start's relist goes on", async () => {
+  const bin = temporaryFolder()
+  writeFileSync(join(bin, 'git'), '#!/bin/sh\nexec tail -f /dev/null\n', { mode: 0o755 })
+  const folder = join(temporaryFolder(), 'Downloads')
+  mkdirSync(folder)
+  const path = process.env['PATH']
+  process.env['PATH'] = `${bin}:${path}`
+  const read = checkoutOf(folder).finally(() => (process.env['PATH'] = path))
+
+  expect(await read).toEqual({ repo: '', folder: '' })
 })
 
 test("a session whose deleted folder never named a repository takes the one its parent folder's sessions name, once the program starts, unless they name two", async () => {
