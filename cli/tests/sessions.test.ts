@@ -444,6 +444,34 @@ test("a session stays in its repository's project after its checkout is renamed 
   expect(Object.fromEntries(index.map(({ id, repo }) => [id, repo]))).toEqual({ [renamed]: remote, [wandered]: remote, [inBare]: remote })
 })
 
+test("a session whose deleted folder never named a repository takes the one its parent folder's sessions name, once the program starts, unless they name two", async () => {
+  const relay = await memoryRelay()
+  const { roots, capture } = captureOn(mac, relay)
+  const code = join(roots.home, 'Developer')
+  const [design, deleted, blog, loose] = [join(code, 'dent', 'worktrees', 'design'), join(code, 'dent', 'worktrees', 'schema-b'), join(code, 'blog'), join(code, 'notes')]
+  for (const [folder, remote] of [[design, 'git@github.com:alice/dent.git'], [blog, 'git@github.com:alice/blog.git']] as const) {
+    mkdirSync(folder, { recursive: true })
+    Bun.spawnSync(['git', 'init', '-q', folder])
+    Bun.spawnSync(['git', '-C', folder, 'remote', 'add', 'origin', remote])
+  }
+  for (const folder of [deleted, loose]) mkdirSync(folder, { recursive: true })
+  const sessions = { design: crypto.randomUUID(), deleted: crypto.randomUUID(), blog: crypto.randomUUID(), loose: crypto.randomUUID() }
+  for (const [name, cwd] of [['design', design], ['deleted', deleted], ['blog', blog], ['loose', loose]] as const) {
+    const transcript = join(roots.home, '.claude', 'projects', '-work', `${sessions[name]}.jsonl`)
+    mkdirSync(dirname(transcript), { recursive: true })
+    writeFileSync(transcript, `{"type":"user","message":{"role":"user","content":"Ship it"},"cwd":${JSON.stringify(cwd)},"sessionId":"${sessions[name]}"}\n`)
+    await uploadFiles(capture, sessions[name], transcript)
+  }
+  for (const folder of [deleted, loose]) rmSync(folder, { recursive: true })
+
+  await relistSessions(capture)
+  await writeIndex(capture)
+
+  const index = JSON.parse(new TextDecoder().decode(await relay.read(`sessions/${mac.id}/index.json`))) as { id: string; repo: string }[]
+  const repos = Object.fromEntries(index.map(({ id, repo }) => [id, repo]))
+  expect([repos[sessions.design], repos[sessions.deleted], repos[sessions.blog], repos[sessions.loose]]).toEqual(['git@github.com:alice/dent.git', 'git@github.com:alice/dent.git', 'git@github.com:alice/blog.git', ''])
+})
+
 test('resume puts a repository this machine lacks beside the checkouts it has, or in the checkouts folder the person chose', async () => {
   const relay = await memoryRelay()
   const session = '55555555-0000-4000-8000-000000000005'

@@ -4,7 +4,7 @@ import { appendFile, mkdir, mkdtemp, open, readdir, rename, rm, stat, writeFile 
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import type * as Protocol from '../../relay/protocol.ts'
-import { basesOf, checkoutOf, checkoutOfEntry, continueJournal, isCodePart, journalIn, journalOf, linesOf, recordForkStarts, recordSource, recordSummary, saveFile, sha256, stopJournal, tailOf, workingFolderOf, writeIndex, type Capture, type FileState, type IndexedSession, type RecordHeader } from './capture.ts'
+import { basesOf, checkoutOf, repoSlug, sameRepo, checkoutOfEntry, continueJournal, isCodePart, journalIn, journalOf, linesOf, recordForkStarts, recordSource, recordSummary, saveFile, sha256, stopJournal, tailOf, workingFolderOf, writeIndex, type Capture, type FileState, type IndexedSession, type RecordHeader } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim } from './claims.ts'
 import { cloneRemote } from './code.ts'
 import { boardData, cmod, cmodPath, dataFolders, devicesOf, runningHere, type MachineRoots } from './device.ts'
@@ -17,14 +17,6 @@ const SUMMARIZED = 'summarized.jsonl'
 const SUMMARIZED_FOLDER = 'summarized'
 const VIEW_PIECE_BYTES = 4 * 2 ** 20
 
-export const repoSlug = (remote: string): string =>
-  remote
-    .trim()
-    .replace(/\.git$/, '')
-    .replace(/^[a-z+]+:\/\/(?:[^@/]+@)?/, '')
-    .replace(/^[^@/]+@([^:/]+):/, '$1/')
-
-const sameRepo = (a: string, b: string): boolean => repoSlug(a).toLowerCase() === repoSlug(b).toLowerCase()
 
 const isFolder = (path: string): Promise<boolean> => stat(path).then((found) => found.isDirectory(), () => false)
 

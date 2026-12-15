@@ -2123,6 +2123,15 @@ async function readCheckout(cwd: string): Promise<Checkout> {
   return { repo, folder: prefix.replace(/\/$/, ''), ...(bare === 'true' ? { isBare: true } : {}) }
 }
 
+export const repoSlug = (remote: string): string =>
+  remote
+    .trim()
+    .replace(/\.git$/, '')
+    .replace(/^[a-z+]+:\/\/(?:[^@/]+@)?/, '')
+    .replace(/^[^@/]+@([^:/]+):/, '$1/')
+
+export const sameRepo = (a: string, b: string): boolean => repoSlug(a).toLowerCase() === repoSlug(b).toLowerCase()
+
 const lastCheckout = (row: Pick<SessionRow, 'cwd' | 'repo' | 'repo_folder'> | null, cwd: string, found: Checkout, summarized = ''): Checkout =>
   found.repo !== '' || summarized !== '' || row === null || row.repo === '' ? found : { repo: row.repo, folder: cwd === row.cwd ? row.repo_folder : '' }
 
@@ -2329,7 +2338,31 @@ export async function relistSessions(capture: Capture): Promise<number> {
     db.query('update sessions set titled = ? where id = ?').run(SUMMARY_RULES, id)
     if (row === undefined || db.query<Pick<SessionRow, 'last_said'>, [string]>('select last_said from sessions where id = ?').get(id)?.last_said !== '') relisted += 1
   }
+  await inheritRepositories(capture)
   return relisted
+}
+
+const reposUnder = (db: Database, folder: string): string[] =>
+  db
+    .query<Pick<SessionRow, 'repo'>, [string, string]>("select distinct repo from sessions where repo != '' and (cwd = ? or cwd like ? escape '\\')")
+    .all(folder, `${folder.replace(/[\\%_]/g, (special) => `\\${special}`)}/%`)
+    .map(({ repo }) => repo)
+
+function repoNear(db: Database, cwd: string): string {
+  for (let folder = cwd; folder !== dirname(folder); folder = dirname(folder)) {
+    const [repo = '', ...others] = reposUnder(db, folder)
+    if (repo !== '') return others.every((other) => sameRepo(other, repo)) ? repo : ''
+  }
+  return ''
+}
+
+async function inheritRepositories(capture: Pick<Capture, 'db' | 'roots'>): Promise<void> {
+  const { db, roots } = capture
+  for (const { id, cwd } of db.query<Pick<SessionRow, 'id' | 'cwd'>, []>("select id, cwd from sessions where repo = '' and cwd != ''").all()) {
+    if (isTemporary(cwd, roots) || (await stat(cwd).then(() => true, () => false))) continue
+    const repo = repoNear(db, cwd)
+    if (repo !== '') db.query("update sessions set repo = ?, repo_folder = '' where id = ? and repo = ''").run(repo, id)
+  }
 }
 
 const SUMMARY_END_BYTES = 1 << 20
