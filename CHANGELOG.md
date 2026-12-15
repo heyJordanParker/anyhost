@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.34] - 2026-12-15
+
+### Fixed
+- Rows that showed a command as their last line from before 0.19.33 show the agent's last reply.
+
 ## [0.19.33] - 2026-12-15
 
 ### Fixed
