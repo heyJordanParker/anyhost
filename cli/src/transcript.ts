@@ -13,7 +13,6 @@ export type Summary = {
   readonly titleRank: number
   readonly firstPrompt: string
   readonly cwd: string
-  readonly repo: string
   readonly entrypoint: string
   readonly lastSaid: string
   readonly lastActivity: string
@@ -21,7 +20,7 @@ export type Summary = {
   readonly source: string
   readonly metadata: string
 }
-export const UNSUMMARIZED: Summary = { title: '', titleRank: 0, firstPrompt: '', cwd: '', repo: '', entrypoint: '', lastSaid: '', lastActivity: '', lastPromptAt: '', source: '', metadata: '' }
+export const UNSUMMARIZED: Summary = { title: '', titleRank: 0, firstPrompt: '', cwd: '', entrypoint: '', lastSaid: '', lastActivity: '', lastPromptAt: '', source: '', metadata: '' }
 
 export type Owner =
   | { readonly session: string; readonly tool: Tool; readonly isTranscript: boolean }
@@ -385,7 +384,6 @@ const MARKS = {
 } as const
 const CWD_MARK = marks('"cwd":"')
 const FORK_MARK = marks(FORKED_FROM)
-const META_MARK = marks('"type":"session_meta"')
 const TITLE_RANKS = [...new Set(Object.values(TITLES).map(([, rank]) => rank))].sort((a, b) => b - a)
 
 function titleOf(view: Buffer, atLeast: number): { readonly title: string; readonly titleRank: number } | undefined {
@@ -406,12 +404,10 @@ export function summarize(summary: Summary, text: Uint8Array | string, tool: Too
   const mark = tool === 'mod' ? MARKS.claude : MARKS[tool]
   const firstPrompt = summary.firstPrompt || (firstLineOf(view, mark.prompt, (line) => oneLine(promptOf(line, tool) ?? '') || undefined) ?? '')
   const promptAt = (line: string): string | undefined => (promptOf(line, tool) === undefined ? undefined : (JSON.parse(line) as { timestamp?: string }).timestamp)
-  const repoOf = (line: string): string | undefined => (JSON.parse(line) as { payload?: { git?: { repository_url?: string } } }).payload?.git?.repository_url
   return {
     ...(titleOf(view, summary.titleRank) ?? { title: summary.title, titleRank: summary.titleRank }),
     firstPrompt,
     cwd: lastLineOf(view, CWD_MARK, (line) => cwdOf(line, tool)) ?? summary.cwd,
-    repo: (tool === 'codex' ? lastLineOf(view, META_MARK, repoOf) : undefined) ?? summary.repo,
     entrypoint: lastLineOf(view, mark.entrypoint, (line) => entrypointOf(line, tool)) ?? summary.entrypoint,
     lastSaid: lastLineOf(view, mark.said, (line) => lastSaidOf(line, tool)) ?? summary.lastSaid,
     lastActivity: lastLineOf(view, mark.message, (line) => messageAtOf(line, tool)) ?? summary.lastActivity,

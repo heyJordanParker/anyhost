@@ -3,7 +3,7 @@ import { test } from './test.ts'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
-import { hookOn, isIndexed, killMachine, LAPTOP, logOf, machineFor, postTo, runningOn, runsOn, script, serveOn, SESSION, tripOn, WORKER, workerOn } from './program.ts'
+import { cmodServeOf, hookOn, isIndexed, killMachine, LAPTOP, logOf, machineFor, postTo, runningOn, runsOn, script, serveOn, SESSION, tripOn, withCmod, WORKER, workerOn } from './program.ts'
 
 test("an open runs Claude Code through cmod, resumed in the folder it last ran in, with no anyhost process in between, and its tab carries none of anyhost's cmod identity", async () => {
   const relay = await memoryRelay()
@@ -32,12 +32,14 @@ test("a sleeping session whose row in anyhost.db names its worktree shows in tha
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   herdrAppOn(laptop.folder)
-  await serveOn(laptop.env)
+  const cmod = cmodServeOf(laptop)
+  await serveOn(withCmod(laptop.env))
   await until(() => relay.isConnected(LAPTOP.id), 'the machine connecting')
   const checkout = tripOn(laptop)
   const fix = `${checkout}-fix`
   Bun.spawnSync(['git', '-C', checkout, 'worktree', 'add', '-b', 'fix', fix], { stdout: 'ignore', stderr: 'ignore' })
   const cwd = join(fix, 'plans')
+  cmod.keys.set(cwd, { repository: 'example.com/ada/trip', repositoryUrl: 'git@example.com:ada/trip.git' })
   const transcript = join(laptop.env['HOME'] ?? '', '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${SESSION}.jsonl`)
   mkdirSync(join(transcript, '..'), { recursive: true })
   writeFileSync(transcript, `{"type":"user","cwd":"${cwd}","sessionId":"${SESSION}","message":{"role":"user","content":"Plan the trip"}}\n`)

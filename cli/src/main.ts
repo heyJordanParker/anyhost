@@ -4,7 +4,7 @@ import { join as joinPath, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import plugin from '../../.claude-plugin/plugin.json'
 import type * as Protocol from '../../relay/protocol.ts'
-import { openCapture, repoSlug, type Capture } from './capture.ts'
+import { openCapture, type Capture } from './capture.ts'
 import { connectCloudflare, join, type Connecting, type Progress } from './connect.ts'
 import { callerSession, cmodDevice, deviceFromEnvironment, devicesOf, forgetRelayLogin, inviteMachine, machinesOf, otherMachine, personOptions, relayToken, relayUrl, removeMachine, rootsHere, stateFolder } from './device.ts'
 import { doctor } from './doctor.ts'
@@ -96,7 +96,7 @@ function table(sessions: readonly ListedSession[]): string {
     session.machine,
     session.holder || '-',
     minute(session.lastActivity),
-    session.repo === '' ? '-' : repoSlug(session.repo).split('/').slice(-2).join('/'),
+    session.repo === '' ? '-' : session.repo.split('/').slice(-2).join('/'),
     cut(session.cwd.startsWith(home) ? `~${session.cwd.slice(home.length)}` : session.cwd, 40),
     cut(session.title || '-', 40),
     cut(session.firstPrompt || '-', 60),

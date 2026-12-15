@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { AgentStatus, Delivered, DeviceRef, Mail, Mailed, Message, Offline, Routed } from '../../relay/protocol.ts'
 import { shownFrom, statusOf, WAIT_HOLD_MS, type Shown } from './activity.ts'
-import { captureAgainFrom, chainOf, changedFiles, checkoutOf, checkoutOfEntry, holdHere, journalIn, journalOf, parentHere, recordSummaryFrom, sealJournal, startCode, stopJournal, uploadedSizeOf, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
+import { captureAgainFrom, chainOf, changedFiles, checkoutFolderOf, checkoutOfEntry, holdHere, journalIn, journalOf, parentHere, recordSummaryFrom, sealJournal, startCode, stopJournal, uploadedSizeOf, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim, type Placement } from './claims.ts'
 import { run } from './claude.ts'
 import { cmod, cmodPath, devicesOf, endSession, otherMachine, stateFolder, waitFor, type Running } from './device.ts'
@@ -51,7 +51,7 @@ type Asked = Extract<Routed, { readonly t: keyof typeof ANSWER }>
 type AnswerTo<A extends Asked> = Extract<Delivered, { readonly t: (typeof ANSWER)[A['t']] }> | Offline
 
 type MoveSpec = { readonly kind: 'move' }
-type StartSpec = { readonly kind: 'start'; readonly from: DeviceRef; readonly repo: string; readonly branch: string; readonly folder: string; readonly prompt: string; readonly task?: Task }
+type StartSpec = { readonly kind: 'start'; readonly from: DeviceRef; readonly repo: string; readonly repoUrl?: string; readonly branch: string; readonly folder: string; readonly prompt: string; readonly task?: Task }
 export type Task = { readonly parent?: string; readonly title?: string; readonly model?: string; readonly effort?: string }
 type Spec = MoveSpec | StartSpec
 const specOf = ({ spec }: Placement): Spec | undefined => spec as Spec | undefined
@@ -404,9 +404,10 @@ export async function startNew(capture: Capture, machine: string, cwd: string, p
   if (machine === '' || machine === device.name) return await startIn(capture, cwd, prompt, task, session)
   const target = await otherMachine(relay, device, machine, 'Run claude here.')
   if (!target.connected) throw new Error(`${machine} is offline, so no session starts there.`)
-  const { repo, folder: inside } = await checkoutOf(cwd)
-  const branch = repo === '' ? '' : (await run(['git', '-C', cwd, 'branch', '--show-current'])).trim()
-  const spec: StartSpec = { kind: 'start', from: { id: device.id, name: device.name }, repo, branch, folder: repo === '' ? cwd : inside, prompt, ...(task === undefined ? {} : { task }) }
+  const found = await capture.repositoryOf(cwd)
+  const branch = found === undefined ? '' : (await run(['git', '-C', cwd, 'branch', '--show-current'])).trim()
+  const where = found === undefined ? { repo: '', folder: cwd } : { repo: found.repository, repoUrl: found.repositoryUrl, folder: checkoutFolderOf(cwd, capture.roots.home) }
+  const spec: StartSpec = { kind: 'start', from: { id: device.id, name: device.name }, ...where, branch, prompt, ...(task === undefined ? {} : { task }) }
   return await new Promise<string>((resolve, reject) => {
     const stop = (): void => {
       here.placed.delete(placed)
@@ -440,7 +441,7 @@ async function startSession(capture: Capture, session: string, spec: StartSpec, 
   if ((await runningOf(here, session)) !== undefined) return
   const writer = (await devicesOf(relay)).get(spec.from.id)?.roots
   if (writer === undefined) throw new Error(`the relay knows no machine ${spec.from.name}`)
-  const place = spec.repo === '' ? { repo: '', repoFolder: '', cwd: spec.folder } : { repo: spec.repo, repoFolder: spec.folder, cwd: '' }
+  const place = spec.repo === '' ? { repo: '', repoFolder: '', cwd: spec.folder } : { repo: spec.repo, ...(spec.repoUrl === undefined ? {} : { repoUrl: spec.repoUrl }), repoFolder: spec.folder, cwd: '' }
   const cwd = await localFolder(capture, place, writer, here.checkouts)
   await cloneMissing(place, cwd, roots.home, spec.branch)
   await mkdir(cwd, { recursive: true })
@@ -712,7 +713,7 @@ async function placeOnScreen(terminal: string, session: string, place: Place, sp
 
 async function spaceHere(capture: Capture, session: string, cwd: string): Promise<string> {
   const row = capture.db.query<{ cwd: string; repo: string; repo_folder: string }, [string]>('select cwd, repo, repo_folder from sessions where id = ?').get(session)
-  const { repo, folder } = row?.cwd === cwd ? { repo: row.repo, folder: row.repo_folder } : await checkoutOf(cwd)
+  const { repo, folder } = row?.cwd === cwd ? { repo: row.repo, folder: row.repo_folder } : { repo: (await capture.repositoryOf(cwd))?.repository ?? '', folder: checkoutFolderOf(cwd, capture.roots.home) }
   return spaceOf(repo === '' ? '' : checkoutOfEntry({ cwd, repo, repoFolder: folder }, ''))
 }
 
