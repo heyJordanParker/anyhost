@@ -2,7 +2,7 @@ import { Background, PathBuilder, View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { agents, appHome, closeOverlay, exec, focused, hc, home, keys, layout, machines, nextCommand, notify, openOverlay, panes, pickFolder, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, updates, window, writeTextFile } from "herdr";
 import { createHash } from "crypto";
-import { programsUnder, SESSION_LABEL, subagentTerminals } from "./lists.js";
+import { movedTo, orderDropOf, pinDropOf, programsUnder, SESSION_LABEL, subagentTerminals } from "./lists.js";
 import { WebSocket } from "websocket";
 import { preferenceChange, withPreference } from "./preferences.js";
 
@@ -405,11 +405,6 @@ const setFilter = (change) => {
   const before = filterOf();
   setShared(FILTER, { ...before, ...("project" in change && change.project !== before.project ? { worktree: null } : {}), ...change });
 };
-const movedTo = (list, from, to) => {
-  if (from < 0 || to < 0 || from === to || from >= list.length) return list;
-  const rest = list.filter((_, at) => at !== from);
-  return [...rest.slice(0, to), list[from], ...rest.slice(to)];
-};
 const rovedTo = ({ keystroke }, at, count, { loop = false, letters = false } = {}) => {
   if (count === 0) return null;
   if (keystroke === "home") return 0;
@@ -428,8 +423,8 @@ const startsOf = (sizes, gap) => {
     return at;
   });
 };
-const landingOf = (sizes, from, shift, gap) => {
-  const centers = startsOf(sizes, gap).map((start, at) => start + sizes[at] / 2);
+const landingOf = (sizes, from, shift, gap, starts = startsOf(sizes, gap)) => {
+  const centers = starts.map((start, at) => start + sizes[at] / 2);
   const dragged = centers[from] + shift;
   return centers.reduce((closest, center, at) => (Math.abs(center - dragged) < Math.abs(centers[closest] - dragged) ? at : closest), from);
 };
@@ -461,7 +456,7 @@ class Drag {
 
   get target() {
     if (!this.isMoving || this.isOutside || this.from < 0) return this.from;
-    return landingOf(this.sortable.sizes, this.from, this.shift, this.sortable.gap);
+    return landingOf(this.sortable.sizes, this.from, this.shift, this.sortable.gap, this.sortable.starts);
   }
 
   moveTo(at) {
@@ -560,7 +555,6 @@ const queueMove = (key, now, items, before, op) => {
   enqueue({ changes: { [key]: { move: { items, before } } }, run: [{ args: ["organize", JSON.stringify([op])] }] });
   return true;
 };
-const neighbourAfter = (order, key) => order[order.indexOf(key) + 1] ?? null;
 const pinsInOrder = () => orderIn("pins", (shared(PULSE)?.pinned ?? []).map((p) => p.key));
 const endTabDrag = (isDropped) => {
   const drag = shared(DRAG_TAB);
@@ -1080,9 +1074,11 @@ export default class Anyhost extends View {
     this.redrawAll(cx);
   }
 
-  pinSortable() {
-    const ids = (this.frozen?.sections ?? this.shown?.sectionKeys)?.pinned ?? [];
-    return { ids, sizes: ids.map((key) => this.drawnLayout?.get(key)?.height ?? CARD_HEIGHT), gap: 1, axis: "y" };
+  pinSortable(pinning = null) {
+    const ids = [...((this.frozen?.sections ?? this.shown?.sectionKeys)?.pinned ?? []), ...(pinning === null ? [] : [pinning])];
+    const placed = ids.map((key) => this.drawnLayout?.get(key));
+    const sizes = placed.map((at) => at?.height ?? CARD_HEIGHT);
+    return { ids, sizes, gap: 1, axis: "y", ...(placed.every(Boolean) ? { starts: placed.map((at) => at.y) } : {}) };
   }
 
   moveCursor(cx, key) {
@@ -1113,7 +1109,9 @@ export default class Anyhost extends View {
     this.pressed = null;
     if (!drag?.isMoving) return;
     this.dropped = drag.id;
-    if (drag.sortable && drag.target !== drag.from) this.movePins(cx, [drag.id], neighbourAfter(drag.sorted(), drag.id));
+    const plan = drag.sortable && drag.target !== drag.from ? pinDropOf(drag.sortable.ids, drag.id, drag.target, drag.isPinned) : null;
+    if (plan?.pin) this.pinBefore(cx, drag.id, plan.before);
+    else if (plan) this.movePins(cx, plan.sessions, plan.before);
     this.redrawAll(cx);
   }
 
@@ -2176,6 +2174,11 @@ export default class Anyhost extends View {
 
   markRead(cx, r, failed = "anyhost could not mark it read") {
     this.visit(cx, r, new Date(Math.max(Date.now(), Date.parse(r.at) || 0)).toISOString(), failed);
+  }
+
+  pinBefore(cx, key, before) {
+    const op = { op: "movePins", sessions: [key], before };
+    this.change(cx, { [key]: { pinned: new Date().toISOString(), settled: false, snoozedUntil: "" }, pins: { move: { items: [key], before } } }, [["pin", key], ["organize", JSON.stringify([op])]], "anyhost could not pin it");
   }
 
   togglePin(cx, r) {
@@ -3309,7 +3312,8 @@ export default class Anyhost extends View {
 
   frame(t, r, isShown) {
     const isReordered = r.section === "pinned" && this.found === null;
-    const canDrag = isReordered || Boolean(r.address);
+    const isPinnable = r.section === "active" && this.found === null;
+    const canDrag = isReordered || isPinnable || Boolean(r.address);
     const isDragged = this.pressed?.isMoving === true && this.pressed.id === r.key;
     return v_flex()
       .id(`ah-${r.key}`)
@@ -3327,7 +3331,7 @@ export default class Anyhost extends View {
       .when(canDrag, (el) =>
         el.on_mouse_down("left", (e) => {
           this.dropped = null;
-          this.pressed = new Drag(r.key, e.position, { address: r.address, title: r.title, sortable: isReordered ? this.pinSortable() : null });
+          this.pressed = new Drag(r.key, e.position, { address: r.address, title: r.title, isPinned: isReordered, sortable: isReordered ? this.pinSortable() : isPinnable ? this.pinSortable(r.key) : null });
         }),
       )
       .on_click(() => {
@@ -3911,24 +3915,24 @@ export default class Anyhost extends View {
     return { ids, sizes: ids.map(() => UI.height.control), gap: 1, axis: "y" };
   }
 
-  reorderProjects(order, project) {
+  reorderProjects(order) {
     this.order = order;
-    const before = order.slice(order.indexOf(project) + 1).find((key) => key !== NONE) ?? null;
-    queueMove("order", orderIn("order", this.projectsView?.pulse.projectOrder ?? []), [project], before, { op: "moveProjects", projects: [project], before });
+    const { items, before } = orderDropOf(order, NONE);
+    queueMove("order", orderIn("order", this.projectsView?.pulse.projectOrder ?? []), items, before, { op: "moveProjects", projects: items, before });
   }
 
-  reorderWorktrees(key, order, id) {
+  reorderWorktrees(key, order) {
     const p = this.projectsView?.pulse.projects.find((each) => each.key === key);
-    const before = neighbourAfter(order, id);
-    if (p) queueMove(`worktrees:${key}`, orderIn(`worktrees:${key}`, p.worktrees.map(worktreeIdOf)), [id], before, { op: "moveWorktrees", project: key, worktrees: [worktreeOf(id)], before: before === null ? null : worktreeOf(before) });
+    const { items, before } = orderDropOf(order, NONE);
+    if (p) queueMove(`worktrees:${key}`, orderIn(`worktrees:${key}`, p.worktrees.map(worktreeIdOf)), items, before, { op: "moveWorktrees", project: key, worktrees: items.map(worktreeOf), before });
   }
 
   moveEntry(cx, entry, step) {
     const ids = entry.worktree ? this.worktreesShown(entry.project).map(worktreeIdOf) : this.entries.filter((each) => !each.worktree).map((each) => each.id);
     const at = ids.indexOf(entry.worktree ? worktreeIdOf(entry.worktree) : entry.id);
     if (at < 0 || entry.id === NONE || ids[at + step] === undefined || ids[at + step] === NONE) return;
-    if (entry.worktree) this.reorderWorktrees(entry.project.key, movedTo(ids, at, at + step), ids[at]);
-    else this.reorderProjects(movedTo(ids, at, at + step), ids[at]);
+    if (entry.worktree) this.reorderWorktrees(entry.project.key, movedTo(ids, at, at + step));
+    else this.reorderProjects(movedTo(ids, at, at + step));
     this.refreshProjects();
     this.placeParts(cx);
     const shown = this.entries.findIndex((each) => each.id === entry.id);
@@ -4104,8 +4108,8 @@ export default class Anyhost extends View {
     if (!drag?.isMoving) return;
     this.dropped = drag.id;
     if (drag.target !== drag.from) {
-      if (drag.project === undefined) this.reorderProjects(drag.sorted(), drag.id);
-      else this.reorderWorktrees(drag.project, drag.sorted(), drag.id);
+      if (drag.project === undefined) this.reorderProjects(drag.sorted());
+      else this.reorderWorktrees(drag.project, drag.sorted());
       this.refreshProjects();
       this.placeParts(cx);
     }
