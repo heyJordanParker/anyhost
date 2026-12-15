@@ -18,6 +18,6 @@
     "src"
   ],
   "dependencies": {
-    "@cmodjs/core": "^20.21.12"
+    "@cmodjs/core": "^20.21.13"
   }
 }
