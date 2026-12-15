@@ -132,6 +132,7 @@ async function folderRepository(folder: string): Promise<Repository> {
 const SHARED_FOLDERS = [homedir(), '/tmp', '/var/tmp', tmpdir()]
 
 async function repositoryOf(folder: string): Promise<Repository | undefined> {
+  if (textOf((await run({ cwd: folder, env: {} }, ['rev-parse', '--is-bare-repository'])).out).trim() === 'true') return undefined
   const found = await openRepository(folder, 'repo')
   if (found !== undefined) return found
   const real = await realpath(folder)

@@ -374,3 +374,12 @@ test('an open of a repository this machine lacks clones it at its branch as the 
   expect(sh(target, ['rev-parse', 'HEAD'])).toBe(sh(later, ['rev-parse', 'HEAD']))
   expect(sh(target, ['status', '--porcelain'])).toBe('')
 })
+
+test("a session in a bare repository's folder, as a checkout's root that holds only its worktrees, keeps no code and fails nothing", async () => {
+  const root = join(temporaryFolder(), 'dent')
+  write(join(root, 'notes.md'), '# notes\n')
+  sh(root, ['init', '-q'])
+  sh(root, ['config', 'core.bare', 'true'])
+
+  expect(await captureCode(root, SESSION)).toBeUndefined()
+})
