@@ -3,15 +3,18 @@ import { test } from './test.ts'
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
-import { anyhostOn, programRun, killMachine, LAPTOP, logOf, machineFor, runsOn, serveOn, spawnForTest, startedOn, tripOn, WORKER, workerOn } from './program.ts'
+import { anyhostOn, cmodServeOf, programRun, killMachine, LAPTOP, logOf, machineFor, runsOn, serveOn, spawnForTest, startedOn, tripOn, withCmod, WORKER, workerOn } from './program.ts'
 
 test('anyhost new starts a session on the worker in a terminal of herdr-core in its clone of the same repository, as the machine the session wants', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   const worker = await workerOn(relay)
-  await serveOn(laptop.env)
+  const cmod = cmodServeOf(laptop)
+  await serveOn(withCmod(laptop.env))
   await until(() => relay.isConnected(LAPTOP.id), 'the laptop connecting')
   const checkout = tripOn(laptop)
+  const origin = new TextDecoder().decode(Bun.spawnSync(['git', '-C', checkout, 'config', '--get', 'remote.origin.url']).stdout).trim()
+  cmod.keys.set(join(checkout, 'plans'), { repository: 'example.com/ada/trip', repositoryUrl: origin })
 
   const { code, out } = await anyhostOn(laptop.env, ['new', WORKER.name, join(checkout, 'plans')])
 

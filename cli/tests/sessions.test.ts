@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite'
 import type { Metadata } from '@cmodjs/core/records.js'
 import { expect } from 'bun:test'
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { compressHot, followSummary, FRAME_BYTES, journalOf, QUIET_MS, recordSummary, relistSessions, seal, sealQuiet, uploadSessions, writeIndex, type Capture } from '../src/capture.ts'
 import { NOTHING_SHOWN } from '../src/activity.ts'
@@ -15,8 +15,8 @@ import { movedTo, orderDropOf, pinDropOf } from '../../herdr/anyhost/lists.js'
 import { copyT3Marks } from '../src/t3.ts'
 import { SUMMARY_RULES } from '../src/transcript.ts'
 import { test } from './test.ts'
-import { failTest, memoryRelay, until, type MemoryRelay } from './memory.ts'
-import { captureOn, SESSION, temporaryFolder, uploadFiles } from './program.ts'
+import { failTest, memoryRelay, noCode, until, type MemoryRelay } from './memory.ts'
+import { captureOn, cmodNames, SESSION, temporaryFolder, uploadFiles } from './program.ts'
 
 const mac: Device = { id: 'device-mac', name: 'mac', os: 'darwin', arch: 'arm64' }
 const server: Device = { id: 'device-server', name: 'server', os: 'linux', arch: 'x64' }
@@ -434,35 +434,37 @@ test('a plan and a task the session deleted stay gone after a restore, also on a
   expect([existsSync(third.task), existsSync(third.plan), existsSync(third.transcript)]).toEqual([false, false, true])
 })
 
-test("a session stays in its repository's project after its checkout is renamed and after its folder leaves the repository, and a session in a bare repository's folder joins that repository's project", async () => {
+test("a session lists under the repository cmod names for its folder, with the folder it ran in inside that checkout, and keeps it once its folder names none", async () => {
   const relay = await memoryRelay()
-  const { roots, capture } = captureOn(mac, relay)
   const code = temporaryFolder()
-  const remote = 'git@github.com:alice/dent.git'
-  const [checkout, bare, shell] = [join(code, 'creator-income-blueprint'), join(code, 'dent'), join(code, 'shell')]
-  for (const folder of [checkout, bare]) {
-    mkdirSync(join(folder, 'app'), { recursive: true })
-    Bun.spawnSync(['git', 'init', '-q', folder])
-    Bun.spawnSync(['git', '-C', folder, 'remote', 'add', 'origin', remote])
-  }
-  Bun.spawnSync(['git', '-C', bare, 'config', 'core.bare', 'true'])
-  mkdirSync(shell)
-  const [renamed, wandered, inBare] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
+  const [checkout, blog, shell] = [join(code, 'dent'), join(code, 'blog'), join(code, 'shell')]
+  for (const folder of [join(checkout, '.git'), join(checkout, 'app'), join(blog, '.git'), shell]) mkdirSync(folder, { recursive: true })
+  const named = new Map([[checkout, 'github.com/alice/dent'], [join(checkout, 'app'), 'github.com/alice/dent'], [blog, 'github.com/alice/blog']])
+  const { roots, capture } = captureOn(mac, relay, undefined, undefined, noCode, undefined, cmodNames(named))
+  const [wandered, inBlog] = [crypto.randomUUID(), crypto.randomUUID()]
   const say = async (session: string, cwd: string): Promise<void> => {
     const transcript = join(roots.home, '.claude', 'projects', '-work', `${session}.jsonl`)
     mkdirSync(dirname(transcript), { recursive: true })
     appendFileSync(transcript, `{"type":"user","message":{"role":"user","content":"Ship it"},"cwd":${JSON.stringify(cwd)},"sessionId":"${session}"}\n`)
     await uploadFiles(capture, session, transcript)
+    await writeIndex(capture)
   }
-  for (const [session, cwd] of [[renamed, checkout], [wandered, checkout], [inBare, bare]] as const) await say(session, cwd)
+  const listed = async (session: string): Promise<unknown> => {
+    const index = JSON.parse(new TextDecoder().decode(await relay.read(`sessions/${mac.id}/index.json`))) as { id: string; repo: string; repoUrl?: string; repoFolder: string }[]
+    const { repo, repoUrl, repoFolder } = index.find(({ id }) => id === session) ?? {}
+    return { repo, repoUrl, repoFolder }
+  }
 
-  renameSync(checkout, join(code, 'renamed'))
-  await say(renamed, join(checkout, 'app'))
+  await say(wandered, join(checkout, 'app'))
+  await say(inBlog, blog)
+  const inApp = await listed(wandered)
   await say(wandered, shell)
-  await writeIndex(capture)
 
-  const index = JSON.parse(new TextDecoder().decode(await relay.read(`sessions/${mac.id}/index.json`))) as { id: string; repo: string }[]
-  expect(Object.fromEntries(index.map(({ id, repo }) => [id, repo]))).toEqual({ [renamed]: remote, [wandered]: remote, [inBare]: remote })
+  expect([inApp, await listed(wandered), await listed(inBlog)]).toEqual([
+    { repo: 'github.com/alice/dent', repoUrl: 'git@github.com:alice/dent.git', repoFolder: 'app' },
+    { repo: 'github.com/alice/dent', repoUrl: 'git@github.com:alice/dent.git', repoFolder: '' },
+    { repo: 'github.com/alice/blog', repoUrl: 'git@github.com:alice/blog.git', repoFolder: '' },
+  ])
 })
 
 test("a transcript cut short, replaced or rewritten shows its own last reply, never one the file held before, and a subagent's reply leaves its row", async () => {
@@ -497,34 +499,6 @@ test("a transcript cut short, replaced or rewritten shows its own last reply, ne
   expect(said).toEqual(['Beta shipped, with a long note about the release that runs on.', 'Gamma shipped.', 'Omega shipped.', 'Omega shipped.', ''])
 })
 
-test("a session whose deleted folder never named a repository takes the one its parent folder's sessions name, once the program starts, unless they name two", async () => {
-  const relay = await memoryRelay()
-  const { roots, capture } = captureOn(mac, relay)
-  const code = join(roots.home, 'Developer')
-  const [design, deleted, blog, loose] = [join(code, 'dent', 'worktrees', 'design'), join(code, 'dent', 'worktrees', 'schema-b'), join(code, 'blog'), join(code, 'notes')]
-  for (const [folder, remote] of [[design, 'git@github.com:alice/dent.git'], [blog, 'git@github.com:alice/blog.git']] as const) {
-    mkdirSync(folder, { recursive: true })
-    Bun.spawnSync(['git', 'init', '-q', folder])
-    Bun.spawnSync(['git', '-C', folder, 'remote', 'add', 'origin', remote])
-  }
-  for (const folder of [deleted, loose]) mkdirSync(folder, { recursive: true })
-  const sessions = { design: crypto.randomUUID(), deleted: crypto.randomUUID(), blog: crypto.randomUUID(), loose: crypto.randomUUID() }
-  for (const [name, cwd] of [['design', design], ['deleted', deleted], ['blog', blog], ['loose', loose]] as const) {
-    const transcript = join(roots.home, '.claude', 'projects', '-work', `${sessions[name]}.jsonl`)
-    mkdirSync(dirname(transcript), { recursive: true })
-    writeFileSync(transcript, `{"type":"user","message":{"role":"user","content":"Ship it"},"cwd":${JSON.stringify(cwd)},"sessionId":"${sessions[name]}"}\n`)
-    await uploadFiles(capture, sessions[name], transcript)
-  }
-  for (const folder of [deleted, loose]) rmSync(folder, { recursive: true })
-
-  await relistSessions(capture)
-  await writeIndex(capture)
-
-  const index = JSON.parse(new TextDecoder().decode(await relay.read(`sessions/${mac.id}/index.json`))) as { id: string; repo: string }[]
-  const repos = Object.fromEntries(index.map(({ id, repo }) => [id, repo]))
-  expect([repos[sessions.design], repos[sessions.deleted], repos[sessions.blog], repos[sessions.loose]]).toEqual(['git@github.com:alice/dent.git', 'git@github.com:alice/dent.git', 'git@github.com:alice/blog.git', ''])
-})
-
 test('resume puts a repository this machine lacks beside the checkouts it has, or in the checkouts folder the person chose', async () => {
   const relay = await memoryRelay()
   const session = '55555555-0000-4000-8000-000000000005'
@@ -538,58 +512,46 @@ test('resume puts a repository this machine lacks beside the checkouts it has, o
   await writer.codeRuns.get(session)
   await uploadFiles(writer, session, `${cwd}/`)
   const index = JSON.parse(new TextDecoder().decode(await relay.read(`sessions/${mac.id}/index.json`))) as Record<string, unknown>[]
-  await relay.objects.put(`sessions/${mac.id}/index.json`,new TextEncoder().encode(JSON.stringify(index.map((entry) => ({ ...entry, repo: 'git@github.com:alice/shop.git', repoFolder: '' })))))
+  await relay.objects.put(`sessions/${mac.id}/index.json`,new TextEncoder().encode(JSON.stringify(index.map((entry) => ({ ...entry, repo: 'github.com/alice/shop', repoUrl: 'git@github.com:alice/shop.git', repoFolder: '' })))))
 
-  const restoredInto = async (setUp: (folder: string, capture: Capture) => Promise<void>, checkouts?: string): Promise<string> => {
+  const restoredInto = async (setUp: (folder: string, capture: Capture, named: Map<string, string>) => Promise<void>, checkouts?: string): Promise<string> => {
     const folder = join(temporaryFolder(), 'bob')
     const given: string[] = []
+    const named = new Map<string, string>()
     const restoreCode = async (_header: Uint8Array, _readPart: unknown, at: string): Promise<string> => {
       given.push(at)
-      mkdirSync(at, { recursive: true })
-      Bun.spawnSync(['git', 'init', '-q', at])
-      Bun.spawnSync(['git', '-C', at, 'remote', 'add', 'origin', 'git@github.com:alice/shop.git'])
+      mkdirSync(join(at, '.git'), { recursive: true })
+      named.set(at, 'github.com/alice/shop')
       return at
     }
-    const restorer = captureOn(server, relay, folder, undefined, { captureCode: async () => undefined, restoreCode }).capture
-    await setUp(folder, restorer)
+    const restorer = captureOn(server, relay, folder, undefined, { captureCode: async () => undefined, restoreCode }, undefined, cmodNames(named)).capture
+    await setUp(folder, restorer, named)
     await restore(restorer, session, { take: true, ...(checkouts === undefined ? {} : { checkouts: checkouts.replace('<home>', folder) }) })
     return (given[0] ?? '').replace(folder, '<home>')
   }
-  const withCheckouts = async (folder: string, capture: Capture): Promise<void> => {
-    for (const name of ['blog', 'docs']) {
-      const repo = join(folder, 'code', name)
-      mkdirSync(repo, { recursive: true })
-      Bun.spawnSync(['git', 'init', '-q', repo])
-      Bun.spawnSync(['git', '-C', repo, 'remote', 'add', 'origin', `git@github.com:bob/${name}.git`])
-      await recordSummary(capture, crypto.randomUUID(), 'claude', [`{"type":"user","cwd":${JSON.stringify(repo)}}\n`], 1, new Date().toISOString())
+  const checkoutsOf = async (capture: Capture, named: Map<string, string>, checkouts: readonly (readonly [folder: string, repository: string, session: string])[]): Promise<void> => {
+    for (const [folder, repository, id] of checkouts) {
+      mkdirSync(join(folder, '.git'), { recursive: true })
+      named.set(folder, repository)
+      await recordSummary(capture, id, 'claude', [`{"type":"user","cwd":${JSON.stringify(folder)}}\n`], 1, new Date().toISOString())
     }
   }
-  const ranInElsewhere = async (folder: string, capture: Capture): Promise<void> => {
-    for (const [name, id] of [['code/shop', crypto.randomUUID()], ['elsewhere/shop', session]] as const) {
-      const repo = join(folder, name)
-      mkdirSync(repo, { recursive: true })
-      Bun.spawnSync(['git', 'init', '-q', repo])
-      Bun.spawnSync(['git', '-C', repo, 'remote', 'add', 'origin', 'git@github.com:alice/shop.git'])
-      await recordSummary(capture, id, 'claude', [`{"type":"user","cwd":${JSON.stringify(repo)}}\n`], 1, new Date().toISOString())
-    }
-  }
+  const withCheckouts = async (folder: string, capture: Capture, named: Map<string, string>): Promise<void> =>
+    await checkoutsOf(capture, named, ['blog', 'docs'].map((name) => [join(folder, 'code', name), `github.com/bob/${name}`, crypto.randomUUID()] as const))
+  const ranInElsewhere = async (folder: string, capture: Capture, named: Map<string, string>): Promise<void> =>
+    await checkoutsOf(capture, named, [[join(folder, 'code', 'shop'), 'github.com/alice/shop', crypto.randomUUID()], [join(folder, 'elsewhere', 'shop'), 'github.com/alice/shop', session]])
   expect(await restoredInto(withCheckouts)).toBe('<home>/code/shop')
   expect(await restoredInto(async () => undefined)).toBe('<home>/shop')
   expect(await restoredInto(withCheckouts, '<home>/src')).toBe('<home>/src/shop')
   expect(await restoredInto(ranInElsewhere)).toBe('<home>/elsewhere/shop')
-  const onDesktop = async (folder: string): Promise<void> => {
-    const desktop = join(folder, 'Desktop')
-    mkdirSync(desktop, { recursive: true })
-    Bun.spawnSync(['git', 'init', '-q', desktop])
-    Bun.spawnSync(['git', '-C', desktop, 'remote', 'add', 'origin', 'git@github.com:alice/shop.git'])
+  const onDesktop = async (folder: string, _capture: Capture, named: Map<string, string>): Promise<void> => {
+    mkdirSync(join(folder, 'Desktop', '.git'), { recursive: true })
+    named.set(join(folder, 'Desktop'), 'github.com/alice/shop')
   }
   expect(await restoredInto(onDesktop)).toBe(process.platform === 'darwin' ? '<home>/shop' : '<home>/Desktop')
-  const inBareRepository = async (folder: string): Promise<void> => {
-    const bare = join(folder, 'shop-bare')
-    mkdirSync(bare, { recursive: true })
-    Bun.spawnSync(['git', 'init', '-q', bare])
-    Bun.spawnSync(['git', '-C', bare, 'config', 'core.bare', 'true'])
-    Bun.spawnSync(['git', '-C', bare, 'remote', 'add', 'origin', 'git@github.com:alice/shop.git'])
+  const inBareRepository = async (folder: string, _capture: Capture, named: Map<string, string>): Promise<void> => {
+    mkdirSync(join(folder, 'shop-bare', 'objects'), { recursive: true })
+    named.set(join(folder, 'shop-bare'), 'github.com/alice/shop')
   }
   expect(await restoredInto(inBareRepository)).toBe('<home>/shop')
 }, 30_000)

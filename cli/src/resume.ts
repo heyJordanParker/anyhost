@@ -4,7 +4,7 @@ import { appendFile, mkdir, mkdtemp, open, readdir, rename, rm, stat, writeFile 
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import type * as Protocol from '../../relay/protocol.ts'
-import { basesOf, checkoutOf, repoSlug, sameRepo, checkoutOfEntry, continueJournal, isCodePart, journalIn, journalOf, linesOf, recordForkStarts, recordSource, recordSummary, saveFile, sha256, stopJournal, tailOf, workingFolderOf, writeIndex, type Capture, type FileState, type IndexedSession, type RecordHeader } from './capture.ts'
+import { basesOf, checkoutOfEntry, isGuarded, continueJournal, isCodePart, journalIn, journalOf, linesOf, recordForkStarts, recordSource, recordSummary, saveFile, sha256, stopJournal, tailOf, workingFolderOf, writeIndex, type Capture, type FileState, type IndexedSession, type RecordHeader } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim } from './claims.ts'
 import { cloneRemote } from './code.ts'
 import { boardData, cmod, cmodPath, dataFolders, devicesOf, runningHere, type MachineRoots } from './device.ts'
@@ -38,15 +38,12 @@ function checkoutsOf(capture: Capture, chosen: string): string {
   return shared === undefined || shared === '/' ? capture.roots.home : shared
 }
 
-const PROMPTED = new Set(['.Trash', 'Desktop', 'Documents', 'Downloads', 'Library', 'Movies', 'Music', 'Pictures'])
+const isCheckoutOf = async (capture: Capture, folder: string, repository: string): Promise<boolean> =>
+  !isGuarded(folder, capture.roots.home) && existsSync(join(folder, '.git')) && (await capture.repositoryOf(folder))?.repository === repository
 
-async function findCheckout(capture: Capture, remote: string, checkouts: string): Promise<string | undefined> {
+async function findCheckout(capture: Capture, repository: string, checkouts: string): Promise<string | undefined> {
   const names = (await isFolder(checkouts)) ? await readdir(checkouts) : []
-  const children = names.filter((name) => process.platform !== 'darwin' || !PROMPTED.has(name)).map((name) => join(checkouts, name))
-  for (const root of [...knownCheckouts(capture), ...children]) {
-    const found = await checkoutOf(root)
-    if (found.isBare !== true && sameRepo(found.repo, remote)) return root
-  }
+  for (const root of [...knownCheckouts(capture), ...names.map((name) => join(checkouts, name))]) if (await isCheckoutOf(capture, root, repository)) return root
   return undefined
 }
 
@@ -72,20 +69,20 @@ function relocatedTo(rootsOf: (writer: Writer) => Roots, to: Roots): (header: Re
 
 export async function localFolder(capture: Capture, session: Pick<IndexedSession, 'repo' | 'repoFolder' | 'cwd'>, writer: MachineRoots, chosen: string, ranHere = ''): Promise<string> {
   const { home } = capture.roots
-  if (session.repo !== '' && ranHere !== '' && sameRepo((await checkoutOf(ranHere)).repo, session.repo)) return ranHere
+  if (session.repo !== '' && ranHere !== '' && (await capture.repositoryOf(ranHere))?.repository === session.repo) return ranHere
   if (session.repo !== '') {
     const checkouts = checkoutsOf(capture, chosen)
-    return join((await findCheckout(capture, session.repo, checkouts)) ?? join(checkouts, basename(repoSlug(session.repo))), session.repoFolder)
+    return join((await findCheckout(capture, session.repo, checkouts)) ?? join(checkouts, basename(session.repo)), session.repoFolder)
   }
   if (session.cwd === '') return home
   return relocate(NOTHING, session.cwd, { ...writer, checkout: writer.home }, { ...capture.roots, checkout: home }).path
 }
 
-export async function cloneMissing(session: Pick<IndexedSession, 'repo' | 'repoFolder'>, cwd: string, home: string, branch = ''): Promise<void> {
+export async function cloneMissing(session: Pick<IndexedSession, 'repo' | 'repoUrl' | 'repoFolder'>, cwd: string, home: string, branch = ''): Promise<void> {
   const checkout = checkoutOfEntry({ ...session, cwd }, home)
-  if (session.repo === '' || (await isFolder(checkout))) return
-  console.log(`Cloning ${session.repo} into ${checkout}`)
-  await cloneRemote(session.repo, checkout, { branch })
+  if (session.repoUrl === undefined || (await isFolder(checkout))) return
+  console.log(`Cloning ${session.repoUrl} into ${checkout}`)
+  await cloneRemote(session.repoUrl, checkout, { branch })
 }
 
 async function readStaged(file: ReplayedFile, offset: number, size: number): Promise<Uint8Array> {

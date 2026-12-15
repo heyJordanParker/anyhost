@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, type Stats } from 'node:fs'
 import { open, stat, type FileHandle } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 import { Readable } from 'node:stream'
 import { promisify } from 'node:util'
 import zlib from 'node:zlib'
@@ -58,6 +58,7 @@ const MIGRATIONS: readonly (readonly Migration[])[] = [
   [{ droppedColumn: ['journals', 'untold'] }],
   [['sessions', 'parent', "text not null default ''"]],
   [['bucket', 'shared_chunks', 'integer not null default 1']],
+  [['sessions', 'repo_url', "text not null default ''"]],
 ]
 const SCHEMA = OLDEST_SCHEMA + MIGRATIONS.length
 
@@ -69,6 +70,7 @@ export type IndexedSession = {
   readonly firstPrompt: string
   readonly cwd: string
   readonly repo: string
+  readonly repoUrl?: string
   readonly repoFolder: string
   readonly entrypoint: string
   readonly lastSaid: string
@@ -80,7 +82,9 @@ export type IndexedSession = {
   readonly board?: boolean
 } & Facts
 export type Code = { readonly captureCode: typeof captureCode; readonly restoreCode: typeof restoreCode }
+export type Repository = { readonly repository: string; readonly repositoryUrl: string }
 export type Capture = Code & {
+  readonly repositoryOf: (folder: string) => Promise<Repository | undefined>
   readonly relay: Relay
   readonly db: Database
   readonly device: Device
@@ -128,7 +132,7 @@ export type Journal = { readonly session: string; readonly tool: Tool; readonly 
 
 type FileRow = { session: string; path: string; journal_size: number; local_size: number; tail: Uint8Array; sha256: string; mtime: number }
 type JournalRow = { session: string; tool: Tool; end: number; sealed: number; written_at: number; stopped: string; holder: string }
-type SessionRow = { id: string; tool: Tool; title: string; title_rank: number; first_prompt: string; cwd: string; repo: string; repo_folder: string; entrypoint: string; last_said: string; last_activity: string; last_prompt_at: string; source: string; metadata: string; parent: string; size: number }
+type SessionRow = { id: string; tool: Tool; title: string; title_rank: number; first_prompt: string; cwd: string; repo: string; repo_url: string; repo_folder: string; entrypoint: string; last_said: string; last_activity: string; last_prompt_at: string; source: string; metadata: string; parent: string; size: number }
 type Source = { readonly size: number; readonly mtime: number; read(from: number, to: number): Promise<Uint8Array> }
 type Change = { readonly header: RecordHeader; readonly bytes: Uint8Array; readonly region?: { readonly from: number; readonly to: number }; readonly state: FileState; readonly hasher: Bun.CryptoHasher; readonly isPartial: boolean }
 
@@ -262,6 +266,7 @@ export function openCapture(
   {
     db = openDatabase(),
     code = { captureCode, restoreCode },
+    repositoryOf = async () => undefined,
     onCode = () => undefined,
     onReleased = () => undefined,
     onPlaced = () => undefined,
@@ -272,6 +277,7 @@ export function openCapture(
   }: {
     readonly db?: Database
     readonly code?: Code
+    readonly repositoryOf?: Capture['repositoryOf']
     readonly onCode?: Capture['onCode']
     readonly onReleased?: Capture['onReleased']
     readonly onPlaced?: (changes: readonly Claimed[]) => void
@@ -285,7 +291,7 @@ export function openCapture(
     if (useRelay(db, relay.url, bucket)) onOtherRelay(relay.url, bucket)
   })
   const capture: Capture = {
-    ...code, relay, db, device, roots, hashers: new Map(), codeRuns: new Map(), codeWaiting: new Map(), codeStale: new Set(), codeReadAt: new Map(), codeLater: new Map(), codeEveryMs, readsCode, compactLagMs, codeSkipped: new Set(), sealWaits: new Map(), missingFolders: new Set(), onCode, onReleased,
+    ...code, repositoryOf, relay, db, device, roots, hashers: new Map(), codeRuns: new Map(), codeWaiting: new Map(), codeStale: new Set(), codeReadAt: new Map(), codeLater: new Map(), codeEveryMs, readsCode, compactLagMs, codeSkipped: new Set(), sealWaits: new Map(), missingFolders: new Set(), onCode, onReleased,
     holders: followHolders(relay, db, async (changes) => {
       onPlaced(changes)
       await releaseTaken(capture, changes).catch((error: unknown) => console.error(`${new Date().toISOString()} anyhost could not stop capturing the sessions another machine took: ${String(error)}`))
@@ -1362,7 +1368,7 @@ function codeRecord(capture: Capture, session: string, path: string, bytes: Uint
 
 export function startCode(capture: Capture, session: string, tool: Tool, problems: Problems, isNow = false): void {
   const folder = workingFolderOf(capture.db, session)
-  if (folder === '' || isTemporary(folder, capture.roots)) return
+  if (folder === '' || isTemporary(folder, capture.roots) || isGuarded(folder, capture.roots.home)) return
   if (capture.codeRuns.has(session) || capture.codeWaiting.has(session)) {
     capture.codeStale.add(session)
     return
@@ -2094,55 +2100,29 @@ export function rewriteProgress(capture: Capture): { readonly done: number; read
   return { done, journals: isRewritten.size }
 }
 
-type Checkout = { readonly repo: string; readonly folder: string; readonly isBare?: true }
-const REPO_KEPT_MS = 15 * 60_000
-const NO_REPO_KEPT_MS = Number(process.env['ANYHOST_NO_REPO_MS'] ?? 60_000)
-const checkouts = new Map<string, { until: number; readonly checkout: Promise<Checkout> }>()
+const GUARDED_FOLDERS = ['Desktop', 'Documents', 'Downloads', 'Library/Mobile Documents', 'Library/Containers', 'Library/Group Containers', '.Trash']
 
-async function readCheckout(cwd: string): Promise<Checkout> {
-  const git = async (...args: string[]): Promise<string> => {
-    const child = Bun.spawn(['git', '-C', cwd, ...args], { env: process.env, stdout: 'pipe', stderr: 'ignore' })
-    const output = await new Response(child.stdout).text()
-    return (await child.exited) === 0 ? output.trim() : ''
-  }
-  if (cwd === '' || !(await stat(cwd).then((found) => found.isDirectory(), () => false))) return { repo: '', folder: '' }
-  const [inside, bare, prefix = ''] = (await git('rev-parse', '--is-inside-work-tree', '--is-bare-repository', '--show-prefix')).split('\n')
-  if (inside !== 'true' && bare !== 'true') return { repo: '', folder: '' }
-  const remotes = new Map(
-    (await git('config', '--get-regexp', '^remote\\..+\\.url$')).split('\n').flatMap((line) => {
-      const [key = '', url = ''] = line.split(' ')
-      return key.startsWith('remote.') && key.endsWith('.url') && url !== '' ? [[key.slice('remote.'.length, -'.url'.length), url] as const] : []
-    }),
-  )
-  const repo = remotes.get('origin') ?? [...remotes].sort(([a], [b]) => a.localeCompare(b))[0]?.[1] ?? ''
-  return { repo, folder: prefix.replace(/\/$/, ''), ...(bare === 'true' ? { isBare: true } : {}) }
+export const isGuarded = (folder: string, home: string): boolean =>
+  process.platform === 'darwin' && [...GUARDED_FOLDERS.map((name) => join(home, name)), '/Volumes'].some((root) => folder === root || folder.startsWith(`${root}/`))
+
+export function checkoutFolderOf(cwd: string, home: string): string {
+  if (cwd === '' || isGuarded(cwd, home) || !existsSync(cwd)) return ''
+  for (let folder = cwd; folder !== dirname(folder); folder = dirname(folder)) if (existsSync(join(folder, '.git'))) return relative(folder, cwd)
+  return ''
 }
 
-export const repoSlug = (remote: string): string =>
-  remote
-    .trim()
-    .replace(/\.git$/, '')
-    .replace(/^[a-z+]+:\/\/(?:[^@/]+@)?/, '')
-    .replace(/^[^@/]+@([^:/]+):/, '$1/')
+type Placed = Pick<SessionRow, 'repo' | 'repo_url' | 'repo_folder'>
 
-export const sameRepo = (a: string, b: string): boolean => repoSlug(a).toLowerCase() === repoSlug(b).toLowerCase()
-
-const lastCheckout = (row: Pick<SessionRow, 'cwd' | 'repo' | 'repo_folder'> | null, cwd: string, found: Checkout, summarized = ''): Checkout =>
-  found.repo !== '' || summarized !== '' || row === null || row.repo === '' ? found : { repo: row.repo, folder: cwd === row.cwd ? row.repo_folder : '' }
-
-export function checkoutOf(cwd: string): Promise<Checkout> {
-  const kept = checkouts.get(cwd)
-  if (kept !== undefined && Date.now() < kept.until) return kept.checkout
-  const entry = { until: Infinity, checkout: readCheckout(cwd) }
-  checkouts.set(cwd, entry)
-  void entry.checkout.then(({ repo }) => (entry.until = Date.now() + (repo === '' ? NO_REPO_KEPT_MS : REPO_KEPT_MS)))
-  return entry.checkout
+async function placedIn(capture: Pick<Capture, 'repositoryOf' | 'roots'>, row: Pick<SessionRow, 'repo' | 'repo_url'> | null, cwd: string): Promise<Placed> {
+  const found = cwd === '' ? undefined : await capture.repositoryOf(cwd)
+  const repo = found?.repository ?? row?.repo ?? ''
+  return { repo, repo_url: found?.repositoryUrl ?? row?.repo_url ?? '', repo_folder: repo === '' ? '' : checkoutFolderOf(cwd, capture.roots.home) }
 }
 
 function sessionRow(db: Database, id: string, tool: Tool): SessionRow {
   return (
     db.query<SessionRow, [string]>('select * from sessions where id = ?').get(id) ?? {
-      id, tool, title: '', title_rank: 0, first_prompt: '', cwd: '', repo: '', repo_folder: '', entrypoint: '', last_said: '', last_activity: '', last_prompt_at: '', source: '', metadata: '', parent: '', size: 0,
+      id, tool, title: '', title_rank: 0, first_prompt: '', cwd: '', repo: '', repo_url: '', repo_folder: '', entrypoint: '', last_said: '', last_activity: '', last_prompt_at: '', source: '', metadata: '', parent: '', size: 0,
     }
   )
 }
@@ -2159,30 +2139,29 @@ function inTurn<T>(db: Database, session: string, work: () => Promise<T>): Promi
   return next
 }
 
-export const recordSummary = (capture: Pick<Capture, 'db' | 'roots'>, id: string, tool: Tool, texts: AsyncIterable<Uint8Array | string> | Iterable<Uint8Array | string>, size: number, writtenAt: string): Promise<boolean> =>
+export const recordSummary = (capture: Pick<Capture, 'db' | 'roots' | 'repositoryOf'>, id: string, tool: Tool, texts: AsyncIterable<Uint8Array | string> | Iterable<Uint8Array | string>, size: number, writtenAt: string): Promise<boolean> =>
   inTurn(capture.db, id, () => summarizeRow(capture, id, tool, texts, size, writtenAt))
 
-async function summarizeRow(capture: Pick<Capture, 'db' | 'roots'>, id: string, tool: Tool, texts: AsyncIterable<Uint8Array | string> | Iterable<Uint8Array | string>, size: number, writtenAt: string): Promise<boolean> {
+async function summarizeRow(capture: Pick<Capture, 'db' | 'roots' | 'repositoryOf'>, id: string, tool: Tool, texts: AsyncIterable<Uint8Array | string> | Iterable<Uint8Array | string>, size: number, writtenAt: string): Promise<boolean> {
   const { db } = capture
   const row = sessionRow(db, id, tool)
-  let after: Summary = { title: row.title, titleRank: row.title_rank, firstPrompt: row.first_prompt, cwd: row.cwd, repo: tool === 'codex' ? row.repo : '', entrypoint: row.entrypoint, lastSaid: row.last_said, lastActivity: row.last_activity, lastPromptAt: row.last_prompt_at, source: row.source, metadata: row.metadata }
+  let after: Summary = { title: row.title, titleRank: row.title_rank, firstPrompt: row.first_prompt, cwd: row.cwd, entrypoint: row.entrypoint, lastSaid: row.last_said, lastActivity: row.last_activity, lastPromptAt: row.last_prompt_at, source: row.source, metadata: row.metadata }
   for await (const text of texts) after = summarize(after, text, tool)
   const lastActivity = after.lastActivity || writtenAt
-  const checkout = lastCheckout(row, after.cwd, await checkoutOf(after.cwd), after.repo)
+  const placed = await placedIn(capture, row, after.cwd)
   const title = (tool === 'codex' ? await codexNameOf(id, capture.roots.codexHome) : undefined) ?? after.title
-  const repo = checkout.repo || after.repo
   db.query(
-    `insert into sessions (id, tool, title, title_rank, first_prompt, cwd, repo, repo_folder, entrypoint, last_said, last_activity, last_prompt_at, source, metadata, size) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `insert into sessions (id, tool, title, title_rank, first_prompt, cwd, repo, repo_url, repo_folder, entrypoint, last_said, last_activity, last_prompt_at, source, metadata, size) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      on conflict (id) do update set title = excluded.title, title_rank = excluded.title_rank, first_prompt = excluded.first_prompt, cwd = excluded.cwd,
-     repo = excluded.repo, repo_folder = excluded.repo_folder, entrypoint = excluded.entrypoint, last_said = excluded.last_said, last_activity = excluded.last_activity,
+     repo = excluded.repo, repo_url = excluded.repo_url, repo_folder = excluded.repo_folder, entrypoint = excluded.entrypoint, last_said = excluded.last_said, last_activity = excluded.last_activity,
      last_prompt_at = excluded.last_prompt_at, source = excluded.source, metadata = excluded.metadata, size = excluded.size`,
-  ).run(id, tool, title, after.titleRank, after.firstPrompt, after.cwd, repo, checkout.folder, after.entrypoint, after.lastSaid, lastActivity, after.lastPromptAt, after.source, after.metadata, size)
-  return row.last_activity === '' || after.cwd !== row.cwd || repo !== row.repo || checkout.folder !== row.repo_folder || after.metadata !== row.metadata
+  ).run(id, tool, title, after.titleRank, after.firstPrompt, after.cwd, placed.repo, placed.repo_url, placed.repo_folder, after.entrypoint, after.lastSaid, lastActivity, after.lastPromptAt, after.source, after.metadata, size)
+  return row.last_activity === '' || after.cwd !== row.cwd || placed.repo !== row.repo || placed.repo_url !== row.repo_url || placed.repo_folder !== row.repo_folder || after.metadata !== row.metadata
 }
 
 export type Summarized = 'same' | 'listed' | 'indexed'
 
-export function followSummary(capture: Pick<Capture, 'db' | 'roots'>, session: string, tool: Tool, path: string): Promise<Summarized> {
+export function followSummary(capture: Pick<Capture, 'db' | 'roots' | 'repositoryOf'>, session: string, tool: Tool, path: string): Promise<Summarized> {
   const queued = mapIn(queuedFollows, capture.db)
   const waiting = queued.get(session)
   if (waiting !== undefined) return waiting
@@ -2196,7 +2175,7 @@ export function followSummary(capture: Pick<Capture, 'db' | 'roots'>, session: s
 
 const LISTED_COLUMNS = 'title, first_prompt, cwd, repo, last_said, metadata'
 
-async function foldSummary(capture: Pick<Capture, 'db' | 'roots'>, session: string, tool: Tool, path: string): Promise<Summarized> {
+async function foldSummary(capture: Pick<Capture, 'db' | 'roots' | 'repositoryOf'>, session: string, tool: Tool, path: string): Promise<Summarized> {
   const { db, roots } = capture
   const info = await stat(path).catch(() => undefined)
   if (tool === 'mod' || info === undefined || !isTranscript(path, roots)) return 'same'
@@ -2232,7 +2211,7 @@ async function foldSummary(capture: Pick<Capture, 'db' | 'roots'>, session: stri
 
 const summarizedOf = (isIndexed: boolean, isListed: boolean): Summarized => (isIndexed ? 'indexed' : isListed ? 'listed' : 'same')
 
-export async function recordSummaryFrom(capture: Pick<Capture, 'db' | 'roots'>, id: string, tool: Tool, paths: readonly string[]): Promise<boolean> {
+export async function recordSummaryFrom(capture: Pick<Capture, 'db' | 'roots' | 'repositoryOf'>, id: string, tool: Tool, paths: readonly string[]): Promise<boolean> {
   const files = paths.map((path) => ({ path, info: statSync(path) })).sort((a, b) => a.info.mtimeMs - b.info.mtimeMs)
   const text = (await Promise.all(files.map(({ path }) => summaryTextOf(path)))).join('')
   const size = files.reduce((total, { info }) => total + info.size, 0)
@@ -2249,15 +2228,22 @@ export function recordSource(db: Database, id: string, source: string): boolean 
   return db.query("update sessions set source = ? where id = ? and source = ''").run(source, id).changes > 0
 }
 
-export async function recordFolder(db: Database, id: string, cwd: string, at: string): Promise<boolean> {
+export async function recordFolder(capture: Pick<Capture, 'db' | 'roots' | 'repositoryOf'>, id: string, cwd: string, at: string): Promise<boolean> {
+  const { db } = capture
   if (cwd === '') return false
-  const row = db.query<Pick<SessionRow, 'cwd' | 'repo' | 'repo_folder'>, [string]>('select cwd, repo, repo_folder from sessions where id = ?').get(id)
-  const checkout = lastCheckout(row, cwd, await checkoutOf(cwd))
-  if (row !== null && row.cwd === cwd && row.repo === checkout.repo && row.repo_folder === checkout.folder) return false
-  if (row === null) db.query("insert into sessions (id, tool, cwd, repo, repo_folder, last_activity) values (?, 'claude', ?, ?, ?, ?)").run(id, cwd, checkout.repo, checkout.folder, at)
-  else db.query('update sessions set cwd = ?, repo = ?, repo_folder = ? where id = ?').run(cwd, checkout.repo, checkout.folder, id)
+  const row = db.query<Pick<SessionRow, 'cwd' | 'repo' | 'repo_url' | 'repo_folder'>, [string]>('select cwd, repo, repo_url, repo_folder from sessions where id = ?').get(id)
+  const placed = await placedIn(capture, row, cwd)
+  if (row !== null && row.cwd === cwd && row.repo === placed.repo && row.repo_url === placed.repo_url && row.repo_folder === placed.repo_folder) return false
+  if (row === null) db.query("insert into sessions (id, tool, cwd, repo, repo_url, repo_folder, last_activity) values (?, 'claude', ?, ?, ?, ?, ?)").run(id, cwd, placed.repo, placed.repo_url, placed.repo_folder, at)
+  else db.query('update sessions set cwd = ?, repo = ?, repo_url = ?, repo_folder = ? where id = ?').run(cwd, placed.repo, placed.repo_url, placed.repo_folder, id)
   return true
 }
+
+export const unkeyedSessions = (db: Database): readonly Pick<SessionRow, 'id' | 'repo' | 'cwd'>[] =>
+  db.query<Pick<SessionRow, 'id' | 'repo' | 'cwd'>, []>("select id, repo, cwd from sessions where repo != '' and repo_url = ''").all()
+
+export const recordRepository = (db: Database, id: string, { repository, repositoryUrl }: Repository): boolean =>
+  db.query('update sessions set repo = ?, repo_url = ? where id = ? and (repo != ? or repo_url != ?)').run(repository, repositoryUrl, id, repository, repositoryUrl).changes > 0
 
 export const recordName = (db: Database, id: string, name: string): boolean =>
   oneLine(name) !== '' && db.query('update sessions set title = ?, title_rank = ? where id = ? and (title != ? or title_rank < ?)').run(oneLine(name), RENAMED_RANK, id, oneLine(name), RENAMED_RANK).changes > 0
@@ -2285,7 +2271,7 @@ const builtIndexes = new WeakMap<Database, BuiltIndex>()
 const boardPrefix = (): string => `${sessionFolders()}/`
 
 const entryOf = (row: SessionRow, isOnBoard: boolean, unkept: readonly string[] | undefined): IndexedSession => ({
-  id: row.id, tool: row.tool, title: row.title, named: row.title_rank >= NAMED_RANK, firstPrompt: row.first_prompt, cwd: row.cwd, repo: row.repo, repoFolder: row.repo_folder,
+  id: row.id, tool: row.tool, title: row.title, named: row.title_rank >= NAMED_RANK, firstPrompt: row.first_prompt, cwd: row.cwd, repo: row.repo, ...(row.repo_url === '' ? {} : { repoUrl: row.repo_url }), repoFolder: row.repo_folder,
   entrypoint: row.entrypoint, lastSaid: row.last_said, lastActivity: row.last_activity, lastPromptAt: row.last_prompt_at, source: row.source, size: row.size,
   deleted: unkept !== undefined && !unkept.some((path) => existsSync(path)),
   ...factsOf(row.metadata, row.entrypoint, row.parent),
@@ -2392,8 +2378,8 @@ export async function relistSessions(capture: Capture): Promise<number> {
     const entry = kept.get(id)
     if (!journaled.has(id) || (row !== undefined && row.last_said !== '' && row.titled >= SUMMARY_RULES) || (row ?? entry)?.cwd === '') continue
     if (row === undefined && entry !== undefined) {
-      db.query('insert into sessions (id, tool, title, title_rank, first_prompt, cwd, repo, repo_folder, entrypoint, last_said, last_activity, last_prompt_at, source, size) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
-        id, tool, entry.title, entry.named === true ? NAMED_RANK : 0, entry.firstPrompt, entry.cwd, entry.repo, entry.repoFolder, entry.entrypoint ?? '', entry.lastSaid ?? '', entry.lastActivity, entry.lastPromptAt ?? '', entry.source ?? '', entry.size,
+      db.query('insert into sessions (id, tool, title, title_rank, first_prompt, cwd, repo, repo_url, repo_folder, entrypoint, last_said, last_activity, last_prompt_at, source, size) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+        id, tool, entry.title, entry.named === true ? NAMED_RANK : 0, entry.firstPrompt, entry.cwd, entry.repo, entry.repoUrl ?? '', entry.repoFolder, entry.entrypoint ?? '', entry.lastSaid ?? '', entry.lastActivity, entry.lastPromptAt ?? '', entry.source ?? '', entry.size,
       )
     }
     db.query("update sessions set last_said = '' where id = ?").run(id)
@@ -2401,31 +2387,7 @@ export async function relistSessions(capture: Capture): Promise<number> {
     db.query('update sessions set titled = ? where id = ?').run(SUMMARY_RULES, id)
     if (row === undefined || db.query<Pick<SessionRow, 'last_said'>, [string]>('select last_said from sessions where id = ?').get(id)?.last_said !== '') relisted += 1
   }
-  await inheritRepositories(capture)
   return relisted
-}
-
-const reposUnder = (db: Database, folder: string): string[] =>
-  db
-    .query<Pick<SessionRow, 'repo'>, [string, string]>("select distinct repo from sessions where repo != '' and (cwd = ? or cwd like ? escape '\\')")
-    .all(folder, `${folder.replace(/[\\%_]/g, (special) => `\\${special}`)}/%`)
-    .map(({ repo }) => repo)
-
-function repoNear(db: Database, cwd: string): string {
-  for (let folder = cwd; folder !== dirname(folder); folder = dirname(folder)) {
-    const [repo = '', ...others] = reposUnder(db, folder)
-    if (repo !== '') return others.every((other) => sameRepo(other, repo)) ? repo : ''
-  }
-  return ''
-}
-
-async function inheritRepositories(capture: Pick<Capture, 'db' | 'roots'>): Promise<void> {
-  const { db, roots } = capture
-  for (const { id, cwd } of db.query<Pick<SessionRow, 'id' | 'cwd'>, []>("select id, cwd from sessions where repo = '' and cwd != ''").all()) {
-    if (isTemporary(cwd, roots) || (await stat(cwd).then(() => true, () => false))) continue
-    const repo = repoNear(db, cwd)
-    if (repo !== '') db.query("update sessions set repo = ?, repo_folder = '' where id = ? and repo = ''").run(repo, id)
-  }
 }
 
 const SUMMARY_END_BYTES = 1 << 20

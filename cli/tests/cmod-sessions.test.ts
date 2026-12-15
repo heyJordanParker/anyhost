@@ -3,7 +3,8 @@ import { test } from './test.ts'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
-import { cmodServeOf, hookOn, isUploaded, LAPTOP, logOf, machineFor, OTHER_SESSION, runningOn, runsOn, sentOn, serveOn, SESSION, transcriptsReadOn, watchList, withCmod, WORKER } from './program.ts'
+import { cmodServeOf, hookOn, isUploaded, LAPTOP, logOf, machineFor, OTHER_SESSION, runningOn, runsOn, sentOn, serveOn, SESSION, transcriptsReadOn, watchList, withCmod, WORKER, type ListedAgent } from './program.ts'
+import { openDatabase } from '../src/capture.ts'
 
 type Listed = { readonly id: string; readonly title: string; readonly cwd: string; readonly isRunning: boolean; readonly visitedAt?: string; readonly device?: { readonly id: string; readonly name: string } }
 type Refused = { readonly code: number; readonly message: string }
@@ -175,3 +176,23 @@ test("a machine going offline or back tells cmod each session it holds once, wit
   expect(wentOff.map(({ data }) => data?.device)).toEqual([{ id: LAPTOP.id, name: LAPTOP.name }])
   expect(told(beforeOwn).map(({ data }) => ({ id: data?.id, device: data?.device }))).toEqual([{ id: SESSION, device: { id: LAPTOP.id, name: LAPTOP.name } }])
 }, 120_000)
+
+test("once cmod runs, each session an older anyhost keyed by its remote hands that remote to cmod, and lists under the repository cmod then names, its own or the one cmod kept", async () => {
+  const relay = await memoryRelay()
+  const worker = await machineFor(relay, WORKER, { uploadEvery: 0 })
+  const cmod = cmodServeOf(worker)
+  const home = worker.env['HOME'] ?? ''
+  const [handed, kept, keyless] = ['aaaaaaaa-0000-4000-8000-00000000000a', 'bbbbbbbb-0000-4000-8000-00000000000b', 'cccccccc-0000-4000-8000-00000000000c']
+  cmod.keys.set(kept, { repository: 'github.com/alice/blog', repositoryUrl: 'git@github.com:alice/blog.git' })
+  const db = openDatabase(join(worker.env['XDG_STATE_HOME'] ?? '', 'anyhost'))
+  for (const [id, repo] of [[handed, 'git@github.com:alice/dent.git'], [kept, 'https://github.com/alice/blog'], [keyless, '']] as const) {
+    db.query("insert into sessions (id, tool, title, first_prompt, cwd, repo, last_activity) values (?, 'claude', 'Ship it', 'Ship it', ?, ?, '2026-12-14T10:00:00.000Z')").run(id, join(home, 'work'), repo)
+  }
+  db.close()
+
+  await serveOn(withCmod(worker.env))
+  const repoOf = (agents: readonly ListedAgent[], session: string): string | undefined => (agents.find(({ id }) => id === session) as { readonly repo?: string } | undefined)?.repo
+  await watchList(worker.socket, (agents) => repoOf(agents, handed) === 'github.com/alice/dent' && repoOf(agents, kept) === 'github.com/alice/blog')
+
+  expect(cmod.updated.toSorted()).toEqual([[handed, { repositoryUrl: 'git@github.com:alice/dent.git' }], [kept, { repositoryUrl: 'https://github.com/alice/blog' }]])
+})

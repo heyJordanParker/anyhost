@@ -8,10 +8,10 @@ import { createInterface } from 'node:readline'
 import { provide, providers, type BoardTasks, type BoardThread, type BoardThreads, type Usage } from '@cmodjs/core/mod.js'
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
 import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './activity.ts'
-import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordParent, recordSource, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Fleet, type Problems } from './capture.ts'
+import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordParent, recordRepository, unkeyedSessions, recordSource, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Fleet, type Problems } from './capture.ts'
 import { pausedSessions, resumeStops } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
-import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, type SessionChange, sessionFolders, endSession, endedInCmod, stateFolder, type Running, type SessionRead, type DataFolder, type Device } from './device.ts'
+import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, type SessionChange, sessionFolders, endSession, endedInCmod, stateFolder, type Running, type RepositoryKey, type SessionRead, type DataFolder, type Device } from './device.ts'
 import { closeTerminal, followTerminals, hcPath, isAttach, isKeptShell, isTab, shownAt, label, machinesReached, sendTo, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SPACE_LABEL, type Terminal, type TerminalChange } from './hc.ts'
 import { PLACES, type Place } from './herdr.ts'
 import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machines.ts'
@@ -417,8 +417,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   })
   let release =(_session: string, _holder: string): void => undefined
   let place = (_session: string): void => undefined
+  let repositoryOf: Capture['repositoryOf'] = async () => undefined
   const capture = openCapture(relay, device, roots, {
     db,
+    repositoryOf: (folder) => repositoryOf(folder),
     onCode: (session, tool, folder) => queue.add(session, tool, `${folder}/`),
     onReleased: (session, holder) => release(session, holder),
     onPlaced: (changes) => {
@@ -1545,13 +1547,13 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         if (Number.isNaN(Date.parse(at))) return failed(400, `/sessions/changed takes at, the ISO time its hook fired, not ${JSON.stringify(at)}.`)
         if (!isHearingCmod) refreshSession(session)
         const transcript = transcriptOf(capture.roots.claudeHome, session)
-        const isPlaced = await recordFolder(capture.db, session, folder, at)
+        const isPlaced = await recordFolder(capture, session, folder, at)
         if (transcript !== undefined) {
           summarized(await followSummary(capture, session, 'claude', transcript))
           sessionsChanged()
         }
         if (event === 'ended') archiveQuitsNow()
-        const isMoved = (await recordFolder(capture.db, session, folder, at)) || isPlaced
+        const isMoved = (await recordFolder(capture, session, folder, at)) || isPlaced
         if ((event === 'renamed' && recordName(capture.db, session, title)) || isMoved) {
           void settle('index', () => writeIndex(capture))
           sessionsChanged()
@@ -1685,6 +1687,24 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   void releaseHeld().then(placeAll).catch(readFailed('the sessions to place'))
   resumeStops(capture, mover)
   void settle('fork starts', () => indexForkStarts(capture))
+  const importRepositories = async (connection: Awaited<ReturnType<typeof connect>>): Promise<void> => {
+    const outcomes = { given: 0, kept: 0, unheld: 0, failed: 0 }
+    for (const { id, repo, cwd } of unkeyedSessions(capture.db)) {
+      const outcome = await connection.call('cmod/Sessions', 'update', [id, { repositoryUrl: repo }]).then(
+        () => 'given' as const,
+        (error: unknown) => ((error as { readonly code?: unknown }).code === NOT_HELD_CODE ? ('unheld' as const) : String(error).includes('already belongs to') ? ('kept' as const) : (readFailed(`the repository cmod keeps for ${id}`)(error), 'failed' as const)),
+      )
+      outcomes[outcome] += 1
+      const listed = outcome === 'unheld' ? undefined : await sessionRead?.(id).catch(() => undefined)
+      const found = listed?.repository !== undefined && listed.repositoryUrl !== undefined ? { repository: listed.repository, repositoryUrl: listed.repositoryUrl } : await capture.repositoryOf(cwd)
+      if (found !== undefined) recordRepository(capture.db, id, found)
+    }
+    if (Object.values(outcomes).some((count) => count > 0)) {
+      console.error(`${new Date().toISOString()} anyhost gave cmod the repository of ${outcomes.given} sessions, cmod kept its own for ${outcomes.kept}, holds no ${outcomes.unheld}, and failed ${outcomes.failed}.`)
+      await writeIndex(capture)
+      sessionsChanged()
+    }
+  }
   void connect().then(
     (connection) => {
       const devices = provide('cmod/Devices', {
@@ -1697,6 +1717,14 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       relay.on('cmod', ({ from, message }) => devices.tell('Message', { device: from.id, message }))
       showToCmod = (session) => connection.call('cmod/UI', 'show', [session, 'anyhost', [], { isVisible: true }])
     mailToCmod = (session, text, mail) => connection.call('cmod/Sessions', 'send', [session, { text, ...mail }]) as Promise<Mailed>
+      repositoryOf = async (folder) => {
+        const found = (await connection.call('cmod/Sessions', 'repository', [folder]).catch((error: unknown) => {
+          readFailed(`the repository cmod names for ${folder}`)(error)
+          return null
+        })) as RepositoryKey | null
+        return found?.repository === undefined || found.repositoryUrl === undefined ? undefined : { repository: found.repository, repositoryUrl: found.repositoryUrl }
+      }
+      void settle('repositories', () => importRepositories(connection))
       provide('cmod/Repository', {
         list: async (prefix) => (await relay.list(`${REPOSITORY}${prefix}`)).map(({ key, size, etag = '' }) => ({ name: key.slice(REPOSITORY.length), size, etag })),
         read: async (name, { path, range }) => {
@@ -1756,6 +1784,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         ...(agent.source === '' ? {} : { forkedFrom: agent.source }),
         isRunning: false,
         ...(agent.visitedAt === '' ? {} : { visitedAt: agent.visitedAt }),
+        ...(agent.repoUrl === undefined ? {} : { repository: agent.repo, repositoryUrl: agent.repoUrl }),
         device: machine,
       })
       const sessions = provide('cmod/Sessions', {
