@@ -517,15 +517,16 @@ test("read_agent's messages keep the person's own words of a message the Claude 
   expect(await messagesOf(transcript, 5)).toEqual([{ role: 'user', at: '2026-11-14T10:00:00.000Z', text: 'hi' }])
 })
 
-test('a session says last what its agent last said, asked, or ran, so its row shows what needs you', () => {
+test('a session says last what its agent last said or asked, never a tool it ran, so its row shows what needs you', () => {
   const said = (content: unknown): string => JSON.stringify({ type: 'assistant', message: { role: 'assistant', content } })
   const replied = summarize(UNSUMMARIZED, `${said([{ type: 'text', text: '```text\n[█████░░░] 46%\n```\nThe **login** works now.\n\nI changed `two` files.' }])}\n`, 'claude')
   const asking = summarize(replied, `${said([{ type: 'tool_use', name: 'AskUserQuestion', input: { questions: [{ question: 'Ship it to staging?' }] } }])}\n`, 'claude')
   const running = summarize(asking, `${said([{ type: 'text', text: 'Running the tests.' }, { type: 'tool_use', name: 'Bash', input: { command: 'bun test' } }])}\n`, 'claude')
-  const subagent = summarize(running, `${JSON.stringify({ type: 'assistant', isSidechain: true, message: { content: [{ type: 'text', text: 'inside' }] } })}\n`, 'claude')
-  const codex = summarize(UNSUMMARIZED, `${JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done in Codex.' }] } })}\n`, 'codex')
+  const ranOnly = summarize(running, `${said([{ type: 'tool_use', name: 'Bash', input: { command: 'cd /work/schema-b && bun start' } }])}\n`, 'claude')
+  const subagent = summarize(ranOnly, `${JSON.stringify({ type: 'assistant', isSidechain: true, message: { content: [{ type: 'text', text: 'inside' }] } })}\n`, 'claude')
+  const codex = summarize(UNSUMMARIZED, `${JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done in Codex.' }] } })}\n${JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'shell', arguments: '{"command":["ls"]}' } })}\n`, 'codex')
   const progress = summarize(UNSUMMARIZED, `${said([{ type: 'text', text: 'PHP# [█████░░░] 46% of the files' }])}\n`, 'claude')
-  expect([replied.lastSaid, asking.lastSaid, running.lastSaid, subagent.lastSaid, codex.lastSaid, progress.lastSaid]).toEqual(['The login works now. I changed two files.', 'Ship it to staging?', 'Bash: bun test', 'Bash: bun test', 'Done in Codex.', 'PHP# 46% of the files'])
+  expect([replied.lastSaid, asking.lastSaid, running.lastSaid, ranOnly.lastSaid, subagent.lastSaid, codex.lastSaid, progress.lastSaid]).toEqual(['The login works now. I changed two files.', 'Ship it to staging?', 'Running the tests.', 'Running the tests.', 'Running the tests.', 'Done in Codex.', 'PHP# 46% of the files'])
 })
 
 test("a session's last prompt time is its person's last message, never a tool result, a background task's note or its agent's answer", () => {

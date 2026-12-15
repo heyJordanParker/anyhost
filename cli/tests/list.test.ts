@@ -165,6 +165,33 @@ test("a change Claude Code reports, a new session, a /rename and a /cd alike, re
   expect((await session())?.cwd).toBe(moved)
 }, 60_000)
 
+test("a reply the agent writes mid-turn reaches the list as it is written, long before the next upload, and a tool it runs after leaves that reply", async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP, { uploadEvery: 3600 })
+  await serveOn(laptop.env)
+  const cwd = join(laptop.env['HOME'] ?? '', 'work')
+  mkdirSync(cwd, { recursive: true })
+  const transcript = join(laptop.env['HOME'] ?? '', '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${SESSION}.jsonl`)
+  mkdirSync(dirname(transcript), { recursive: true })
+  writeFileSync(transcript, `{"type":"user","cwd":"${cwd}","sessionId":"${SESSION}","timestamp":"2026-11-14T10:00:00.000Z","message":{"role":"user","content":"Book the trip"}}\n`)
+  await hookOn(laptop.socket, 'started', cwd)
+  await hookOn(laptop.socket, 'turnStart', cwd)
+  const lastSaid = (agents: readonly ListedAgent[]): string | undefined => (agents.find(({ id }) => id === SESSION) as { lastSaid?: string } | undefined)?.lastSaid
+  await watchList(laptop.socket, (agents) => lastSaid(agents) !== undefined)
+
+  appendFileSync(transcript, `{"type":"assistant","cwd":"${cwd}","sessionId":"${SESSION}","timestamp":"2026-11-14T10:01:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Booked the hotel."}]}}\n`)
+  await watchList(laptop.socket, (agents) => lastSaid(agents) === 'Booked the hotel.')
+  appendFileSync(transcript, `{"type":"assistant","cwd":"${cwd}","sessionId":"${SESSION}","timestamp":"2026-11-14T10:02:00.000Z","message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash","input":{"command":"cd /work/flights && bun book"}}]}}\n`)
+  appendFileSync(transcript, `{"type":"assistant","cwd":"${cwd}","sessionId":"${SESSION}","timestamp":"2026-11-14T10:03:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Booked the flight."}]}}\n`)
+
+  const said: string[] = []
+  await watchList(laptop.socket, (agents) => {
+    said.push(lastSaid(agents) ?? '')
+    return said.at(-1) === 'Booked the flight.'
+  })
+  expect(said.filter((text) => text.startsWith('Bash'))).toEqual([])
+}, 20_000)
+
 test('a session a /clear started lists the session it continues from as its source, and keeps it', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP, { uploadEvery: 3600 })

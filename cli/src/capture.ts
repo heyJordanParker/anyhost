@@ -1285,14 +1285,9 @@ async function finishUpload(capture: Capture, upload: Upload, puts: readonly Put
   if (failure !== undefined && 'error' in failure) throw failure.error
   const own = changes.filter(({ header }) => !linesFiles(roots).has(header.path) && header.path !== codexState(roots))
   const lastActivity = new Date(own.length === 0 ? Date.now() : Math.max(...own.map((change) => change.state.mtime))).toISOString()
-  const texts = async function* (): AsyncGenerator<Uint8Array | string> {
-    for (const change of transcripts) {
-      const { header, region, bytes } = change
-      if (!header.path.endsWith('.zst')) yield* blocksOf(change)
-      else yield await zstdSummaryTextOf(region === undefined ? Readable.from([bytes]) : createReadStream(header.path, { start: region.from, end: region.to - 1 }), header.path)
-    }
-  }
-  if (tool !== 'mod' && (await recordSummary(capture, session, tool, texts(), end, lastActivity))) {
+  const isIndexed = tool !== 'mod' && (await recordSummary(capture, session, tool, [], end, lastActivity))
+  const followed = await Promise.all([...new Set(transcripts.map(({ header }) => header.path))].map((path) => followSummary(capture, session, tool, path)))
+  if (isIndexed || followed.includes('indexed')) {
     await writeIndex(capture).then(() => problems.clear('index'), (error: unknown) => problems.set('index', error))
   }
   if (waiting !== undefined && !code.isDone) left.add(`${waiting.folder}/`)
@@ -2152,7 +2147,22 @@ function sessionRow(db: Database, id: string, tool: Tool): SessionRow {
   )
 }
 
-export async function recordSummary(capture: Pick<Capture, 'db' | 'roots'>, id: string, tool: Tool, texts: AsyncIterable<Uint8Array | string> | Iterable<Uint8Array | string>, size: number, writtenAt: string): Promise<boolean> {
+const summaryTurns = new WeakMap<Database, Map<string, Promise<unknown>>>()
+const queuedFollows = new WeakMap<Database, Map<string, Promise<Summarized>>>()
+const followed = new WeakMap<Database, Map<string, { readonly path: string; readonly offset: number; readonly tail: string; readonly mtime: number }>>()
+const mapIn = <T>(maps: WeakMap<Database, Map<string, T>>, db: Database): Map<string, T> => maps.get(db) ?? maps.set(db, new Map()).get(db) ?? new Map()
+
+function inTurn<T>(db: Database, session: string, work: () => Promise<T>): Promise<T> {
+  const turns = mapIn(summaryTurns, db)
+  const next = (turns.get(session) ?? Promise.resolve()).then(work, work)
+  turns.set(session, next)
+  return next
+}
+
+export const recordSummary = (capture: Pick<Capture, 'db' | 'roots'>, id: string, tool: Tool, texts: AsyncIterable<Uint8Array | string> | Iterable<Uint8Array | string>, size: number, writtenAt: string): Promise<boolean> =>
+  inTurn(capture.db, id, () => summarizeRow(capture, id, tool, texts, size, writtenAt))
+
+async function summarizeRow(capture: Pick<Capture, 'db' | 'roots'>, id: string, tool: Tool, texts: AsyncIterable<Uint8Array | string> | Iterable<Uint8Array | string>, size: number, writtenAt: string): Promise<boolean> {
   const { db } = capture
   const row = sessionRow(db, id, tool)
   let after: Summary = { title: row.title, titleRank: row.title_rank, firstPrompt: row.first_prompt, cwd: row.cwd, repo: tool === 'codex' ? row.repo : '', entrypoint: row.entrypoint, lastSaid: row.last_said, lastActivity: row.last_activity, lastPromptAt: row.last_prompt_at, source: row.source, metadata: row.metadata }
@@ -2169,6 +2179,58 @@ export async function recordSummary(capture: Pick<Capture, 'db' | 'roots'>, id: 
   ).run(id, tool, title, after.titleRank, after.firstPrompt, after.cwd, repo, checkout.folder, after.entrypoint, after.lastSaid, lastActivity, after.lastPromptAt, after.source, after.metadata, size)
   return row.last_activity === '' || after.cwd !== row.cwd || repo !== row.repo || checkout.folder !== row.repo_folder || after.metadata !== row.metadata
 }
+
+export type Summarized = 'same' | 'listed' | 'indexed'
+
+export function followSummary(capture: Pick<Capture, 'db' | 'roots'>, session: string, tool: Tool, path: string): Promise<Summarized> {
+  const queued = mapIn(queuedFollows, capture.db)
+  const waiting = queued.get(session)
+  if (waiting !== undefined) return waiting
+  const next = inTurn(capture.db, session, () => {
+    queued.delete(session)
+    return foldSummary(capture, session, tool, path)
+  })
+  queued.set(session, next)
+  return next
+}
+
+const LISTED_COLUMNS = 'title, first_prompt, cwd, repo, last_said, metadata'
+
+async function foldSummary(capture: Pick<Capture, 'db' | 'roots'>, session: string, tool: Tool, path: string): Promise<Summarized> {
+  const { db, roots } = capture
+  const info = await stat(path).catch(() => undefined)
+  if (tool === 'mod' || info === undefined || !isTranscript(path, roots)) return 'same'
+  const listed = (): string => JSON.stringify(db.query(`select ${LISTED_COLUMNS} from sessions where id = ?`).get(session))
+  const before = listed()
+  const size = db.query<Pick<SessionRow, 'size'>, [string]>('select size from sessions where id = ?').get(session)?.size
+  if (size === undefined) return 'same'
+  const writtenAt = new Date(info.mtimeMs).toISOString()
+  const follows = mapIn(followed, db)
+  if (path.endsWith('.zst')) {
+    follows.delete(session)
+    return summarizedOf(await summarizeRow(capture, session, tool, [await summaryTextOf(path)], size, writtenAt), before !== listed())
+  }
+  const file = Bun.file(path)
+  const tailAt = async (end: number): Promise<string> => Bun.hash(await file.slice(Math.max(0, end - TAIL_BYTES), end).bytes()).toString(16)
+  const kept = follows.get(session)
+  const isAppended = kept !== undefined && kept.path === path && (info.size > kept.offset || info.mtimeMs === kept.mtime) && (await tailAt(kept.offset)) === kept.tail
+  if (isAppended) {
+    const bytes = await file.slice(kept.offset, info.size).bytes()
+    const end = kept.offset + bytes.lastIndexOf(10) + 1
+    if (end === kept.offset) return 'same'
+    const isIndexed = await summarizeRow(capture, session, tool, [bytes.subarray(0, end - kept.offset)], size, writtenAt)
+    follows.set(session, { path, offset: end, tail: await tailAt(end), mtime: info.mtimeMs })
+    return summarizedOf(isIndexed, before !== listed())
+  }
+  if (kept !== undefined) db.query("update sessions set last_said = '' where id = ?").run(session)
+  const tail = await file.slice(Math.max(0, info.size - SUMMARY_END_BYTES), info.size).bytes()
+  const end = Math.max(0, info.size - tail.length) + tail.lastIndexOf(10) + 1
+  const isIndexed = await summarizeRow(capture, session, tool, [await summaryTextOf(path)], size, writtenAt)
+  follows.set(session, { path, offset: end, tail: await tailAt(end), mtime: info.mtimeMs })
+  return summarizedOf(isIndexed, before !== listed())
+}
+
+const summarizedOf = (isIndexed: boolean, isListed: boolean): Summarized => (isIndexed ? 'indexed' : isListed ? 'listed' : 'same')
 
 export async function recordSummaryFrom(capture: Pick<Capture, 'db' | 'roots'>, id: string, tool: Tool, paths: readonly string[]): Promise<boolean> {
   const files = paths.map((path) => ({ path, info: statSync(path) })).sort((a, b) => a.info.mtimeMs - b.info.mtimeMs)

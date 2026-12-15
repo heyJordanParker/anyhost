@@ -12,3 +12,4 @@ The sidebar copies T3 Code's sidebar system: https://github.com/pingdotgg/t3code
 - Deviation: deleted sessions stay in the shell <- the Deleted shelf.
 - Deviation: commands run through the `anyhost` command and `anyhost.outbox` <- Undo Send and the agent tools share one command path.
 - Deviation: live terminal status merges into cards in the pane <- Herdr's terminals know it first.
+- Deviation: each row previews the agent's latest reply or question, never a tool it ran, as a chat list previews the last message, and follows the transcript as it is written (`followSummary`) <- you see what needs you without opening it.

@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline'
 import { provide, providers, type BoardTasks, type BoardThread, type BoardThreads, type Usage } from '@cmodjs/core/mod.js'
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
 import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './activity.ts'
-import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordParent, recordSource, recordSummaryFrom, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Changed, type Fleet, type Problems } from './capture.ts'
+import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordParent, recordSource, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Fleet, type Problems } from './capture.ts'
 import { pausedSessions, resumeStops } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
 import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, type SessionChange, sessionFolders, endSession, endedInCmod, stateFolder, type Running, type SessionRead, type DataFolder, type Device } from './device.ts'
@@ -473,6 +473,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   const sessionsChanged = (): void => {
     publishing ??= setTimeout(publishChanges, Math.max(0, publishedAt + LIST_EVERY_MS - Date.now()))
+  }
+  const summarized = (change: Summarized): void => {
+    if (change === 'indexed') void settle('index', () => writeIndex(capture))
+    if (change !== 'same') sessionsChanged()
   }
   let nextChange: { readonly at: number; readonly timer: Timer } | undefined
   const changeAt = (at: string): void => {
@@ -952,7 +956,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     const changed = path.startsWith(codexState(roots)) ? codexState(roots) : path
     void sessionsOf(capture, path).then(
       (owners) => {
-        for (const { session, tool } of owners) queue.add(session, tool, changed)
+        for (const { session, tool } of owners) {
+          queue.add(session, tool, changed)
+          void followSummary(capture, session, tool, changed).then(summarized, readFailed(`the summary of ${session.slice(0, 8)}`))
+        }
       },
       (error: unknown) => problems.set(path, error),
     )
@@ -1538,12 +1545,13 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         if (Number.isNaN(Date.parse(at))) return failed(400, `/sessions/changed takes at, the ISO time its hook fired, not ${JSON.stringify(at)}.`)
         if (!isHearingCmod) refreshSession(session)
         const transcript = transcriptOf(capture.roots.claudeHome, session)
+        const isPlaced = await recordFolder(capture.db, session, folder, at)
         if (transcript !== undefined) {
-          if (await recordSummaryFrom(capture, session, 'claude', [transcript])) void settle('index', () => writeIndex(capture))
+          summarized(await followSummary(capture, session, 'claude', transcript))
           sessionsChanged()
         }
         if (event === 'ended') archiveQuitsNow()
-        const isMoved = await recordFolder(capture.db, session, folder, at)
+        const isMoved = (await recordFolder(capture.db, session, folder, at)) || isPlaced
         if ((event === 'renamed' && recordName(capture.db, session, title)) || isMoved) {
           void settle('index', () => writeIndex(capture))
           sessionsChanged()

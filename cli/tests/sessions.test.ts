@@ -1,9 +1,9 @@
 import { Database } from 'bun:sqlite'
 import type { Metadata } from '@cmodjs/core/records.js'
 import { expect } from 'bun:test'
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
-import { compressHot, FRAME_BYTES, journalOf, QUIET_MS, recordSummary, relistSessions, seal, sealQuiet, uploadSessions, writeIndex, type Capture } from '../src/capture.ts'
+import { compressHot, followSummary, FRAME_BYTES, journalOf, QUIET_MS, recordSummary, relistSessions, seal, sealQuiet, uploadSessions, writeIndex, type Capture } from '../src/capture.ts'
 import { NOTHING_SHOWN } from '../src/activity.ts'
 import { HeldElsewhere, takeClaim } from '../src/claims.ts'
 import { devicesOf, type Device, type MachineRoots } from '../src/device.ts'
@@ -442,6 +442,38 @@ test("a session stays in its repository's project after its checkout is renamed 
 
   const index = JSON.parse(new TextDecoder().decode(await relay.read(`sessions/${mac.id}/index.json`))) as { id: string; repo: string }[]
   expect(Object.fromEntries(index.map(({ id, repo }) => [id, repo]))).toEqual({ [renamed]: remote, [wandered]: remote, [inBare]: remote })
+})
+
+test("a transcript cut short, replaced or rewritten shows its own last reply, never one the file held before, and a subagent's reply leaves its row", async () => {
+  const relay = await memoryRelay()
+  const { roots, capture } = captureOn(mac, relay)
+  const session = crypto.randomUUID()
+  const transcript = join(roots.home, '.claude', 'projects', '-work', `${session}.jsonl`)
+  const subagent = join(dirname(transcript), session, 'subagents', 'agent-a1.jsonl')
+  mkdirSync(dirname(subagent), { recursive: true })
+  const prompt = `{"type":"user","message":{"role":"user","content":"Ship it"},"cwd":"/work","sessionId":"${session}"}\n`
+  const reply = (text: string): string => `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":${JSON.stringify(text)}}]},"cwd":"/work","sessionId":"${session}"}\n`
+  let written = 0
+  const lastSaidAfter = async (path: string, text: string): Promise<string | undefined> => {
+    writeFileSync(path, text)
+    written += 1
+    utimesSync(path, new Date(), new Date(Date.now() + written * 1000))
+    await followSummary(capture, session, 'claude', path)
+    await uploadFiles(capture, session, path)
+    await writeIndex(capture)
+    const index = JSON.parse(new TextDecoder().decode(await relay.read(`sessions/${mac.id}/index.json`))) as { id: string; lastSaid: string }[]
+    return index.find(({ id }) => id === session)?.lastSaid
+  }
+
+  const said = [
+    await lastSaidAfter(transcript, `${prompt}${reply('Alpha shipped.')}${reply('Beta shipped, with a long note about the release that runs on.')}`),
+    await lastSaidAfter(transcript, `${prompt}${reply('Gamma shipped.')}`),
+    await lastSaidAfter(transcript, `${prompt}${reply('Omega shipped.')}`),
+    await lastSaidAfter(subagent, reply('Inside the subagent.')),
+    await lastSaidAfter(transcript, prompt),
+  ]
+
+  expect(said).toEqual(['Beta shipped, with a long note about the release that runs on.', 'Gamma shipped.', 'Omega shipped.', 'Omega shipped.', ''])
 })
 
 test("a session whose deleted folder never named a repository takes the one its parent folder's sessions name, once the program starts, unless they name two", async () => {

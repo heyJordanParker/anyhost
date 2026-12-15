@@ -281,14 +281,10 @@ function entrypointOf(line: string, tool: Tool): string | undefined {
 }
 
 type Block = { type?: string; text?: string; name?: string; input?: Record<string, unknown> }
-const TOOL_DETAILS = ['command', 'file_path', 'path', 'pattern', 'url', 'query', 'description', 'prompt'] as const
-
-function toolSaid(name: string, input: Record<string, unknown>): string {
+function askedIn(input: Record<string, unknown>): string | undefined {
   const questions = input['questions']
   const asked = Array.isArray(questions) ? (questions[0] as { question?: unknown } | undefined)?.question : undefined
-  if (typeof asked === 'string') return asked
-  const detail = TOOL_DETAILS.map((key) => input[key]).find((value) => typeof value === 'string' || Array.isArray(value))
-  return detail === undefined ? name : `${name}: ${Array.isArray(detail) ? detail.join(' ') : String(detail)}`
+  return typeof asked === 'string' ? asked : undefined
 }
 
 const HTML_TAG = /<\/?[A-Za-z][\w-]*(?:\s(?:"[^"]*"|'[^']*'|[^'"<>])*)?\/?>|<!--[\s\S]*?-->/g
@@ -326,7 +322,7 @@ function lastSaidOf(line: string, tool: Tool): string | undefined {
     if (!line.includes('"type":"assistant"')) return undefined
     const value = JSON.parse(line) as Line
     if (value.type !== 'assistant' || value.isSidechain === true || !Array.isArray(value.message?.content)) return undefined
-    const said = (value.message.content as Block[]).map((block) => (block.type === 'text' && block.text?.trim() ? plainOf(block.text) : block.type === 'tool_use' && block.name ? toolSaid(block.name, block.input ?? {}) : undefined)).filter((each) => each !== undefined && each !== '').at(-1)
+    const said = (value.message.content as Block[]).map((block) => (block.type === 'text' && block.text?.trim() ? plainOf(block.text) : block.type === 'tool_use' ? askedIn(block.input ?? {}) : undefined)).filter((each) => each !== undefined && each !== '').at(-1)
     return said === undefined ? undefined : oneLine(said)
   }
   if (!line.includes('"type":"response_item"')) return undefined
@@ -343,7 +339,8 @@ function lastSaidOf(line: string, tool: Tool): string | undefined {
       return {}
     }
   })()
-  return oneLine(toolSaid(payload.name, input))
+  const asked = askedIn(input)
+  return asked === undefined ? undefined : oneLine(asked)
 }
 
 function messageAtOf(line: string, tool: Tool): string | undefined {
