@@ -2,6 +2,15 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.33] - 2026-12-15
+
+### Fixed
+- Each session's row shows the agent's latest reply as it writes it, never a command it ran, and no longer lags up to a minute behind mid-turn.
+- A transcript that is cut short or rewritten shows its own last reply, never one it held before.
+- A session stays in its repository's project when its folder is renamed or deleted, or when it moves to a folder outside the repository.
+- A session started in a bare repository's folder joins that repository's project.
+- Sessions whose folders were deleted rejoin the project their parent folder's sessions belong to.
+
 ## [0.19.32] - 2026-12-14
 
 ### Changed
