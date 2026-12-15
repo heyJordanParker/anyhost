@@ -696,6 +696,24 @@ test('a change of an op the program does not know, as an older pane sends, is re
   expect((await sharedOf(capture.relay)).tags).toEqual({ bug: { name: 'Bug', color: 'red' } })
 })
 
+test('a new pin lists on top of the pins you ordered, and a pin dropped above it lands at the very top', async () => {
+  const relay = await memoryRelay()
+  const { capture } = captureOn(mac, relay)
+  const [dent, cmod, jarvis] = ['aaaaaaaa-0000-0000-0000-000000000001', 'bbbbbbbb-0000-0000-0000-000000000002', 'cccccccc-0000-0000-0000-000000000003']
+  await pin(capture.relay, dent, true)
+  await pin(capture.relay, cmod, true)
+  await organize(capture.relay, mac.id, [{ op: 'movePins', sessions: [dent, cmod], before: null }])
+  await pin(capture.relay, jarvis, true)
+  const pinned = (await agentsOf(capture)).pinOrder
+
+  await organize(capture.relay, mac.id, [{ op: 'movePins', sessions: [cmod], before: jarvis }])
+
+  expect([pinned, (await agentsOf(capture)).pinOrder]).toEqual([
+    [jarvis, dent, cmod],
+    [cmod, jarvis, dent],
+  ])
+})
+
 test("a restore opens a session's transcript before the history its last compaction summarized, and fetches no chunk of a transcript a later rewrite replaced", async () => {
   const relay = await memoryRelay()
   const session = 'aaaaaaaa-0000-0000-0000-000000000002'

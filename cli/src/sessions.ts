@@ -7,7 +7,7 @@ import { bytesOfChunks, indexedIn, chainOf, chunkReader, chunksIn, decompressDel
 import { devicesOf } from './device.ts'
 import { isTemporary } from './transcript.ts'
 import type { Read, Relay } from './relay.ts'
-import { ruleOf, sharedOf, stateOf, tagsOf, windowsIn, windowsKeyOf, type AgentState, type Rule, type Shared, type Stage, type Tag, type Windows, type Worktree } from './shared.ts'
+import { pinsInOrder, ruleOf, sharedOf, stateOf, tagsOf, windowsIn, windowsKeyOf, type AgentState, type Rule, type Shared, type Stage, type Tag, type Windows, type Worktree } from './shared.ts'
 
 export type ListedSession = IndexedSession & { readonly machine: string; readonly device: string; readonly holder: string }
 export type Segment = Pick<RecordHeader, 'device' | 'checkout' | 'path'> & { readonly offset: number; readonly size: number }
@@ -314,7 +314,7 @@ export async function agentsOf(
     return kept.agent
   })
   const listing: Listing = { generation: store.generation, ids: store.ids }
-  return { agents, listing, changesAt, settleAfterDays: shared.settleAfterDays, purgeAfterDays: shared.purgeAfterDays, projectNames: shared.projectNames, projectOrder: shared.projectOrder, pinOrder: shared.pinOrder, lastMachine: shared.lastMachine, tags: shared.tags, stages: shared.stages, worktreeOrder: shared.worktreeOrder, preferences: shared.preferences, windows }
+  return { agents, listing, changesAt, settleAfterDays: shared.settleAfterDays, purgeAfterDays: shared.purgeAfterDays, projectNames: shared.projectNames, projectOrder: shared.projectOrder, pinOrder: pinsInOrder(shared), lastMachine: shared.lastMachine, tags: shared.tags, stages: shared.stages, worktreeOrder: shared.worktreeOrder, preferences: shared.preferences, windows }
 }
 
 export class Replay {
