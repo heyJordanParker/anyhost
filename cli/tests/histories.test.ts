@@ -63,11 +63,10 @@ test("cmod's Board files that predate the program upload as this machine's own h
 
   await serveOn(laptop.env)
   await until(
-    () => ['Who books Porto?', 'Check the fares'].every((text) => isUploaded(relay, `cmod-board@${LAPTOP.id}`, text)) && ['Wake when the fare drops', 'Look at the fares again'].every((text) => isUploaded(relay, SESSION, text)),
-    'the Board and the session folder uploaded',
+    async () => ['Who books Porto?', 'Check the fares'].every((text) => isUploaded(relay, `cmod-board@${LAPTOP.id}`, text)) && ['Wake when the fare drops', 'Look at the fares again'].every((text) => isUploaded(relay, SESSION, text)) && (await relay.claims()).get(`cmod-board@${LAPTOP.id}`) === LAPTOP.id,
+    'the Board and the session folder uploaded, and this machine holding the Board',
     30_000,
   )
 
   expect(['Wake when the fare drops', 'Look at the fares again'].some((text) => isUploaded(relay, `cmod-board@${LAPTOP.id}`, text))).toBe(false)
-  expect((await relay.claims()).get(`cmod-board@${LAPTOP.id}`)).toBe(LAPTOP.id)
 }, 60_000)
