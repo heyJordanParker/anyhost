@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.36] - 2026-12-15
+
+### Fixed
+- An inbox session dropped among the pinned sessions is pinned where you drop it, the top row included.
+- A project or worktree dropped above one you never dragged stays where you drop it.
+
 ## [0.19.35] - 2026-12-15
 
 ### Fixed
