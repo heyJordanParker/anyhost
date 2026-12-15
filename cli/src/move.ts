@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { AgentStatus, Delivered, DeviceRef, Mail, Mailed, Message, Offline, Routed } from '../../relay/protocol.ts'
 import { shownFrom, statusOf, WAIT_HOLD_MS, type Shown } from './activity.ts'
-import { captureAgainFrom, chainOf, changedFiles, checkoutFolderOf, checkoutOfEntry, holdHere, journalIn, journalOf, parentHere, recordSummaryFrom, sealJournal, startCode, stopJournal, uploadedSizeOf, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
+import { captureAgainFrom, chainOf, changedFiles, checkoutOfEntry, holdHere, journalIn, journalOf, parentHere, placeOf, recordSummaryFrom, sealJournal, startCode, stopJournal, uploadedSizeOf, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim, type Placement } from './claims.ts'
 import { run } from './claude.ts'
 import { cmod, cmodPath, devicesOf, endSession, otherMachine, stateFolder, waitFor, type Running } from './device.ts'
@@ -404,9 +404,10 @@ export async function startNew(capture: Capture, machine: string, cwd: string, p
   if (machine === '' || machine === device.name) return await startIn(capture, cwd, prompt, task, session)
   const target = await otherMachine(relay, device, machine, 'Run claude here.')
   if (!target.connected) throw new Error(`${machine} is offline, so no session starts there.`)
-  const found = await capture.repositoryOf(cwd)
-  const branch = found === undefined ? '' : (await run(['git', '-C', cwd, 'branch', '--show-current'])).trim()
-  const where = found === undefined ? { repo: '', folder: cwd } : { repo: found.repository, repoUrl: found.repositoryUrl, folder: checkoutFolderOf(cwd, capture.roots.home) }
+  const found = await capture.repositoryOf({ folder: cwd })
+  const place = found?.repository === undefined ? undefined : placeOf(found, cwd)
+  const branch = place === undefined || found?.isGuarded === true ? '' : (await run(['git', '-C', cwd, 'branch', '--show-current'])).trim()
+  const where = place === undefined ? { repo: '', folder: cwd } : { repo: place.repo, repoUrl: place.repoUrl, folder: place.repoFolder }
   const spec: StartSpec = { kind: 'start', from: { id: device.id, name: device.name }, ...where, branch, prompt, ...(task === undefined ? {} : { task }) }
   return await new Promise<string>((resolve, reject) => {
     const stop = (): void => {
@@ -713,8 +714,8 @@ async function placeOnScreen(terminal: string, session: string, place: Place, sp
 
 async function spaceHere(capture: Capture, session: string, cwd: string): Promise<string> {
   const row = capture.db.query<{ cwd: string; repo: string; repo_folder: string }, [string]>('select cwd, repo, repo_folder from sessions where id = ?').get(session)
-  const { repo, folder } = row?.cwd === cwd ? { repo: row.repo, folder: row.repo_folder } : { repo: (await capture.repositoryOf(cwd))?.repository ?? '', folder: checkoutFolderOf(cwd, capture.roots.home) }
-  return spaceOf(repo === '' ? '' : checkoutOfEntry({ cwd, repo, repoFolder: folder }, ''))
+  const found = row?.cwd === cwd ? { repo: row.repo, repoFolder: row.repo_folder } : placeOf((await capture.repositoryOf({ session, folder: cwd })) ?? {}, cwd)
+  return spaceOf(found.repo === '' ? '' : checkoutOfEntry({ cwd, ...found }, ''))
 }
 
 async function spaceThere(capture: Capture, session: string): Promise<string> {

@@ -14,7 +14,7 @@ test('anyhost new starts a session on the worker in a terminal of herdr-core in 
   await until(() => relay.isConnected(LAPTOP.id), 'the laptop connecting')
   const checkout = tripOn(laptop)
   const origin = new TextDecoder().decode(Bun.spawnSync(['git', '-C', checkout, 'config', '--get', 'remote.origin.url']).stdout).trim()
-  cmod.keys.set(join(checkout, 'plans'), { repository: 'example.com/ada/trip', repositoryUrl: origin })
+  cmod.keys.set(join(checkout, 'plans'), { repository: 'example.com/ada/trip', repositoryUrl: origin, root: checkout })
 
   const { code, out } = await anyhostOn(laptop.env, ['new', WORKER.name, join(checkout, 'plans')])
 

@@ -5,7 +5,7 @@ import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpa
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
-import { openCapture, openDatabase, uploadSessions, type Capture } from '../src/capture.ts'
+import { openCapture, openDatabase, uploadSessions, type Capture, type Repository } from '../src/capture.ts'
 import { commandOf, currentFolderOf, processes } from '../src/claude.ts'
 import { type Device, type MachineRoots } from '../src/device.ts'
 import { failTest, noCode, statusOn, until, type MemoryRelay } from './memory.ts'
@@ -170,12 +170,11 @@ const COVERAGE = process.env['ANYHOST_COVERAGE_DIR']
 export const programRun = (env: Record<string, string>, ...args: string[]): { readonly argv: string[]; readonly env: Record<string, string> } =>
   COVERAGE === undefined || args[0] !== 'serve' ? { argv: ['bun', CLI, ...args], env } : { argv: ['bun', 'test', '--coverage', '--coverage-reporter=lcov', `--coverage-dir=${join(COVERAGE, crypto.randomUUID())}`, join(import.meta.dir, '..', 'coverage', 'program.test.ts')], env: { ...env, ANYHOST_COVERED_ARGV: JSON.stringify(args) } }
 
-export const cmodNames = (named: ReadonlyMap<string, string>): Capture['repositoryOf'] => async (folder) => {
-  const repository = named.get(folder)
-  return repository === undefined ? undefined : { repository, repositoryUrl: `git@${repository.replace('/', ':')}.git` }
-}
+export const keyOf = (repository: string, root?: string): Repository => ({ repository, repositoryUrl: `git@${repository.replace('/', ':')}.git`, ...(root === undefined ? {} : { root }) })
 
-export function captureOn(device: Device, relay: MemoryRelay, home = join(temporaryFolder(), 'home'), state = join(temporaryFolder(), 'state'), code = noCode, compactLagMs?: number, repositoryOf: Capture['repositoryOf'] = async () => undefined) {
+export const cmodNames = (named: ReadonlyMap<string, Repository>): Capture['repositoryOf'] => async ({ folder }) => named.get(folder) ?? null
+
+export function captureOn(device: Device, relay: MemoryRelay, home = join(temporaryFolder(), 'home'), state = join(temporaryFolder(), 'state'), code = noCode, compactLagMs?: number, repositoryOf: Capture['repositoryOf'] = async () => null) {
   const roots: MachineRoots = { home, claudeHome: join(home, '.claude'), claudeTmp: join(home, 'tmp', 'claude-1000'), codexHome: join(home, '.codex') }
   return { roots, capture: openCapture(relay.connect(device, roots), device, roots, { db: openDatabase(state), code, codeEveryMs: 0, repositoryOf, ...(compactLagMs === undefined ? {} : { compactLagMs }) }) }
 }
@@ -594,7 +593,7 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
   const shown: string[] = []
   const sent: unknown[] = []
   const reads: string[] = []
-  const listening: { readonly id: string; readonly name: string; readonly event: string }[] = []
+  const listening: { readonly id: string; readonly name: string; readonly event: string; readonly parts?: readonly string[] }[] = []
   const here = { id: machine.env['ANYHOST_DEVICE_ID'], name: machine.env['ANYHOST_DEVICE_NAME'] }
   const terminal = { mod: 'cmod', program: 'cmod', device: here }
   const terminals = providesTerminal ? [terminal] : []
@@ -633,8 +632,23 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
     const child = spawnForTest([...STANDIN, 'list', dirname(machine.env['XDG_STATE_HOME'] ?? '')], { env: { ...process.env, ...machine.env }, stdout: 'pipe' })
     return JSON.parse(await new Response(child.stdout).text()) as { readonly id: string; readonly process?: unknown }[]
   }
-  const keys = new Map<string, { readonly repository: string; readonly repositoryUrl: string }>()
+  const keys = new Map<string, Repository>()
+  const given = new Set<string>()
+  const guarded = new Set<string>()
   const updated: unknown[] = []
+  const repositoryOf = (folder: string): Repository | null => {
+    const isGuarded = [...guarded].some((each) => folder === each || folder.startsWith(`${each}/`))
+    return isGuarded ? { ...keys.get(folder), isGuarded: true } : (keys.get(folder) ?? null)
+  }
+  const update = (session: string, repositoryUrl: string | null): string | undefined => {
+    const kept = keys.get(session)
+    if (repositoryUrl === null ? !given.has(session) : kept?.repository !== undefined) return `Session ${session} already belongs to ${kept?.repository ?? 'no repository'}, which its folder names, so cmod sessions update leaves it.`
+    if (repositoryUrl === null) given.delete(session)
+    else given.add(session)
+    keys.set(session, repositoryUrl === null ? {} : { repository: repositoryUrl.replace(/^git@|\.git$/g, '').replace(':', '/').toLowerCase(), repositoryUrl })
+    void tell('cmod/Sessions', 'Change', { session, part: 'metadata' })
+    return undefined
+  }
   const runningSession = async (id: number | string, session: string): Promise<void> => {
     const running = (await sessionsHere()).find((each) => each.id === session)
     const key = keys.get(session)
@@ -655,19 +669,17 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
     }
     if (message.method === '$/on') heard.push({ event: events.get(String(params['id'])) ?? '', payload: params['payload'] })
     if (message.method === '$/provide') provided.push(String(params['interface']))
-    if (message.method === '$/listen') listening.push({ id: String(params['id']), name: String(params['interface']), event: String(params['event']) })
+    if (message.method === '$/listen') listening.push({ id: String(params['id']), name: String(params['interface']), event: String(params['event']), ...(params['matcher'] as { readonly part?: readonly string[] } | undefined)?.part === undefined ? {} : { parts: (params['matcher'] as { readonly part: readonly string[] }).part } })
     if (message.method === '$/listen' && params['initial'] !== undefined) void syncListener(String(params['id']))
     if (message.method === 'cmod/UI.show') shown.push(String((message.params as readonly unknown[])[0]))
     if (message.method === 'cmod/Sessions.send') sent.push(message.params)
     if (message.method === 'cmod/Sessions.update' && message.id !== undefined) {
-      const [session = '', { repositoryUrl = '' } = {}] = message.params as readonly [string?, { readonly repositoryUrl?: string }?]
+      const [session = '', { repositoryUrl } = {}] = message.params as readonly [string?, { readonly repositoryUrl?: string | null }?]
       updated.push(message.params)
-      const kept = keys.get(session)
-      if (kept !== undefined) return send({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: `Session ${session} already belongs to ${kept.repository}, which its folder names, so cmod sessions update leaves it.` } })
-      keys.set(session, { repository: repositoryUrl.replace(/^git@|\.git$/g, '').replace(':', '/').toLowerCase(), repositoryUrl })
-      return send({ jsonrpc: '2.0', id: message.id, result: null })
+      const refused = repositoryUrl === undefined ? undefined : update(session, repositoryUrl)
+      return send(refused === undefined ? { jsonrpc: '2.0', id: message.id, result: null } : { jsonrpc: '2.0', id: message.id, error: { code: -32000, message: refused } })
     }
-    const answer = message.method === 'cmod/UI.show' ? null : message.method === 'cmod/Sessions.repository' ? (keys.get(String((message.params as readonly unknown[])[0])) ?? null) : message.method === 'cmod/Sessions.send' ? { state: 'queued' } : message.method === '$/provide' || message.method === '$/listen' ? {} : message.method === '$/providers' ? (params['interface'] === 'cmod/Terminal' ? terminals : []) : undefined
+    const answer = message.method === 'cmod/UI.show' ? null : message.method === 'cmod/Sessions.repository' ? repositoryOf(String((message.params as readonly unknown[])[0])) : message.method === 'cmod/Sessions.send' ? { state: 'queued' } : message.method === '$/provide' || message.method === '$/listen' ? {} : message.method === '$/providers' ? (params['interface'] === 'cmod/Terminal' ? terminals : []) : undefined
     if (message.method !== undefined && message.id !== undefined) send(answer === undefined ? { jsonrpc: '2.0', id: message.id, error: { code: -32601, message: `The stand-in for cmod serve answers no ${message.method}.` } } : { jsonrpc: '2.0', id: message.id, result: answer })
     if (message.method === undefined && message.id !== undefined) answers.get(message.id)?.(message)
     changed()
@@ -695,7 +707,8 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
   whenTestEnds(() => void server.stop(true))
   const tell = (name: string, event: string, payload: unknown): Promise<void> => {
     const readAt = polls + (poll === undefined ? 2 : 1)
-    for (const { id } of listening.filter((each) => each.name === name && each.event === event)) send({ jsonrpc: '2.0', method: '$/on', params: { id, payload, cursor: String((told += 1)) } })
+    const part = (payload as { readonly part?: string } | undefined)?.part
+    for (const { id } of listening.filter((each) => each.name === name && each.event === event && (each.parts === undefined || part === undefined || each.parts.includes(part)))) send({ jsonrpc: '2.0', method: '$/on', params: { id, payload, cursor: String((told += 1)) } })
     return once(() => polls >= readAt)
   }
   return {
@@ -704,7 +717,9 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
     sent,
     reads,
     keys,
+    guarded,
     updated,
+    update,
     once,
     session: async (id: string) => (await sessionsHere()).find((each) => each.id === id),
     provides: (name: string): Promise<void> => once(() => provided.includes(name)),

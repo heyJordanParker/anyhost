@@ -4,7 +4,7 @@ import { appendFile, mkdir, mkdtemp, open, readdir, rename, rm, stat, writeFile 
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import type * as Protocol from '../../relay/protocol.ts'
-import { basesOf, checkoutOfEntry, isGuarded, continueJournal, isCodePart, journalIn, journalOf, linesOf, recordForkStarts, recordSource, recordSummary, saveFile, sha256, stopJournal, tailOf, workingFolderOf, writeIndex, type Capture, type FileState, type IndexedSession, type RecordHeader } from './capture.ts'
+import { basesOf, checkoutOfEntry, continueJournal, isCodePart, journalIn, journalOf, linesOf, recordForkStarts, recordSource, recordSummary, saveFile, sha256, stopJournal, tailOf, workingFolderOf, writeIndex, type Capture, type FileState, type IndexedSession, type RecordHeader } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim } from './claims.ts'
 import { cloneRemote } from './code.ts'
 import { boardData, cmod, cmodPath, dataFolders, devicesOf, runningHere, type MachineRoots } from './device.ts'
@@ -38,8 +38,10 @@ function checkoutsOf(capture: Capture, chosen: string): string {
   return shared === undefined || shared === '/' ? capture.roots.home : shared
 }
 
-const isCheckoutOf = async (capture: Capture, folder: string, repository: string): Promise<boolean> =>
-  !isGuarded(folder, capture.roots.home) && existsSync(join(folder, '.git')) && (await capture.repositoryOf(folder))?.repository === repository
+async function isCheckoutOf(capture: Capture, folder: string, repository: string): Promise<boolean> {
+  const found = await capture.repositoryOf({ folder })
+  return found?.isGuarded !== true && found?.root === folder && found.repository === repository
+}
 
 async function findCheckout(capture: Capture, repository: string, checkouts: string): Promise<string | undefined> {
   const names = (await isFolder(checkouts)) ? await readdir(checkouts) : []
@@ -69,7 +71,7 @@ function relocatedTo(rootsOf: (writer: Writer) => Roots, to: Roots): (header: Re
 
 export async function localFolder(capture: Capture, session: Pick<IndexedSession, 'repo' | 'repoFolder' | 'cwd'>, writer: MachineRoots, chosen: string, ranHere = ''): Promise<string> {
   const { home } = capture.roots
-  if (session.repo !== '' && ranHere !== '' && (await capture.repositoryOf(ranHere))?.repository === session.repo) return ranHere
+  if (session.repo !== '' && ranHere !== '' && (await capture.repositoryOf({ folder: ranHere }))?.repository === session.repo) return ranHere
   if (session.repo !== '') {
     const checkouts = checkoutsOf(capture, chosen)
     return join((await findCheckout(capture, session.repo, checkouts)) ?? join(checkouts, basename(session.repo)), session.repoFolder)
