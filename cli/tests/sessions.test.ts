@@ -3,7 +3,7 @@ import type { Metadata } from '@cmodjs/core/records.js'
 import { expect } from 'bun:test'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
-import { compressHot, followSummary, FRAME_BYTES, journalOf, QUIET_MS, recordSummary, relistSessions, seal, sealQuiet, uploadSessions, writeIndex, type Capture } from '../src/capture.ts'
+import { compressHot, followSummary, FRAME_BYTES, journalOf, QUIET_MS, recordSummary, relistSessions, seal, sealQuiet, uploadSessions, writeIndex, type Capture, type Repository } from '../src/capture.ts'
 import { NOTHING_SHOWN } from '../src/activity.ts'
 import { HeldElsewhere, takeClaim } from '../src/claims.ts'
 import { devicesOf, type Device, type MachineRoots } from '../src/device.ts'
@@ -16,7 +16,7 @@ import { copyT3Marks } from '../src/t3.ts'
 import { SUMMARY_RULES } from '../src/transcript.ts'
 import { test } from './test.ts'
 import { failTest, memoryRelay, noCode, until, type MemoryRelay } from './memory.ts'
-import { captureOn, cmodNames, SESSION, temporaryFolder, uploadFiles } from './program.ts'
+import { captureOn, cmodNames, keyOf, SESSION, temporaryFolder, uploadFiles } from './program.ts'
 
 const mac: Device = { id: 'device-mac', name: 'mac', os: 'darwin', arch: 'arm64' }
 const server: Device = { id: 'device-server', name: 'server', os: 'linux', arch: 'x64' }
@@ -439,7 +439,7 @@ test("a session lists under the repository cmod names for its folder, with the f
   const code = temporaryFolder()
   const [checkout, blog, shell] = [join(code, 'dent'), join(code, 'blog'), join(code, 'shell')]
   for (const folder of [join(checkout, '.git'), join(checkout, 'app'), join(blog, '.git'), shell]) mkdirSync(folder, { recursive: true })
-  const named = new Map([[checkout, 'github.com/alice/dent'], [join(checkout, 'app'), 'github.com/alice/dent'], [blog, 'github.com/alice/blog']])
+  const named = new Map([[checkout, keyOf('github.com/alice/dent', checkout)], [join(checkout, 'app'), keyOf('github.com/alice/dent', checkout)], [blog, keyOf('github.com/alice/blog', blog)]])
   const { roots, capture } = captureOn(mac, relay, undefined, undefined, noCode, undefined, cmodNames(named))
   const [wandered, inBlog] = [crypto.randomUUID(), crypto.randomUUID()]
   const say = async (session: string, cwd: string): Promise<void> => {
@@ -514,14 +514,14 @@ test('resume puts a repository this machine lacks beside the checkouts it has, o
   const index = JSON.parse(new TextDecoder().decode(await relay.read(`sessions/${mac.id}/index.json`))) as Record<string, unknown>[]
   await relay.objects.put(`sessions/${mac.id}/index.json`,new TextEncoder().encode(JSON.stringify(index.map((entry) => ({ ...entry, repo: 'github.com/alice/shop', repoUrl: 'git@github.com:alice/shop.git', repoFolder: '' })))))
 
-  const restoredInto = async (setUp: (folder: string, capture: Capture, named: Map<string, string>) => Promise<void>, checkouts?: string): Promise<string> => {
+  const restoredInto = async (setUp: (folder: string, capture: Capture, named: Map<string, Repository>) => Promise<void>, checkouts?: string): Promise<string> => {
     const folder = join(temporaryFolder(), 'bob')
     const given: string[] = []
-    const named = new Map<string, string>()
+    const named = new Map<string, Repository>()
     const restoreCode = async (_header: Uint8Array, _readPart: unknown, at: string): Promise<string> => {
       given.push(at)
       mkdirSync(join(at, '.git'), { recursive: true })
-      named.set(at, 'github.com/alice/shop')
+      named.set(at, keyOf('github.com/alice/shop', at))
       return at
     }
     const restorer = captureOn(server, relay, folder, undefined, { captureCode: async () => undefined, restoreCode }, undefined, cmodNames(named)).capture
@@ -529,29 +529,29 @@ test('resume puts a repository this machine lacks beside the checkouts it has, o
     await restore(restorer, session, { take: true, ...(checkouts === undefined ? {} : { checkouts: checkouts.replace('<home>', folder) }) })
     return (given[0] ?? '').replace(folder, '<home>')
   }
-  const checkoutsOf = async (capture: Capture, named: Map<string, string>, checkouts: readonly (readonly [folder: string, repository: string, session: string])[]): Promise<void> => {
+  const checkoutsOf = async (capture: Capture, named: Map<string, Repository>, checkouts: readonly (readonly [folder: string, repository: string, session: string])[]): Promise<void> => {
     for (const [folder, repository, id] of checkouts) {
       mkdirSync(join(folder, '.git'), { recursive: true })
-      named.set(folder, repository)
+      named.set(folder, keyOf(repository, folder))
       await recordSummary(capture, id, 'claude', [`{"type":"user","cwd":${JSON.stringify(folder)}}\n`], 1, new Date().toISOString())
     }
   }
-  const withCheckouts = async (folder: string, capture: Capture, named: Map<string, string>): Promise<void> =>
+  const withCheckouts = async (folder: string, capture: Capture, named: Map<string, Repository>): Promise<void> =>
     await checkoutsOf(capture, named, ['blog', 'docs'].map((name) => [join(folder, 'code', name), `github.com/bob/${name}`, crypto.randomUUID()] as const))
-  const ranInElsewhere = async (folder: string, capture: Capture, named: Map<string, string>): Promise<void> =>
+  const ranInElsewhere = async (folder: string, capture: Capture, named: Map<string, Repository>): Promise<void> =>
     await checkoutsOf(capture, named, [[join(folder, 'code', 'shop'), 'github.com/alice/shop', crypto.randomUUID()], [join(folder, 'elsewhere', 'shop'), 'github.com/alice/shop', session]])
   expect(await restoredInto(withCheckouts)).toBe('<home>/code/shop')
   expect(await restoredInto(async () => undefined)).toBe('<home>/shop')
   expect(await restoredInto(withCheckouts, '<home>/src')).toBe('<home>/src/shop')
   expect(await restoredInto(ranInElsewhere)).toBe('<home>/elsewhere/shop')
-  const onDesktop = async (folder: string, _capture: Capture, named: Map<string, string>): Promise<void> => {
+  const onDesktop = async (folder: string, _capture: Capture, named: Map<string, Repository>): Promise<void> => {
     mkdirSync(join(folder, 'Desktop', '.git'), { recursive: true })
-    named.set(join(folder, 'Desktop'), 'github.com/alice/shop')
+    named.set(join(folder, 'Desktop'), { ...keyOf('github.com/alice/shop', join(folder, 'Desktop')), isGuarded: true })
   }
-  expect(await restoredInto(onDesktop)).toBe(process.platform === 'darwin' ? '<home>/shop' : '<home>/Desktop')
-  const inBareRepository = async (folder: string, _capture: Capture, named: Map<string, string>): Promise<void> => {
+  expect(await restoredInto(onDesktop)).toBe('<home>/shop')
+  const inBareRepository = async (folder: string, _capture: Capture, named: Map<string, Repository>): Promise<void> => {
     mkdirSync(join(folder, 'shop-bare', 'objects'), { recursive: true })
-    named.set(join(folder, 'shop-bare'), 'github.com/alice/shop')
+    named.set(join(folder, 'shop-bare'), keyOf('github.com/alice/shop'))
   }
   expect(await restoredInto(inBareRepository)).toBe('<home>/shop')
 }, 30_000)

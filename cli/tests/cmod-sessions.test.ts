@@ -196,3 +196,22 @@ test("once cmod runs, each session an older anyhost keyed by its remote hands th
 
   expect(cmod.updated.toSorted()).toEqual([[handed, { repositoryUrl: 'git@github.com:alice/dent.git' }], [kept, { repositoryUrl: 'https://github.com/alice/blog' }]])
 })
+
+test("anyhost logs each repository it gives cmod, and a key it gave clears through cmod, after which the session lists under what cmod names and anyhost never gives it again", async () => {
+  const relay = await memoryRelay()
+  const worker = await machineFor(relay, WORKER, { uploadEvery: 0 })
+  const cmod = cmodServeOf(worker)
+  const handed = 'aaaaaaaa-0000-4000-8000-00000000000a'
+  const db = openDatabase(join(worker.env['XDG_STATE_HOME'] ?? '', 'anyhost'))
+  db.query("insert into sessions (id, tool, title, first_prompt, cwd, repo, last_activity) values (?, 'claude', 'Ship it', 'Ship it', ?, 'git@github.com:alice/dent.git', '2026-12-14T10:00:00.000Z')").run(handed, join(worker.env['HOME'] ?? '', 'work'))
+  db.close()
+  const serve = await serveOn(withCmod(worker.env))
+  const repoOf = (agents: readonly ListedAgent[]): string | undefined => (agents.find(({ id }) => id === handed) as { readonly repo?: string } | undefined)?.repo
+  await watchList(worker.socket, (agents) => repoOf(agents) === 'github.com/alice/dent')
+
+  expect(cmod.update(handed, null)).toBeUndefined()
+  await watchList(worker.socket, (agents) => repoOf(agents) === '')
+
+  expect(serve.logged()).toContain(`anyhost gave cmod git@github.com:alice/dent.git for session ${handed}, and cmod names github.com/alice/dent.`)
+  expect(cmod.updated).toEqual([[handed, { repositoryUrl: 'git@github.com:alice/dent.git' }]])
+})

@@ -8,10 +8,10 @@ import { createInterface } from 'node:readline'
 import { provide, providers, type BoardTasks, type BoardThread, type BoardThreads, type Usage } from '@cmodjs/core/mod.js'
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
 import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './activity.ts'
-import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordParent, recordRepository, unkeyedSessions, recordSource, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Fleet, type Problems } from './capture.ts'
+import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordParent, recordPlace, unkeyedSessions, recordSource, type Repository, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Fleet, type Problems } from './capture.ts'
 import { pausedSessions, resumeStops } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
-import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, type SessionChange, sessionFolders, endSession, endedInCmod, stateFolder, type Running, type RepositoryKey, type SessionRead, type DataFolder, type Device } from './device.ts'
+import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, type SessionChange, sessionFolders, endSession, endedInCmod, stateFolder, type Running, type SessionRead, type DataFolder, type Device } from './device.ts'
 import { closeTerminal, followTerminals, hcPath, isAttach, isKeptShell, isTab, shownAt, label, machinesReached, sendTo, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SPACE_LABEL, type Terminal, type TerminalChange } from './hc.ts'
 import { PLACES, type Place } from './herdr.ts'
 import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machines.ts'
@@ -417,10 +417,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   })
   let release =(_session: string, _holder: string): void => undefined
   let place = (_session: string): void => undefined
-  let repositoryOf: Capture['repositoryOf'] = async () => undefined
+  let lookup: Capture['repositoryOf'] = async () => undefined
   const capture = openCapture(relay, device, roots, {
     db,
-    repositoryOf: (folder) => repositoryOf(folder),
+    repositoryOf: (place) => lookup(place),
     onCode: (session, tool, folder) => queue.add(session, tool, `${folder}/`),
     onReleased: (session, holder) => release(session, holder),
     onPlaced: (changes) => {
@@ -1687,17 +1687,18 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   void releaseHeld().then(placeAll).catch(readFailed('the sessions to place'))
   resumeStops(capture, mover)
   void settle('fork starts', () => indexForkStarts(capture))
-  const importRepositories = async (connection: Awaited<ReturnType<typeof connect>>): Promise<void> => {
+  const importRepositories = async (connection: Awaited<ReturnType<typeof connect>>, unkeyed: ReturnType<typeof unkeyedSessions>): Promise<void> => {
     const outcomes = { given: 0, kept: 0, unheld: 0, failed: 0 }
-    for (const { id, repo, cwd } of unkeyedSessions(capture.db)) {
+    for (const { id, repo } of unkeyed) {
       const outcome = await connection.call('cmod/Sessions', 'update', [id, { repositoryUrl: repo }]).then(
         () => 'given' as const,
         (error: unknown) => ((error as { readonly code?: unknown }).code === NOT_HELD_CODE ? ('unheld' as const) : String(error).includes('already belongs to') ? ('kept' as const) : (readFailed(`the repository cmod keeps for ${id}`)(error), 'failed' as const)),
       )
       outcomes[outcome] += 1
-      const listed = outcome === 'unheld' ? undefined : await sessionRead?.(id).catch(() => undefined)
-      const found = listed?.repository !== undefined && listed.repositoryUrl !== undefined ? { repository: listed.repository, repositoryUrl: listed.repositoryUrl } : await capture.repositoryOf(cwd)
-      if (found !== undefined) recordRepository(capture.db, id, found)
+      await recordPlace(capture, id)
+      if (outcome !== 'given') continue
+      const named = capture.db.query<{ repo: string }, [string]>('select repo from sessions where id = ?').get(id)?.repo ?? ''
+      console.error(`${new Date().toISOString()} anyhost gave cmod ${repo} for session ${id}, and cmod names ${named === '' ? 'no repository' : named}.`)
     }
     if (Object.values(outcomes).some((count) => count > 0)) {
       console.error(`${new Date().toISOString()} anyhost gave cmod the repository of ${outcomes.given} sessions, cmod kept its own for ${outcomes.kept}, holds no ${outcomes.unheld}, and failed ${outcomes.failed}.`)
@@ -1717,14 +1718,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       relay.on('cmod', ({ from, message }) => devices.tell('Message', { device: from.id, message }))
       showToCmod = (session) => connection.call('cmod/UI', 'show', [session, 'anyhost', [], { isVisible: true }])
     mailToCmod = (session, text, mail) => connection.call('cmod/Sessions', 'send', [session, { text, ...mail }]) as Promise<Mailed>
-      repositoryOf = async (folder) => {
-        const found = (await connection.call('cmod/Sessions', 'repository', [folder]).catch((error: unknown) => {
-          readFailed(`the repository cmod names for ${folder}`)(error)
-          return null
-        })) as RepositoryKey | null
-        return found?.repository === undefined || found.repositoryUrl === undefined ? undefined : { repository: found.repository, repositoryUrl: found.repositoryUrl }
-      }
-      void settle('repositories', () => importRepositories(connection))
       provide('cmod/Repository', {
         list: async (prefix) => (await relay.list(`${REPOSITORY}${prefix}`)).map(({ key, size, etag = '' }) => ({ name: key.slice(REPOSITORY.length), size, etag })),
         read: async (name, { path, range }) => {
@@ -1950,6 +1943,36 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           throw error
         }
       }
+      const read = sessionRead
+      const unkeyed = unkeyedSessions(capture.db)
+      const keys = new Map<string, Promise<Repository | undefined>>()
+      const keyOf = (session: string): Promise<Repository | undefined> =>
+        keys.get(session) ??
+        keys.set(session, read(session).catch((error: unknown) => {
+          keys.delete(session)
+          readFailed(`the repository cmod keeps for ${session}`)(error)
+          return undefined
+        })).get(session) ?? Promise.resolve(undefined)
+      lookup = async ({ session, folder }) => {
+        const held = session === undefined ? undefined : await keyOf(session)
+        if (held !== undefined) return held
+        return (await connection.call('cmod/Sessions', 'repository', [folder]).catch((error: unknown) => void readFailed(`the repository cmod names for ${folder}`)(error))) as Repository | null | undefined
+      }
+      void settle('repositories', () => importRepositories(connection, unkeyed))
+      connection.listen(
+        'cmod/Sessions',
+        'Change',
+        (told) => {
+          const { session } = told as SessionChange
+          keys.delete(session)
+          void settle('index', async () => {
+            if (!(await recordPlace(capture, session))) return
+            await writeIndex(capture)
+            sessionsChanged()
+          })
+        },
+        { matcher: { part: ['metadata'] } },
+      )
       let initial: Set<string> | undefined = new Set()
       const hearRunning = (found: Promise<readonly Running[]>): void => {
         changeRead = found.then(runningFound).then(() => undefined, readFailed('the sessions cmod runs here'))
@@ -1984,7 +2007,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       })
       listenToTerminals()
     },
-    (error: unknown) => console.error(`${new Date().toISOString()} anyhost provides nothing to cmod, as connect() failed: ${error instanceof Error ? error.message : String(error)}`),
+    (error: unknown) => {
+      lookup = async () => null
+      console.error(`${new Date().toISOString()} anyhost provides nothing to cmod, as connect() failed: ${error instanceof Error ? error.message : String(error)}`)
+    },
   )
 
   await startLineOffsets(capture)

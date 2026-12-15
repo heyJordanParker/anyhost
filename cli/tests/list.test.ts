@@ -3,7 +3,7 @@ import { test } from './test.ts'
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
-import { anyhostOn, hookOn, isUploaded, LAPTOP, loggedIn, logOf, machineFor, OTHER_SESSION, runningOn, script, serveOn, SESSION, watchList, watchMachines, whenUploaded, WORKER, workerOn, type ListedAgent, type ListedMachine } from './program.ts'
+import { anyhostOn, cmodServeOf, hookOn, isUploaded, LAPTOP, loggedIn, logOf, machineFor, OTHER_SESSION, runningOn, script, serveOn, SESSION, watchList, watchMachines, whenUploaded, withCmod, WORKER, workerOn, type ListedAgent, type ListedMachine } from './program.ts'
 
 const firstPassRead = (lists: () => string[]): Promise<void> => until(() => lists().some((line) => line.includes('--since 1h')), "the first backup pass's read of the sessions cmod ended")
 
@@ -165,7 +165,7 @@ test("a change Claude Code reports, a new session, a /rename and a /cd alike, re
   expect((await session())?.cwd).toBe(moved)
 }, 60_000)
 
-test("a session in ~/Downloads, which macOS guards with a privacy prompt, starts and uploads with no git run in its folder there, while a session in a checkout keeps its code", async () => {
+test("a session in ~/Downloads, which cmod names a folder macOS guards with a privacy prompt, starts and uploads with no git run in its folder there, while a session in a checkout keeps its code", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP, { uploadEvery: 1 })
   const home = laptop.env['HOME'] ?? ''
@@ -173,7 +173,9 @@ test("a session in ~/Downloads, which macOS guards with a privacy prompt, starts
   for (const folder of [guarded, checkout]) mkdirSync(folder, { recursive: true })
   Bun.spawnSync(['git', 'init', '-q', checkout])
   script(join(laptop.folder, 'bin', 'git'), `#!/bin/sh\nprintf '%s %s\\n' "$PWD" "$*" >> ${JSON.stringify(join(laptop.folder, 'git.log'))}\nexec ${Bun.which('git')} "$@"\n`)
-  await serveOn(laptop.env)
+  const cmod = cmodServeOf(laptop)
+  cmod.guarded.add(join(home, 'Downloads'))
+  await serveOn(withCmod(laptop.env))
   for (const [session, cwd, prompt] of [[SESSION, guarded, 'Sort the invoices'], [OTHER_SESSION, checkout, 'Ship the site']] as const) {
     const transcript = join(home, '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${session}.jsonl`)
     mkdirSync(dirname(transcript), { recursive: true })
@@ -184,7 +186,7 @@ test("a session in ~/Downloads, which macOS guards with a privacy prompt, starts
   await whenUploaded(relay, () => isUploaded(relay, SESSION, 'Sort the invoices'))
   await loggedIn(laptop.folder, 'git.log', (line) => line.endsWith('rev-parse --is-bare-repository') && line.includes('/home/work'))
 
-  expect(logOf(laptop.folder, 'git.log').some((line) => line.includes('Downloads'))).toBe(process.platform !== 'darwin')
+  expect(logOf(laptop.folder, 'git.log').some((line) => line.includes('Downloads'))).toBe(false)
 }, 30_000)
 
 test("a reply the agent writes mid-turn reaches the list as it is written, long before the next upload, and a tool it runs after leaves that reply", async () => {

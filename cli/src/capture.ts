@@ -1,4 +1,5 @@
 import { Database } from 'bun:sqlite'
+import type { CmodInterfaces } from 'claude-code'
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, type Stats } from 'node:fs'
 import { open, stat, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, join, relative } from 'node:path'
@@ -82,9 +83,9 @@ export type IndexedSession = {
   readonly board?: boolean
 } & Facts
 export type Code = { readonly captureCode: typeof captureCode; readonly restoreCode: typeof restoreCode }
-export type Repository = { readonly repository: string; readonly repositoryUrl: string }
+export type Repository = NonNullable<ReturnType<CmodInterfaces['cmod/Sessions']['methods']['repository']>>
 export type Capture = Code & {
-  readonly repositoryOf: (folder: string) => Promise<Repository | undefined>
+  readonly repositoryOf: (place: { readonly session?: string; readonly folder: string }) => Promise<Repository | null | undefined>
   readonly relay: Relay
   readonly db: Database
   readonly device: Device
@@ -266,7 +267,7 @@ export function openCapture(
   {
     db = openDatabase(),
     code = { captureCode, restoreCode },
-    repositoryOf = async () => undefined,
+    repositoryOf = async () => null,
     onCode = () => undefined,
     onReleased = () => undefined,
     onPlaced = () => undefined,
@@ -1368,7 +1369,7 @@ function codeRecord(capture: Capture, session: string, path: string, bytes: Uint
 
 export function startCode(capture: Capture, session: string, tool: Tool, problems: Problems, isNow = false): void {
   const folder = workingFolderOf(capture.db, session)
-  if (folder === '' || isTemporary(folder, capture.roots) || isGuarded(folder, capture.roots.home)) return
+  if (folder === '' || isTemporary(folder, capture.roots)) return
   if (capture.codeRuns.has(session) || capture.codeWaiting.has(session)) {
     capture.codeStale.add(session)
     return
@@ -1390,13 +1391,11 @@ export function startCode(capture: Capture, session: string, tool: Tool, problem
   capture.codeLater.delete(session)
   capture.codeReadAt.set(session, Date.now())
   capture.codeStale.delete(session)
-  const run = stat(folder)
-    .then(
-      (found) => found.isDirectory(),
-      () => false,
-    )
-    .then((isFolder) => {
-      if (isFolder) return capture.captureCode(folder, session)
+  const run = capture
+    .repositoryOf({ folder })
+    .then(async (found) => {
+      if (found === undefined || found?.isGuarded === true) return undefined
+      if ((await stat(folder).catch(() => undefined))?.isDirectory() === true) return await capture.captureCode(folder, session)
       if (!capture.missingFolders.has(folder)) console.error(`${new Date().toISOString()} ${folder} is no folder on ${capture.device.name}, so anyhost keeps no code of the sessions that work in it.`)
       capture.missingFolders.add(folder)
       return undefined
@@ -2100,23 +2099,24 @@ export function rewriteProgress(capture: Capture): { readonly done: number; read
   return { done, journals: isRewritten.size }
 }
 
-const GUARDED_FOLDERS = ['Desktop', 'Documents', 'Downloads', 'Library/Mobile Documents', 'Library/Containers', 'Library/Group Containers', '.Trash']
-
-export const isGuarded = (folder: string, home: string): boolean =>
-  process.platform === 'darwin' && [...GUARDED_FOLDERS.map((name) => join(home, name)), '/Volumes'].some((root) => folder === root || folder.startsWith(`${root}/`))
-
-export function checkoutFolderOf(cwd: string, home: string): string {
-  if (cwd === '' || isGuarded(cwd, home) || !existsSync(cwd)) return ''
-  for (let folder = cwd; folder !== dirname(folder); folder = dirname(folder)) if (existsSync(join(folder, '.git'))) return relative(folder, cwd)
-  return ''
+const folderIn = (root: string | undefined, cwd: string): string => {
+  const folder = root === undefined ? '' : relative(root, cwd)
+  return folder.startsWith('..') ? '' : folder
 }
+
+export const placeOf = (found: Repository, cwd: string): Pick<IndexedSession, 'repo' | 'repoFolder'> & { readonly repoUrl: string } => ({
+  repo: found.repository ?? '',
+  repoUrl: found.repositoryUrl ?? '',
+  repoFolder: found.repository === undefined ? '' : folderIn(found.root, cwd),
+})
 
 type Placed = Pick<SessionRow, 'repo' | 'repo_url' | 'repo_folder'>
 
-async function placedIn(capture: Pick<Capture, 'repositoryOf' | 'roots'>, row: Pick<SessionRow, 'repo' | 'repo_url'> | null, cwd: string): Promise<Placed> {
-  const found = cwd === '' ? undefined : await capture.repositoryOf(cwd)
-  const repo = found?.repository ?? row?.repo ?? ''
-  return { repo, repo_url: found?.repositoryUrl ?? row?.repo_url ?? '', repo_folder: repo === '' ? '' : checkoutFolderOf(cwd, capture.roots.home) }
+async function placedIn(capture: Pick<Capture, 'repositoryOf'>, session: string, row: (Placed & Pick<SessionRow, 'cwd'>) | null, cwd: string): Promise<Placed> {
+  const found = cwd === '' ? undefined : await capture.repositoryOf({ session, folder: cwd })
+  if (found === undefined || found === null) return { repo: row?.repo ?? '', repo_url: row?.repo_url ?? '', repo_folder: row?.cwd === cwd ? row.repo_folder : '' }
+  const { repo, repoUrl, repoFolder } = placeOf(found, cwd)
+  return { repo, repo_url: repoUrl, repo_folder: repoFolder }
 }
 
 function sessionRow(db: Database, id: string, tool: Tool): SessionRow {
@@ -2148,7 +2148,7 @@ async function summarizeRow(capture: Pick<Capture, 'db' | 'roots' | 'repositoryO
   let after: Summary = { title: row.title, titleRank: row.title_rank, firstPrompt: row.first_prompt, cwd: row.cwd, entrypoint: row.entrypoint, lastSaid: row.last_said, lastActivity: row.last_activity, lastPromptAt: row.last_prompt_at, source: row.source, metadata: row.metadata }
   for await (const text of texts) after = summarize(after, text, tool)
   const lastActivity = after.lastActivity || writtenAt
-  const placed = await placedIn(capture, row, after.cwd)
+  const placed = await placedIn(capture, id, row, after.cwd)
   const title = (tool === 'codex' ? await codexNameOf(id, capture.roots.codexHome) : undefined) ?? after.title
   db.query(
     `insert into sessions (id, tool, title, title_rank, first_prompt, cwd, repo, repo_url, repo_folder, entrypoint, last_said, last_activity, last_prompt_at, source, metadata, size) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -2232,18 +2232,20 @@ export async function recordFolder(capture: Pick<Capture, 'db' | 'roots' | 'repo
   const { db } = capture
   if (cwd === '') return false
   const row = db.query<Pick<SessionRow, 'cwd' | 'repo' | 'repo_url' | 'repo_folder'>, [string]>('select cwd, repo, repo_url, repo_folder from sessions where id = ?').get(id)
-  const placed = await placedIn(capture, row, cwd)
+  const placed = await placedIn(capture, id, row, cwd)
   if (row !== null && row.cwd === cwd && row.repo === placed.repo && row.repo_url === placed.repo_url && row.repo_folder === placed.repo_folder) return false
   if (row === null) db.query("insert into sessions (id, tool, cwd, repo, repo_url, repo_folder, last_activity) values (?, 'claude', ?, ?, ?, ?, ?)").run(id, cwd, placed.repo, placed.repo_url, placed.repo_folder, at)
   else db.query('update sessions set cwd = ?, repo = ?, repo_url = ?, repo_folder = ? where id = ?').run(cwd, placed.repo, placed.repo_url, placed.repo_folder, id)
   return true
 }
 
-export const unkeyedSessions = (db: Database): readonly Pick<SessionRow, 'id' | 'repo' | 'cwd'>[] =>
-  db.query<Pick<SessionRow, 'id' | 'repo' | 'cwd'>, []>("select id, repo, cwd from sessions where repo != '' and repo_url = ''").all()
+export async function recordPlace(capture: Pick<Capture, 'db' | 'roots' | 'repositoryOf'>, id: string): Promise<boolean> {
+  const cwd = capture.db.query<Pick<SessionRow, 'cwd'>, [string]>('select cwd from sessions where id = ?').get(id)?.cwd ?? ''
+  return cwd !== '' && (await recordFolder(capture, id, cwd, ''))
+}
 
-export const recordRepository = (db: Database, id: string, { repository, repositoryUrl }: Repository): boolean =>
-  db.query('update sessions set repo = ?, repo_url = ? where id = ? and (repo != ? or repo_url != ?)').run(repository, repositoryUrl, id, repository, repositoryUrl).changes > 0
+export const unkeyedSessions = (db: Database): readonly Pick<SessionRow, 'id' | 'repo'>[] =>
+  db.query<Pick<SessionRow, 'id' | 'repo'>, []>("select id, repo from sessions where repo != '' and repo_url = ''").all()
 
 export const recordName = (db: Database, id: string, name: string): boolean =>
   oneLine(name) !== '' && db.query('update sessions set title = ?, title_rank = ? where id = ? and (title != ? or title_rank < ?)').run(oneLine(name), RENAMED_RANK, id, oneLine(name), RENAMED_RANK).changes > 0
