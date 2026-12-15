@@ -12,6 +12,7 @@ import { agentsOf, downloadJournal, listSessions, type Agent } from '../src/sess
 import type { AgentStatus } from '../../relay/protocol.ts'
 import { organize, pin, settle, sharedOf, snooze, type Organize, type Shared } from '../src/shared.ts'
 import { copyT3Marks } from '../src/t3.ts'
+import { SUMMARY_RULES } from '../src/transcript.ts'
 import { test } from './test.ts'
 import { failTest, memoryRelay, until, type MemoryRelay } from './memory.ts'
 import { captureOn, SESSION, temporaryFolder, uploadFiles } from './program.ts'
@@ -75,6 +76,25 @@ test("a session the index alone lists, or whose row predates its last reply, is 
     { id: older, firstPrompt: 'Fix the deploy', lastSaid: 'The deploy works again.', lastActivity: '2026-11-02T10:00:00.000Z' },
   ])
   expect(await relistSessions(capture)).toBe(0)
+})
+
+test("a row an older anyhost summarized as a tool it ran shows the transcript's own last reply once the program starts, or none when the transcript holds none", async () => {
+  const relay = await memoryRelay()
+  const [home, state] = [join(temporaryFolder(), 'home'), join(temporaryFolder(), 'state')]
+  const { roots, capture: before } = captureOn(mac, relay, home, state)
+  const [replied, ranOnly] = [crypto.randomUUID(), crypto.randomUUID()]
+  const said = (session: string, content: object[]): string => `${JSON.stringify({ type: 'assistant', cwd: '/work', sessionId: session, message: { role: 'assistant', content } })}\n`
+  const bash = { type: 'tool_use', name: 'Bash', input: { command: 'bun test' } }
+  writeFileSync(transcriptOf(roots, replied, 'Fix the deploy'), `${readFileSync(transcriptOf(roots, replied, 'Fix the deploy'), 'utf8')}${said(replied, [{ type: 'text', text: 'The deploy works again.' }])}${said(replied, [bash])}`)
+  writeFileSync(transcriptOf(roots, ranOnly, 'Run the tests'), `${readFileSync(transcriptOf(roots, ranOnly, 'Run the tests'), 'utf8')}${said(ranOnly, [bash])}`)
+  for (const session of [replied, ranOnly]) await uploadFiles(before, session, join(roots.claudeHome, 'projects', '-work', `${session}.jsonl`))
+  before.db.query("update sessions set last_said = 'Bash: bun test', titled = ? where id in (?, ?)").run(SUMMARY_RULES - 1, replied, ranOnly)
+  const { capture } = captureOn(mac, relay, home, state)
+
+  await relistSessions(capture)
+
+  const lastSaid = (session: string): string | undefined => capture.db.query<{ last_said: string }, [string]>('select last_said from sessions where id = ?').get(session)?.last_said
+  expect([lastSaid(replied), lastSaid(ranOnly)]).toEqual(['The deploy works again.', ''])
 })
 
 const NOW = Date.parse('2026-11-15T12:00:00.000Z')

@@ -2396,6 +2396,7 @@ export async function relistSessions(capture: Capture): Promise<number> {
         id, tool, entry.title, entry.named === true ? NAMED_RANK : 0, entry.firstPrompt, entry.cwd, entry.repo, entry.repoFolder, entry.entrypoint ?? '', entry.lastSaid ?? '', entry.lastActivity, entry.lastPromptAt ?? '', entry.source ?? '', entry.size,
       )
     }
+    db.query("update sessions set last_said = '' where id = ?").run(id)
     await recordSummaryFrom(capture, id, tool, paths)
     db.query('update sessions set titled = ? where id = ?').run(SUMMARY_RULES, id)
     if (row === undefined || db.query<Pick<SessionRow, 'last_said'>, [string]>('select last_said from sessions where id = ?').get(id)?.last_said !== '') relisted += 1
