@@ -182,6 +182,13 @@ export const visit = (relay: Relay, session: string, at: string): Promise<Shared
 
 const without = <T>(record: Readonly<Record<string, T>>, key: string): Record<string, T> => Object.fromEntries(Object.entries(record).filter(([each]) => each !== key))
 const unpinned = (shared: Shared, session: string): Pick<Shared, 'pinned' | 'pinOrder'> => ({ pinned: without(shared.pinned, session), pinOrder: shared.pinOrder.filter((each) => each !== session) })
+export const pinsInOrder = ({ pinned, pinOrder }: Pick<Shared, 'pinned' | 'pinOrder'>): string[] => [
+  ...Object.entries(pinned)
+    .filter(([session]) => !pinOrder.includes(session))
+    .sort(([a, aAt], [b, bAt]) => bAt.localeCompare(aAt) || (a < b ? -1 : a > b ? 1 : 0))
+    .map(([session]) => session),
+  ...pinOrder,
+]
 const worktreeKey = ({ machine, folder }: Worktree): string => `${machine}\0${folder}`
 
 function moved<T>(list: readonly T[], items: readonly T[], before: T | null, keyOf: (item: T) => string = String): T[] {
@@ -246,7 +253,7 @@ function organized(shared: Shared, change: Exclude<Organize, { op: 'window' }>):
     case 'moveProjects':
       return { ...shared, projectOrder: moved(shared.projectOrder, change.projects, change.before) }
     case 'movePins':
-      return { ...shared, pinOrder: moved(shared.pinOrder, change.sessions, change.before) }
+      return { ...shared, pinOrder: moved(pinsInOrder(shared), change.sessions, change.before) }
     case 'moveWorktrees':
       return { ...shared, worktreeOrder: { ...shared.worktreeOrder, [change.project]: moved(shared.worktreeOrder[change.project] ?? [], change.worktrees, change.before, worktreeKey) } }
     case 'prefer':
