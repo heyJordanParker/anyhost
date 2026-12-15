@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.35] - 2026-12-15
+
+### Fixed
+- A pin dropped at the very top of Pinned stays there, above a session you pinned since your last drag.
+
 ## [0.19.34] - 2026-12-15
 
 ### Fixed
