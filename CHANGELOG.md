@@ -2,6 +2,16 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.37] - 2026-12-16
+
+### Fixed
+- A session in a bare repository's folder backs up its code, where every pass failed with "must be run in a work tree".
+- An open that cmod could not run says what cmod said, where it claimed 60 s had passed.
+- A busy session's code backup rides inside its batch, so it puts fewer objects in R2.
+
+### Changed
+- The relay's usage counts each R2 call it makes, as R2 bills it.
+
 ## [0.19.36] - 2026-12-15
 
 ### Fixed
