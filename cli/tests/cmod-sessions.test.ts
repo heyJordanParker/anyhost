@@ -191,8 +191,11 @@ test("once cmod runs, each session an older anyhost keyed by its remote hands th
   db.close()
 
   await serveOn(withCmod(worker.env))
-  const repoOf = (agents: readonly ListedAgent[], session: string): string | undefined => (agents.find(({ id }) => id === session) as { readonly repo?: string } | undefined)?.repo
-  await watchList(worker.socket, (agents) => repoOf(agents, handed) === 'github.com/alice/dent' && repoOf(agents, kept) === 'github.com/alice/blog')
+  const repos = new Map<string, string | undefined>()
+  await watchList(worker.socket, (agents) => {
+    for (const agent of agents) repos.set(agent.id, (agent as { readonly repo?: string }).repo)
+    return repos.get(handed) === 'github.com/alice/dent' && repos.get(kept) === 'github.com/alice/blog'
+  })
 
   expect(cmod.updated.toSorted()).toEqual([[handed, { repositoryUrl: 'git@github.com:alice/dent.git' }], [kept, { repositoryUrl: 'https://github.com/alice/blog' }]])
 })
