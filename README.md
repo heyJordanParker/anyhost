@@ -69,7 +69,7 @@ The bucket holds:
 
 ```text
 sessions/<device id>/index.json                 every session the machine wrote: title, first prompt, entrypoint, folder, repository, last activity
-journals/<session>/hot/<start>.zst              one upload of the session: what its files gained, at byte <start> of its journal
+batches/<device id>/<time>-<id>.zst             one upload round of the machine: what each session's files gained
 journals/<session>/sealed/<start>-<end>.zst     the uploads of a session that went quiet, up to 64 MiB each
 ```
 
