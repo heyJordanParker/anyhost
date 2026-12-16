@@ -2,6 +2,14 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.38] - 2026-12-16
+
+### Changed
+- Each session lists under the repository and checkout cmod keeps for it, and follows a repository you set or clear with cmod at once.
+- anyhost runs no git in a folder macOS guards behind a privacy prompt, such as Downloads or Desktop, so its start never waits on that prompt.
+- At its first start, anyhost hands cmod the repository of each older session once.
+- anyhost needs cmod 20.21.13 or later.
+
 ## [0.19.37] - 2026-12-16
 
 ### Fixed
