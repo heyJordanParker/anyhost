@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.39] - 2026-12-16
+
+### Changed
+- The relay keeps no usage counts of its own, as Cloudflare's analytics count its requests exactly. A machine Cloudflare refuses still names the daily limit it hit.
+
 ## [0.19.38] - 2026-12-16
 
 ### Changed
