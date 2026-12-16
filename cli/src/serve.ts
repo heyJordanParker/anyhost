@@ -18,7 +18,7 @@ import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machin
 import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiveFork, receiveList, receiveReleased, receiveTell, openHere, showAgent, startNew, statusesElsewhere, tell, type MoveHere, type Moving, type Task } from './move.ts'
 import { connectRelay, poolLimitOf, waitAfter, type Login, type Read, type Relay, type RelayState, type Written } from './relay.ts'
 import { placeBoard, readSession } from './resume.ts'
-import { HOOK_EVENTS, MAX_KEYS, type DeviceRef, type Mail, type Mailed, type Routed } from '../../relay/protocol.ts'
+import { HOOK_EVENTS, MAX_KEYS, type Device as Machine, type DeviceRef, type Mail, type Mailed, type Routed } from '../../relay/protocol.ts'
 import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listSessions, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
 import { serveShell } from './shell.ts'
 import { profiled, PROFILE_MOST_SECONDS } from './profile.ts'
@@ -1261,10 +1261,43 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     }
   }
   const adding = new Map<string, { readonly error?: string }>()
+  let machinesChanged: (part: 'machines' | 'adding') => void = () => undefined
   const machinesListed = async () => {
     const [devices, shared, reached] = await Promise.all([devicesOf(relay), sharedOf(relay), hcPath() === undefined ? [] : machinesReached()])
     const machines = [...devices.values()].filter((device) => device.removedAt === undefined)
     return { devices: [...devices.values()], machines: machines.map((machine) => ({ ...machine, herdr: reachedAt(reached, shared.reach[machine.id])?.name ?? null })) }
+  }
+  const machinesNow = async () => {
+    const [{ machines }, shared, candidates] = await Promise.all([machinesListed(), sharedOf(relay), candidatesOf()])
+    const joined = new Set([...machines.map(({ name }) => name), ...Object.values(shared.reach)])
+    for (const machine of machines) if (machine.connected && shared.reach[machine.id] !== undefined && adding.delete(shared.reach[machine.id] ?? '')) machinesChanged('adding')
+    return {
+      here: device.id,
+      machines,
+      candidates: candidates.filter(({ target }) => !joined.has(target) && !machines.some(({ name }) => name.toLowerCase() === target.toLowerCase())),
+      adding: [...adding].map(([target, { error }]) => ({ target, ...(error === undefined ? {} : { error }) })),
+    }
+  }
+  const addTarget = (target: string): void => {
+    if (adding.has(target) && adding.get(target)?.error === undefined) return
+    adding.set(target, {})
+    machinesChanged('adding')
+    void addMachine(relay, target)
+      .then(
+        () => void adding.delete(target),
+        (error: unknown) => void adding.set(target, { error: error instanceof Error ? error.message : String(error) }),
+      )
+      .finally(() => machinesChanged('adding'))
+  }
+  const removeOther = async (id: string): Promise<void> => {
+    if (id === device.id) throw new Error(`${device.name} is this machine. Remove it from another machine.`)
+    await removeMachine(relay, id)
+    machinesChanged('machines')
+  }
+  const startOn = async (machine: string, folder: string, prompt: string, task?: Task): Promise<{ readonly session: string; readonly machine: string }> => {
+    const session = await startNew(capture, machine, folder, prompt, mover, task)
+    await updateShared(relay, (shared) => ({ ...shared, lastMachine: machine || device.name }))
+    return { session, machine: machine || device.name }
   }
   type Revalidated<T> = { readonly last?: T | undefined; readonly keep?: (value: T) => void; readonly unknown?: T }
   const resyncs: (() => void)[] = []
@@ -1512,16 +1545,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       case '/machines/invite':
         return await throughRelay(() => inviteMachine(relay))
       case '/machines/remove':
-        if (id === device.id) return failed(400, `${device.name} is this machine. Remove it from another machine's /machines.`)
-        return await throughRelay(() => removeMachine(relay, id))
+        return await throughRelay(() => removeOther(id)).catch((error: unknown) => failed(400, error))
       case '/machines/add':
         if (target === '') return failed(400, 'Name the machine to add as ssh reaches it, such as devbox or me@10.0.0.7.')
-        if (adding.get(target)?.error === undefined && adding.has(target)) return Response.json({ target })
-        adding.set(target, {})
-        void addMachine(relay, target).then(
-          () => adding.delete(target),
-          (error: unknown) => adding.set(target, { error: error instanceof Error ? error.message : String(error) }),
-        )
+        addTarget(target)
         return Response.json({ target })
       case '/agents/archive':
         return await throughRelay(() => archiveSession(session, archived))
@@ -1612,11 +1639,8 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         if (!(await keepHere(capture, session, mover))) return failed(400, `No move of ${session} can keep it here now: none runs, or its machine runs it already.`)
         return Response.json({})
       case '/new':
-        return await startNew(capture, machine, folder, prompt, mover, parent === '' ? undefined : { parent, title, ...(model === '' ? {} : { model }), ...(effort === '' ? {} : { effort }) }).then(
-          async (started) => {
-            await updateShared(relay, (shared) => ({ ...shared, lastMachine: machine || device.name }))
-            return Response.json({ session: started, machine: machine || device.name })
-          },
+        return await startOn(machine, folder, prompt, parent === '' ? undefined : { parent, title, ...(model === '' ? {} : { model }), ...(effort === '' ? {} : { effort }) }).then(
+          (started) => Response.json(started),
           (error: unknown) => failed(400, error),
         )
       case '/agents/tell':
@@ -1706,6 +1730,36 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         },
       })
       relay.on('presence', (presence) => devices.tell('Change', { device: presence.device.id }))
+      const joinedOnly = <T>(work: () => Promise<T>): Promise<T> => {
+        const { state } = relay
+        if (state.is === 'unjoined' || state.is === 'refused' || state.is === 'outdated') throw new Error(state.message)
+        return work()
+      }
+      const machineNamed = async (named: string): Promise<Machine> => {
+        const found = (await machinesListed()).machines.find(({ id, name }) => id === named || name === named)
+        if (found === undefined) throw new Error(`No machine joined to your relay is named ${named}. anyhost/Machines machines() lists them.`)
+        return found
+      }
+      const machinesProvided = provide('anyhost/Machines', {
+        machines: () => joinedOnly(async () => (await machinesListed()).machines.map(({ id, name, os, arch, connected, seenAt }) => ({ id, name, os, arch, isReached: connected, seenAt, isHere: id === device.id }))),
+        candidates: () => joinedOnly(async () => (await machinesNow()).candidates.map(({ target, os, online }) => ({ target, os, isOnline: online }))),
+        adding: () => joinedOnly(async () => (await machinesNow()).adding),
+        add: (target) =>
+          joinedOnly(async () => {
+            if (target.trim() === '') throw new Error('Name the machine to add as ssh reaches it, such as devbox or me@10.0.0.7.')
+            addTarget(target.trim())
+          }),
+        invite: () => joinedOnly(() => inviteMachine(relay)),
+        remove: (machine) => joinedOnly(async () => await removeOther((await machineNamed(machine)).id)),
+        start: (machine, folder, prompt = '') => joinedOnly(async () => await startOn((await machineNamed(machine)).name, folder, prompt)),
+        move: (session, machine) =>
+          joinedOnly(async () => {
+            const moving = await move(capture, session, (await machineNamed(machine)).name, mover)
+            return { session: moving.session, ...shownMove(moving) }
+          }),
+      })
+      machinesChanged = (part) => machinesProvided.tell('Change', { part })
+      relay.on('presence', () => machinesChanged('machines'))
       relay.on('cmod', ({ from, message }) => devices.tell('Message', { device: from.id, message }))
       showToCmod = (session) => connection.call('cmod/UI', 'show', [session, 'anyhost', [], { isVisible: true }])
     mailToCmod = (session, text, mail) => connection.call('cmod/Sessions', 'send', [session, { text, ...mail }]) as Promise<Mailed>
@@ -2023,17 +2077,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       const { pathname } = new URL(request.url)
       if (request.method === 'GET' && pathname === '/status') return Response.json(statusOf())
       if (request.method === 'GET' && pathname === '/machines')
-        return await throughRelay(async () => {
-          const [{ machines }, shared, candidates] = await Promise.all([machinesListed(), sharedOf(relay), candidatesOf()])
-          const joined = new Set([...machines.map(({ name }) => name), ...Object.values(shared.reach)])
-          for (const machine of machines) if (machine.connected && shared.reach[machine.id] !== undefined) adding.delete(shared.reach[machine.id] ?? '')
-          return {
-            here: device.id,
-            machines,
-            candidates: candidates.filter(({ target }) => !joined.has(target) && !machines.some(({ name }) => name.toLowerCase() === target.toLowerCase())),
-            adding: [...adding].map(([target, { error }]) => ({ target, ...(error === undefined ? {} : { error }) })),
-          }
-        })
+        return await throughRelay(machinesNow)
       if (request.method === 'GET' && pathname === '/shell') return Response.json({ url: shell.url, token: shell.token })
       if (request.method === 'GET' && pathname === '/debug/profile') {
         const seconds = Number(new URL(request.url).searchParams.get('seconds') ?? 30)
