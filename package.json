@@ -15,7 +15,8 @@
   "files": [
     "hooks",
     "setup",
-    "src"
+    "src",
+    "types"
   ],
   "dependencies": {
     "@cmodjs/core": "^20.21.13"

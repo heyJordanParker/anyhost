@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.20.0] - 2026-12-16
+
+### Added
+- Apps such as cmod's browser app reach your machines through the `anyhost/Machines` interface, typed in `types/index.d.ts`: list every machine and whether the relay reaches it, list the Tailscale machines it can add, add one, invite one, remove one, start a session on one, and move a session to one. It tells `Change` when a machine joins, leaves or drops, and as an add runs.
+
 ## [0.19.41] - 2026-12-16
 
 ### Changed
