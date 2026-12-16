@@ -365,7 +365,7 @@ export function connectRelay(options: RelayOptions): Relay {
       }
       const offline: RelayState = { is: 'offline', message: `The relay at ${used.url} closed the connection with ${event.code}${why === '' ? '' : `: ${why}`}.` }
       if (refusal !== undefined || !/status code: (429|503)$/.test(failed)) return drop(refusal ?? offline)
-      void fetch(`${used.url}/v1/usage`, { signal: AbortSignal.timeout(CONNECT_MS) })
+      void fetch(`${used.url}/v1/limits`, { signal: AbortSignal.timeout(CONNECT_MS) })
         .then(async (answer) => {
           const body = await answer.text()
           return isDailyLimit(answer.status, body) ? DAILY_LIMIT : poolLimitOf(body)

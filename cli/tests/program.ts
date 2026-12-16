@@ -162,6 +162,7 @@ export const SESSION = '11111111-2222-3333-4444-555555555555'
 export const roots = (home: string): MachineRoots => ({ home, claudeHome: join(home, '.claude'), claudeTmp: join(home, 'tmp'), codexHome: join(home, '.codex') })
 export const DAILY_LIMIT = "Cloudflare refuses the relay with its error 1027: the relay's Worker reached the Free plan's limit of 100,000 requests a day, which resets at 00:00 UTC."
 export const REQUESTS_LIMIT = "Cloudflare refuses the relay's Durable Object: it reached the Free plan's 100,000 requests of the day, which Cloudflare resets after 00:00 UTC. The program keeps every change meanwhile and uploads it once the relay answers."
+export const ROWS_LIMIT = "Cloudflare refuses the relay's database: it read the Free plan's 5,000,000 rows of the day, which resets at 00:00 UTC. The program keeps every change meanwhile and uploads it once the relay answers."
 export const decoder = new TextDecoder()
 export const textOfFrame = (frame: Uint8Array): string => decoder.decode(zstdDecompressSync(frame))
 export const HOST: Device = { id: 'device-host', name: 'anyhost-a', os: 'linux', arch: 'arm64' }
