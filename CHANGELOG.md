@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.19.41] - 2026-12-16
+
+### Changed
+- anyhost no longer reads the shared chunks older versions kept in R2, none of which is left, and `anyhost doctor` drops its line about rewriting journals into them.
+- A machine rewrites only the journals it holds, and the relay lends no session for a rewrite.
+
 ## [0.19.40] - 2026-12-16
 
 ### Changed
