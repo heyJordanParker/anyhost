@@ -65,7 +65,7 @@ test("a session the index alone lists, or whose row predates its last reply, is 
   const index = JSON.parse(new TextDecoder().decode(await relay.read(`sessions/${mac.id}/index.json`))) as object[]
   const codexEntry = { id: codex, tool: 'codex', title: '', firstPrompt: '', cwd: '', repo: '', repoFolder: '', entrypoint: '', lastActivity: '2026-11-11T08:00:00.000Z', size: 120, deleted: false }
   await before.relay.runOne({ op: 'put', key: `sessions/${mac.id}/index.json`, bytes: new TextEncoder().encode(JSON.stringify([...index, codexEntry])) })
-  await before.relay.runOne({ op: 'put', key: `journals/${codex}/hot/0000000000000000.zst`, bytes: await compressHot(new TextEncoder().encode('{}\n')) })
+  await before.relay.runOne({ op: 'put', key: `journals/${codex}/sealed/0000000000000000-0000000000000003.zst`, bytes: await compressHot(new TextEncoder().encode('{}\n')) })
   const { capture } = captureOn(mac, relay, home, state)
 
   expect(await relistSessions(capture)).toBe(2)
