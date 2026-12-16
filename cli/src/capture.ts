@@ -58,7 +58,7 @@ const MIGRATIONS: readonly (readonly Migration[])[] = [
   [['sessions', 'metadata', "text not null default ''"]],
   [{ droppedColumn: ['journals', 'untold'] }],
   [['sessions', 'parent', "text not null default ''"]],
-  [['bucket', 'shared_chunks', 'integer not null default 1']],
+  [{ droppedColumn: ['bucket', 'shared_chunks'] }, { droppedTable: 'borrowed_claims' }],
   [['sessions', 'repo_url', "text not null default ''"]],
 ]
 const SCHEMA = OLDEST_SCHEMA + MIGRATIONS.length
@@ -105,13 +105,10 @@ export type Capture = Code & {
   readonly onCode: (session: string, tool: Tool, folder: string) => void
   readonly onReleased: (session: string, holder: string) => void
   readonly holders: Holders
-  fleet: Fleet
-  journalsInR2: { readonly readAt: number; readonly isRewritten: Map<string, boolean> }
   dataFolders: readonly DataFolder[]
   lastIndex: string
   keptIndex?: Promise<readonly IndexedSession[]> | undefined
 }
-export type Fleet = { readonly readAt: number; readonly removed: ReadonlySet<string> }
 export type Problems = { set(key: string, error: unknown): void; clear(key: string): void }
 export type RecordHeader = {
   readonly device: string
@@ -172,7 +169,7 @@ export const keptAnswer = <T>(db: Database, name: string): { readonly last: T | 
 const versionOf = (db: Database): number => db.query<{ user_version: number }, []>('pragma user_version').get()?.user_version ?? 0
 
 function startOver(db: Database): void {
-  for (const table of ['files', 'sessions', 'journals', 'line_offsets', 'holders', 'holders_changed', 'index_changed', 'index_changes', 'index_pruned', 'chunks', 'rewrites', 'borrowed_claims', 'relay_reads', 'kept_answers']) db.run(`drop table if exists ${table}`)
+  for (const table of ['files', 'sessions', 'journals', 'line_offsets', 'holders', 'holders_changed', 'index_changed', 'index_changes', 'index_pruned', 'chunks', 'rewrites', 'relay_reads', 'kept_answers']) db.run(`drop table if exists ${table}`)
   for (const folder of ['code', 'spool', 'bases']) rmSync(join(dirname(db.filename), folder), { recursive: true, force: true })
   db.run(`pragma user_version = ${OLDEST_SCHEMA}`)
 }
@@ -209,7 +206,6 @@ function makeTables(db: Database): void {
   db.run('create table if not exists stored_chunks (session text not null, name text not null, primary key (session, name))')
   db.run('create table if not exists doomed_chunks (session text not null, name text not null, at integer not null, primary key (session, name))')
   db.run("create table if not exists rewrites (session text primary key, done integer not null default 0, at integer not null default 0, ops integer not null default 0, failure text not null default '')")
-  db.run('create table if not exists borrowed_claims (session text primary key)')
   db.run("create table if not exists relay_reads (key text primary key, status integer not null, etag text not null default '', bytes blob not null default x'')")
   db.run('create table if not exists kept_answers (name text primary key, json text not null)')
   db.run('insert into holders_changed (changed) select 0 where not exists (select 1 from holders_changed)')
@@ -297,11 +293,8 @@ export function openCapture(
       onPlaced(changes)
       await releaseTaken(capture, changes).catch((error: unknown) => console.error(`${new Date().toISOString()} anyhost could not stop capturing the sessions another machine took: ${String(error)}`))
     }),
-    fleet: UNREAD_FLEET, journalsInR2: { readAt: 0, isRewritten: new Map() }, dataFolders: [], lastIndex: '',
+    dataFolders: [], lastIndex: '',
   }
-  relay.on('claiming', ({ session, call }) => {
-    if (call.op === 'claim' || call.op === 'commit') db.query('delete from borrowed_claims where session = ?').run(session)
-  })
   return capture
 }
 
@@ -321,16 +314,6 @@ async function releaseTaken(capture: Capture, changes: readonly Claimed[]): Prom
   }
 }
 
-const FLEET_EVERY_MS = 10 * 60_000
-const UNREAD_FLEET: Fleet = { readAt: 0, removed: new Set() }
-
-async function readFleet(capture: Capture, now: number): Promise<boolean> {
-  if (now - capture.fleet.readAt < FLEET_EVERY_MS) return true
-  const devices = await devicesOf(capture.relay).catch(() => undefined)
-  if (devices === undefined) return false
-  capture.fleet = { readAt: now, removed: new Set([...devices.values()].flatMap(({ id, removedAt }) => (removedAt === undefined ? [] : [id]))) }
-  return true
-}
 
 export const isCodePart = (path: string): boolean => path.startsWith('anyhost:code/')
 
@@ -345,8 +328,6 @@ const sealedKey = (session: string, start: number, end: number): string => `${jo
 const rewrittenName = (start: number, end: number, written: number): string => `${position(start)}-${position(end)}-${position(written)}.zst`
 const isCompacted = (frame: Frame): boolean => frame.key.includes('/compacted/')
 const REWRITE_RULES = 4
-const rewrittenKey = (session: string): string => `${journalPrefix(session)}rewritten-${REWRITE_RULES}`
-const isOldMarker = (session: string, key: string): boolean => key !== rewrittenKey(session) && (key === `${journalPrefix(session)}rewritten` || key.startsWith(`${journalPrefix(session)}rewritten-`))
 
 const C = zlib.constants
 const ZSTD_CHUNK_BYTES = 2 ** 20
@@ -394,11 +375,10 @@ export async function downloadBase(relay: Relay, folder: string, name: string): 
 const CHUNKS_AHEAD = 4
 export const chunksPrefix = (session: string): string => `chunks/${session}/`
 export const chunkKey = (session: string, name: string): string => `${chunksPrefix(session)}${name}`
-const sharedChunkKey = (name: string): string => `chunks/${name}`
 const DOOM_MS = 24 * 60 * 60_000
 type ChunkHead = { readonly base?: string }
 export type ChunkReader = (name: string) => Promise<Uint8Array>
-type ChunksRead = Map<string, boolean>
+type ChunksRead = Set<string>
 
 export function chunkReader(relay: Relay, session: string, read?: ChunksRead): ChunkReader {
   const bases = new Map<string, Promise<Uint8Array>>()
@@ -408,10 +388,9 @@ export function chunkReader(relay: Relay, session: string, read?: ChunksRead): C
     return known
   }
   const fetched = async (name: string): Promise<Uint8Array> => {
-    const own = await relay.runOne({ op: 'get', key: chunkKey(session, name) })
-    const got = own.status === 200 ? own : await relay.runOne({ op: 'get', key: sharedChunkKey(name) })
+    const got = await relay.runOne({ op: 'get', key: chunkKey(session, name) })
     if (got.status !== 200) throw new Error(`A record names the chunk ${name}, and the bucket holds no ${chunkKey(session, name)}.`)
-    read?.set(name, own.status === 200)
+    read?.add(name)
     const newline = got.bytes.indexOf(10)
     if (newline < 0) throw new Error(`${chunkKey(session, name)} has no header line.`)
     const { base } = JSON.parse(new TextDecoder().decode(got.bytes.subarray(0, newline))) as ChunkHead
@@ -1534,8 +1513,8 @@ export async function sealJournal(capture: Capture, session: string, tool: Tool,
 const QUIET = "stopped = '' and end > sealed and (written_at < ?1 or sealed_at < ?2)"
 const COMPACTABLE = "stopped = '' and end > 0 and end = sealed and (replaced = 1 or (compact_after <= ? and sealed - compacted_end > compacted_kept))"
 
-export const isUpkeepDue = (capture: Pick<Capture, 'db' | 'journalsInR2'>, now = Date.now()): boolean =>
-  now - capture.journalsInR2.readAt >= JOURNALS_EVERY_MS || capture.db.query(`select 1 from journals where (${QUIET}) or (${COMPACTABLE}) limit 1`).get(now - QUIET_MS, now - SEAL_EVERY_MS, now) !== null
+export const isUpkeepDue = (capture: Pick<Capture, 'db'>, now = Date.now()): boolean =>
+  capture.db.query(`select 1 from journals where (${QUIET}) or (${COMPACTABLE}) limit 1`).get(now - QUIET_MS, now - SEAL_EVERY_MS, now) !== null
 
 export async function sealQuiet(capture: Capture, problems: Problems, now = Date.now()): Promise<Map<string, Set<string>>> {
   const { db, relay, device, sealWaits } = capture
@@ -1790,9 +1769,7 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
   dropSealedSpool(db, session, journal.sealed)
   if (capture.codeRuns.has(session) || capture.codeWaiting.has(session)) return undefined
   const listed = await relay.list(journalPrefix(session))
-  const isSweepDue = db.query('select 1 from doomed_chunks where session = ? and at <= ?').get(session, now - DOOM_MS) !== null
-  if (isForced && !isSweepDue && listed.some(({ key }) => key === rewrittenKey(session))) return { isCurrent: true, ops: 1 }
-  const leftover = listed.flatMap(({ key }) => (key.startsWith(nextPrefix(session)) || isOldMarker(session, key) ? [key] : []))
+  const leftover = listed.flatMap(({ key }) => (key.startsWith(nextPrefix(session)) ? [key] : []))
   if (leftover.length > 0) await Promise.all(relay.run([{ op: 'delete', keys: leftover, holder: session }]))
   const { frames, stale } = framesOf(session, listed)
   const chain = frames.filter((frame) => frame.end !== undefined)
@@ -1808,7 +1785,7 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
   const chunksBefore = db.query<{ count: number }, []>('select count(*) as count from stored_chunks').get()?.count ?? 0
   let reads = 0
   const reader = chunkReader(relay, session)
-  const live: ChunksRead = new Map()
+  const live: ChunksRead = new Set()
   const read: ChunkReader = (name) => ((reads += 1), reader(name))
   const checking = `${staging}.check`
   try {
@@ -1923,7 +1900,6 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
 
 export const REWRITE_OPS_PER_DAY = 20_000
 const DAY_MS = 86_400_000
-const JOURNALS_EVERY_MS = 60 * 60_000
 const HELD = "stopped = '' and holder = '' and end > 0"
 
 async function sweepChunks(capture: Capture, session: string, live: ChunksRead, now: number): Promise<number> {
@@ -1931,14 +1907,6 @@ async function sweepChunks(capture: Capture, session: string, live: ChunksRead, 
   return await underChunkLock(session, async () => {
     const stored = new Set((await relay.list(chunksPrefix(session))).map(({ key }) => key.slice(chunksPrefix(session).length)))
     let ops = 1
-    for (const [name, isOwn] of live) {
-      if (isOwn || stored.has(name)) continue
-      const shared = await relay.runOne({ op: 'get', key: sharedChunkKey(name) })
-      if (shared.status !== 200) throw new Error(`The journal of ${session} names the chunk ${name}, and the bucket holds no ${sharedChunkKey(name)} to copy into ${chunkKey(session, name)}.`)
-      const put = await relay.runOne({ op: 'put', key: chunkKey(session, name), bytes: shared.bytes, if: { none: '*' } })
-      if (put.status !== 200 && put.status !== 412) throw new Error(`The relay answered ${put.status} to the put of ${chunkKey(session, name)}.`)
-      ops += 2
-    }
     const unnamed = [...stored].filter((name) => !live.has(name))
     const due = new Set(db.query<{ name: string }, [string, number]>('select name from doomed_chunks where session = ? and at <= ?').all(session, now - DOOM_MS).map(({ name }) => name))
     const gone = unnamed.filter((name) => due.has(name))
@@ -1947,7 +1915,7 @@ async function sweepChunks(capture: Capture, session: string, live: ChunksRead, 
       ops += 1
     }
     db.transaction(() => {
-      for (const name of [...live.keys(), ...gone]) db.query('delete from doomed_chunks where session = ? and name = ?').run(session, name)
+      for (const name of [...live, ...gone]) db.query('delete from doomed_chunks where session = ? and name = ?').run(session, name)
       for (const name of unnamed.filter((name) => !due.has(name))) {
         db.query('insert or ignore into doomed_chunks (session, name, at) values (?, ?, ?)').run(session, name, now)
         db.query('delete from stored_chunks where session = ? and name = ?').run(session, name)
@@ -1957,139 +1925,38 @@ async function sweepChunks(capture: Capture, session: string, live: ChunksRead, 
   })
 }
 
-export async function journalsIn(relay: Relay): Promise<Map<string, boolean>> {
-  const isRewritten = new Map<string, boolean>()
-  let cursor: string | undefined
-  do {
-    const answer = await relay.runOne({ op: 'list', prefix: 'journals/', ...(cursor === undefined ? {} : { cursor }) })
-    for (const { key } of answer.objects) {
-      const session = key.split('/')[1] ?? ''
-      isRewritten.set(session, isRewritten.get(session) === true || key === rewrittenKey(session))
-    }
-    cursor = answer.cursor
-  } while (cursor !== undefined)
-  for (const session of (await relay.runOne({ op: 'batched' })).sessions) if (!isRewritten.has(session)) isRewritten.set(session, false)
-  return isRewritten
-}
-
-async function markRewritten(capture: Capture, session: string): Promise<void> {
-  await capture.relay.runOne({ op: 'put', key: rewrittenKey(session), bytes: new Uint8Array(), if: { none: '*' } })
-  capture.journalsInR2.isRewritten.set(session, true)
-}
-
-async function readJournalsInR2(capture: Capture, now: number): Promise<void> {
-  if (now - capture.journalsInR2.readAt < JOURNALS_EVERY_MS || capture.db.query('select 1 from bucket where shared_chunks = 0').get() !== null) return
-  capture.journalsInR2 = { readAt: now, isRewritten: await journalsIn(capture.relay) }
-  for (const { session } of capture.db.query<{ session: string }, [number]>('select session from rewrites where done = 1 and rules = ?').all(REWRITE_RULES)) {
-    if (capture.journalsInR2.isRewritten.get(session) === false) await markRewritten(capture, session)
-  }
-  if (![...capture.journalsInR2.isRewritten.values()].every((isRewritten) => isRewritten)) return
-  if (await deleteSharedChunks(capture.relay, now)) capture.db.run('update bucket set shared_chunks = 0')
-}
-
-async function deleteSharedChunks(relay: Relay, now: number): Promise<boolean> {
-  const shared = (await relay.list('chunks/')).filter(({ key }) => !key.slice('chunks/'.length).includes('/'))
-  const old = shared.flatMap(({ key, uploaded }) => ((uploaded ?? now) <= now - DOOM_MS ? [key] : []))
-  for (let from = 0; from < old.length; from += MAX_KEYS) await relay.runOne({ op: 'delete', keys: old.slice(from, from + MAX_KEYS) })
-  return old.length === shared.length
-}
-
-async function giveBack(capture: Capture): Promise<void> {
-  const { db, relay } = capture
-  for (const { session } of db.query<{ session: string }, []>('select session from borrowed_claims').all()) {
-    if (db.query('select 1 from borrowed_claims where session = ?').get(session) === null) continue
-    await relay.runOne({ op: 'forget', session, borrow: true })
-    db.query('delete from borrowed_claims where session = ?').run(session)
-  }
-}
-
-type NextRewrite = { readonly session: string; readonly tool: Tool | undefined; readonly claim?: Extract<Call, { readonly op: 'claim' }> }
-
-async function unheldNext(capture: Capture, now: number): Promise<NextRewrite | undefined> {
-  const { db, device, fleet } = capture
-  const captured = new Set(db.query<{ session: string }, []>("select session from journals where stopped = ''").all().map(({ session }) => session))
-  const tried = new Set(db.query<{ session: string }, [number, number]>('select session from rewrites where (done = 1 and rules = ?1) or at > ?2').all(REWRITE_RULES, now - DAY_MS).map(({ session }) => session))
-  const holders = await capture.holders.current()
-  for (const [session, isRewritten] of capture.journalsInR2.isRewritten) {
-    if (isRewritten || captured.has(session) || tried.has(session)) continue
-    const holder = holders.get(session)
-    const claim: NextRewrite['claim'] = holder === undefined ? { op: 'claim', session, take: false, borrow: true } : fleet.removed.has(holder) ? { op: 'claim', session, take: true, if: { gone: true }, borrow: true } : undefined
-    if (holder !== device.id && claim === undefined) continue
-    if (await isRewrittenSince(capture, session)) continue
-    const tool = db.query<{ tool: Tool }, [string]>('select tool from sessions where id = ?').get(session)?.tool
-    return { session, tool, ...(claim === undefined ? {} : { claim }) }
-  }
-  return undefined
-}
-
-async function isRewrittenSince(capture: Capture, session: string): Promise<boolean> {
-  const isRewritten = (await capture.relay.list(rewrittenKey(session))).some(({ key }) => key === rewrittenKey(session))
-  if (isRewritten) capture.journalsInR2.isRewritten.set(session, true)
-  return isRewritten
-}
-
 export async function rewriteNext(capture: Capture, problems: Problems, now = Date.now()): Promise<string | undefined> {
   const { db, relay } = capture
-  await readJournalsInR2(capture, now).then(
-    () => problems.clear('rewrite list'),
-    (error: unknown) => problems.set('rewrite list', error),
-  )
   const spent = db.query<{ ops: number }, [number]>('select coalesce(sum(ops), 0) as ops from rewrites where at > ?').get(now - DAY_MS)?.ops ?? 0
-  if (spent >= REWRITE_OPS_PER_DAY || !(await readFleet(capture, now))) return undefined
-  const isGivenBack = await giveBack(capture).then(
-    () => (problems.clear('borrowed claims'), true),
-    (error: unknown) => (problems.set('borrowed claims', error), false),
-  )
-  if (!isGivenBack) return undefined
+  if (spent >= REWRITE_OPS_PER_DAY) return undefined
   const sweep = db
     .query<{ session: string; tool: Tool }, [number, number]>(`select session, tool from journals where ${HELD} and end = sealed and session in (select session from doomed_chunks where at <= ?1) and session not in (select session from rewrites where done = 0 and at > ?2) limit 1`)
     .get(now - DOOM_MS, now - DAY_MS)
   const held = db
     .query<{ session: string; tool: Tool }, [number, number]>(`select session, tool from journals where ${HELD} and end = sealed and session not in (select session from rewrites where (done = 1 and rules = ?1) or at > ?2) order by written_at limit 1`)
     .get(REWRITE_RULES, now - DAY_MS)
-  const next: NextRewrite | undefined = sweep ?? held ?? (await unheldNext(capture, now))
-  if (next === undefined) return undefined
-  const { session, tool, claim } = next
+  const next = sweep ?? held
+  if (next === null) return undefined
+  const { session, tool } = next
   const record = (done: boolean, ops: number, failure: string): void =>
     void db.query('insert or replace into rewrites (session, done, at, ops, failure, rules) values (?, ?, ?, ?, ?, ?)').run(session, Number(done), now, ops, failure, REWRITE_RULES)
   record(false, 1, `The rewrite of ${session}'s journal that started at ${new Date(now).toISOString()} never finished, as the program stopped during it.`)
   try {
-    if (claim !== undefined) {
-      const claiming = relay.runOne(claim)
-      db.query('insert or replace into borrowed_claims (session) values (?)').run(session)
-      const claimed = await claiming
-      if (claimed.status === 409) {
-        db.query('delete from borrowed_claims where session = ?').run(session)
-        record(false, 1, `${claimed.holder.name} holds the session ${session}, so it rewrites the journal itself.`)
-        return session
-      }
-    }
     const rewritten = await rewriteJournal(capture, session, tool, now, { lagMs: 0, isForced: true })
     if (rewritten === undefined) {
       db.query('delete from rewrites where session = ?').run(session)
       return undefined
     }
     await deleteReplaced(relay, session)
-    if (rewritten.isCurrent) await markRewritten(capture, session)
     const failure = rewritten.isCurrent ? '' : `A record of ${session}'s journal still names a base whose file does not replay to its record's sha256, so anyhost keeps it as it is.`
-    record(rewritten.isCurrent, rewritten.ops + 1 + (claim === undefined ? 0 : 4), failure)
+    record(rewritten.isCurrent, rewritten.ops + 1, failure)
     if (failure === '') problems.clear(`rewrite ${session}`)
     else problems.set(`rewrite ${session}`, failure)
   } catch (error) {
     record(false, 1, error instanceof Error ? error.message : String(error))
     problems.set(`rewrite ${session}`, error)
-  } finally {
-    if (claim !== undefined) await giveBack(capture).catch((error: unknown) => problems.set('borrowed claims', error))
   }
   return session
-}
-
-export function rewriteProgress(capture: Capture): { readonly done: number; readonly journals: number } | undefined {
-  const { readAt, isRewritten } = capture.journalsInR2
-  if (readAt === 0) return undefined
-  let done = 0
-  for (const isDone of isRewritten.values()) if (isDone) done += 1
-  return { done, journals: isRewritten.size }
 }
 
 const folderIn = (root: string | undefined, cwd: string): string => {
@@ -2363,8 +2230,8 @@ function keptIndexOf(capture: Capture): Promise<readonly IndexedSession[]> {
 }
 
 export async function relistSessions(capture: Capture): Promise<number> {
-  const { relay, db } = capture
-  const journaled = await journalsIn(relay)
+  const { db } = capture
+  const journaled = new Set(db.query<{ session: string }, []>('select session from journals').all().map(({ session }) => session))
   const rows = new Map(db.query<Pick<SessionRow, 'id' | 'cwd' | 'last_said'> & { readonly titled: number }, []>('select id, cwd, last_said, titled from sessions').all().map((row) => [row.id, row]))
   const kept = new Map((await keptIndexOf(capture)).map((entry) => [entry.id, entry]))
   let relisted = 0

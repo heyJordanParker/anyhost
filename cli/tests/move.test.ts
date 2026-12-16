@@ -25,7 +25,7 @@ test("a move waits for the turn to end, releases the laptop's copy through cmod,
   expect(steps).toEqual(['waiting', 'uploading', 'moving', 'moved'])
   expect(last.line).toMatch(new RegExp(`^${WORKER.name} restored ${SESSION.slice(0, 8)} in \\d+\\.\\d s and runs it\\.$`))
   expect((await relay.claims()).get(SESSION)).toBe(WORKER.id)
-  expect((await relay.keys(`journals/${SESSION}/`)).filter((key) => !key.endsWith('/rewritten-4')).every((key) => key.includes('/sealed/'))).toBe(true)
+  expect((await relay.keys(`journals/${SESSION}/`)).every((key) => key.includes('/sealed/'))).toBe(true)
   const workerHome = worker.env['HOME'] ?? ''
   const workerCwd = join(workerHome, 'work')
   expect(readFileSync(join(workerCwd, 'notes.txt'), 'utf8')).toBe('the plan for the trip\n')

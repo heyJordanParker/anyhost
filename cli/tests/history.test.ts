@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from '
 import { dirname, join } from 'node:path'
 import zlib from 'node:zlib'
 import { NOTHING_SHOWN } from '../src/activity.ts'
-import { chunkKey, compressHot, decompress, encodeRecord, openCapture, openDatabase, piecesOf, QUIET_MS, REWRITE_OPS_PER_DAY, rewriteNext, rewriteProgress, sealQuiet, sha256, writeIndex, type Capture, type IndexedSession, type RecordHeader } from '../src/capture.ts'
+import { chunkKey, decompress, openCapture, openDatabase, piecesOf, QUIET_MS, rewriteNext, sealQuiet, sha256, writeIndex, type Capture, type RecordHeader } from '../src/capture.ts'
 import type { Device } from '../src/device.ts'
 import { forkAgent, type MoveHere } from '../src/move.ts'
 import { restore } from '../src/resume.ts'
@@ -85,9 +85,8 @@ async function headersOf(relay: MemoryRelay, session: string): Promise<RecordHea
   return headers
 }
 
-async function writtenByOlderAnyhost(relay: MemoryRelay, capture: Capture, session: string): Promise<void> {
+function writtenByOlderAnyhost(capture: Capture, session: string): void {
   capture.db.query('delete from rewrites where session = ?').run(session)
-  await relay.objects.delete(`journals/${session}/rewritten-4`)
 }
 
 async function parentOn(relay: MemoryRelay, turns = 900, home = join(temporaryFolder(), 'home'), saidBytes = 600) {
@@ -224,14 +223,6 @@ test('a chunk whose delta does not round-trip goes up whole, and still restores 
   expect(readFileSync(path, 'utf8')).toBe(text)
 }, 60_000)
 
-const position = (at: number): string => String(at).padStart(16, '0')
-const C = zlib.constants
-
-function oldDelta(bytes: Uint8Array, base: Uint8Array): Uint8Array {
-  const compressed = zlib.zstdCompressSync(bytes, { params: { [C.ZSTD_c_compressionLevel]: 3, [C.ZSTD_c_windowLog]: 24 }, dictionary: base } as zlib.ZstdOptions)
-  return Buffer.concat([Buffer.from(`${JSON.stringify({ size: compressed.length, from: 0, to: base.length })}\n`), compressed])
-}
-
 async function replayedOf(relay: MemoryRelay, session: string): Promise<Map<string, string>> {
   const reader: Device = { id: 'device-reader', name: 'reader', os: 'linux', arch: 'x64' }
   const replayed = await downloadJournal(relay.connect(reader, { home: '/x', claudeHome: '/x/.claude', claudeTmp: '/x/tmp', codexHome: '/x/.codex' }), session, temporaryFolder(), ({ path }) => path)
@@ -244,48 +235,6 @@ async function replayedOf(relay: MemoryRelay, session: string): Promise<Map<stri
   return texts
 }
 
-async function oldFormOn(relay: MemoryRelay, home: string) {
-  const writer = captureOn(mac, relay, home)
-  await writer.capture.relay.runOne({ op: 'devices' })
-  const fork = 'f0f0f0f0-0000-4000-8000-000000000001'
-  const folder = join(writer.roots.claudeHome, 'projects', '-work')
-  const transcript = join(folder, `${fork}.jsonl`)
-  const output = join(folder, fork, 'tool-results', 'b1.txt')
-  const history = conversation(PARENT, join(home, 'work'), 900)
-  const base = Buffer.from(history.slice(history.indexOf('\n') + 1))
-  const forked = rewrittenFork(history, fork, 'Only in the fork')
-  const turn = turnOf(fork, 'Book the train')
-  const at = (header: Omit<RecordHeader, 'device'>, body: string | Uint8Array): Uint8Array[] => encodeRecord({ device: mac.id, ...header }, typeof body === 'string' ? Buffer.from(body) : body)
-  const after = (text: string) => ({ size: Buffer.byteLength(text), sha256: sha256(Buffer.from(text)) })
-  const baseName = sha256(base)
-  const compacted = Buffer.concat([
-    ...at({ path: output, at: 0, size: Buffer.byteLength('the first output\n'), after: after('the first output\n') }, 'the first output\n'),
-    ...((delta) => at({ path: transcript, at: 0, size: delta.length, after: after(forked), base: baseName }, delta))(oldDelta(Buffer.from(forked), base)),
-  ])
-  const sealed = Buffer.concat([
-    ...at({ path: output, at: 0, size: Buffer.byteLength('the second output\n'), after: after('the second output\n') }, 'the second output\n'),
-    ...at({ path: transcript, at: Buffer.byteLength(forked), size: Buffer.byteLength(turn), after: after(`${forked}${turn}`) }, turn),
-  ])
-  const end = compacted.length + sealed.length
-  await relay.objects.put(`bases/${baseName}`, zlib.zstdCompressSync(base))
-  await relay.objects.put(`journals/${fork}/compacted/${position(0)}-${position(compacted.length)}.zst`, await compressHot(compacted))
-  await relay.objects.put(`journals/${fork}/sealed/${position(compacted.length)}-${position(end)}.zst`, await compressHot(sealed))
-  const entry: IndexedSession = { id: fork, tool: 'claude', title: 'Plan the trip', firstPrompt: 'Only in the fork', cwd: join(home, 'work'), repo: '', repoFolder: '', entrypoint: 'cli', lastSaid: '', lastActivity: '2026-11-14T09:00:00.000Z', lastPromptAt: '', source: '', size: end, deleted: false, parent: '', isHeadless: false, metadata: {} }
-  await relay.objects.put(`sessions/${mac.id}/index.json`, JSON.stringify([entry]))
-  return { fork, transcript, output, written: new Map([[transcript, `${forked}${turn}`], [output, 'the second output\n']]) }
-}
-
-
-test("once every journal is rewritten and R2 holds no shared chunk, the rewrite pass lists nothing in R2 again", async () => {
-  const relay = await memoryRelay()
-  const { a } = await parentOn(relay, 4)
-  await rewriteNext(a.capture, failTest)
-  const before = relay.requests.length
-
-  await rewriteNext(a.capture, failTest, Date.now() + 2 * 3_600_000)
-
-  expect(relay.requests.slice(before).flat().filter(({ op }) => op === 'list')).toEqual([])
-}, 60_000)
 
 test("a new session's journal is written under the current rules, so no rewrite reads it back from R2", async () => {
   const relay = await memoryRelay()
@@ -297,13 +246,12 @@ test("a new session's journal is written under the current rules, so no rewrite 
 
   expect(rewritten).toBeUndefined()
   expect(relay.requests.slice(before).flat().filter(({ op }) => op === 'get')).toEqual([])
-  expect(rewriteProgress(a.capture)).toEqual({ done: 1, journals: 1 })
 }, 60_000)
 
 test('a rewrite the program stopped in the middle of waits a day as a failed one does, instead of starting over at the next start', async () => {
   const relay = await memoryRelay()
   const { a, parent, history } = await parentOn(relay, 4)
-  await writtenByOlderAnyhost(relay, a.capture, PARENT)
+  writtenByOlderAnyhost(a.capture, PARENT)
   await sealQuiet(a.capture, failTest, Date.now() + QUIET_MS + 1)
   let isListing = false
   relay.before = (op) => (op.op === 'list' && op.prefix === `journals/${PARENT}/` ? ((isListing = true), new Promise<void>(() => undefined)) : undefined)
@@ -315,42 +263,7 @@ test('a rewrite the program stopped in the middle of waits a day as a failed one
   const passes = [await rewriteNext(restarted, failTest), await rewriteNext(restarted, failTest, Date.now() + 86_400_000 + 1)]
 
   expect(passes).toEqual([undefined, PARENT])
-  expect(rewriteProgress(restarted)).toEqual({ done: 1, journals: 1 })
   expect((await replayedOf(relay, PARENT)).get(parent)).toBe(history)
-}, 60_000)
-
-const third: Device = { id: 'device-third', name: 'third', os: 'linux', arch: 'x64' }
-
-test('two machines race for one journal nobody holds, and exactly one of them rewrites it', async () => {
-  const relay = await memoryRelay()
-  const { fork, written } = await oldFormOn(relay, join(temporaryFolder(), 'home'))
-  const [b, c] = [captureOn(server, relay), captureOn(third, relay)]
-
-  const passes = await Promise.all([rewriteNext(b.capture, failTest), rewriteNext(c.capture, failTest)])
-
-  expect(passes).toContain(fork)
-  expect(relay.puts.filter(({ key }) => key.startsWith(`journals/${fork}/next/`))).toHaveLength(1)
-  expect(relay.puts.filter(({ key }) => key.startsWith(`journals/${fork}/compacted/`))).toHaveLength(1)
-  expect(await relay.keys(`journals/${fork}/`)).toEqual([expect.stringMatching(/\/compacted\/\d{16}-\d{16}-0000000000000001\.zst$/), `journals/${fork}/rewritten-4`])
-  expect((await relay.claims()).has(fork)).toBe(false)
-  expect(await replayedOf(relay, fork)).toEqual(written)
-  expect(await Promise.all([rewriteNext(b.capture, failTest), rewriteNext(c.capture, failTest)])).toEqual([undefined, undefined])
-}, 60_000)
-
-test('every machine reads not yet while one journal nobody holds keeps its old form, and done once one machine rewrote it', async () => {
-  const relay = await memoryRelay()
-  const { fork } = await oldFormOn(relay, join(temporaryFolder(), 'home'))
-  const [b, c] = [captureOn(server, relay), captureOn(third, relay)]
-  b.capture.db.query('insert into rewrites (session, done, at, ops) values (?, 0, ?, ?)').run('spent', Date.now(), REWRITE_OPS_PER_DAY)
-
-  const spent = [await rewriteNext(b.capture, failTest), rewriteProgress(b.capture)]
-  b.capture.db.run("delete from rewrites where session = 'spent'")
-  const rewritten = [await rewriteNext(b.capture, failTest), rewriteProgress(b.capture)]
-  const elsewhere = [await rewriteNext(c.capture, failTest), rewriteProgress(c.capture)]
-
-  expect(spent).toEqual([undefined, { done: 0, journals: 1 }])
-  expect(rewritten).toEqual([fork, { done: 1, journals: 1 }])
-  expect(elsewhere).toEqual([undefined, { done: 1, journals: 1 }])
 }, 60_000)
 
 test('a fork of version 1 derives exactly these bytes from this source, so every fork record keeps restoring as later versions come', async () => {
@@ -410,7 +323,7 @@ test('a chunk whose key already holds other bytes is written over once read, and
 test('a chunk no record names any more leaves R2 at the first rewrite a day after another rewrite found it unnamed, and a chunk the journal names stays', async () => {
   const relay = await memoryRelay()
   const { a, parent, history } = await parentOn(relay)
-  await writtenByOlderAnyhost(relay, a.capture, PARENT)
+  writtenByOlderAnyhost(a.capture, PARENT)
   const named = await relay.keys(`chunks/${PARENT}/`)
   const orphan = chunkKey(PARENT, sha256(new TextEncoder().encode('a piece of a version no record names any more')))
   await relay.objects.put(orphan, new TextEncoder().encode('{}\nzstd'))
@@ -428,24 +341,3 @@ test('a chunk no record names any more leaves R2 at the first rewrite a day afte
   expect((await replayedOf(relay, PARENT)).get(parent)).toBe(history)
 }, 60_000)
 
-test("a journal whose records name chunks in the shared chunks/ folder of an older anyhost gets its own copy of them at its rewrite, the shared ones leave R2 a day after every journal has its own, and it restores without them", async () => {
-  const relay = await memoryRelay()
-  const { a, parent, history } = await parentOn(relay)
-  await writtenByOlderAnyhost(relay, a.capture, PARENT)
-  const own = await relay.keys(`chunks/${PARENT}/`)
-  for (const key of own) {
-    await relay.objects.put(`chunks/${key.split('/')[2]}`, (await relay.read(key)) ?? new Uint8Array())
-    await relay.objects.delete(key)
-  }
-  await sealQuiet(a.capture, failTest, Date.now() + QUIET_MS + 1)
-
-  const now = Date.now()
-  expect(await rewriteNext(a.capture, failTest, now)).toBe(PARENT)
-  const kept = await relay.keys('chunks/')
-  await rewriteNext(a.capture, failTest, now + 86_400_000)
-
-  expect(own.length).toBeGreaterThan(0)
-  expect(kept).toEqual([...own, ...own.map((key) => `chunks/${key.split('/')[2]}`)].sort())
-  expect(await relay.keys('chunks/')).toEqual(own)
-  expect((await replayedOf(relay, PARENT)).get(parent)).toBe(history)
-}, 60_000)

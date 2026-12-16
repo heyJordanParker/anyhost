@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline'
 import { provide, providers, type BoardTasks, type BoardThread, type BoardThreads, type Usage } from '@cmodjs/core/mod.js'
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
 import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './activity.ts'
-import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordParent, recordPlace, unkeyedSessions, recordSource, type Repository, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, rewriteProgress, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Fleet, type Problems } from './capture.ts'
+import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordParent, recordPlace, unkeyedSessions, recordSource, type Repository, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Problems } from './capture.ts'
 import { pausedSessions, resumeStops } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
 import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, type SessionChange, sessionFolders, endSession, endedInCmod, stateFolder, type Running, type SessionRead, type DataFolder, type Device } from './device.ts'
@@ -135,7 +135,6 @@ export type Status = {
   readonly capturedAt: string
   readonly problems: readonly string[]
   readonly journalGaps: readonly string[]
-  readonly rewritten?: { readonly done: number; readonly journals: number }
   readonly updateProblem?: string
   readonly needsLogin?: true
   readonly connecting?: Connecting
@@ -315,8 +314,6 @@ export class UploadQueue {
 
 type Upkeep = {
   readonly sealWaits: readonly (readonly [string, { readonly failures: number; readonly passes: number }])[]
-  readonly fleet: Omit<Fleet, 'removed'> & { readonly removed: readonly string[] }
-  readonly journalsInR2: { readonly readAt: number; readonly isRewritten: readonly (readonly [string, boolean])[] }
 }
 type Work = { readonly upload: { readonly session: string; readonly tool: Tool; readonly paths: readonly string[] } } | { readonly upkeep: Upkeep & { readonly codeBusy: readonly string[] } }
 type Job = { readonly login: Login; readonly dataFolders: readonly DataFolder[]; readonly isEveryWrite: boolean } & Work
@@ -335,15 +332,11 @@ type JobLine = {
 
 const upkeepOf = (capture: Capture): Upkeep => ({
   sealWaits: [...capture.sealWaits],
-  fleet: { ...capture.fleet, removed: [...capture.fleet.removed] },
-  journalsInR2: { readAt: capture.journalsInR2.readAt, isRewritten: [...capture.journalsInR2.isRewritten] },
 })
 
 function keepUpkeep(capture: Capture, upkeep: Upkeep): void {
   capture.sealWaits.clear()
   for (const [session, wait] of upkeep.sealWaits) capture.sealWaits.set(session, { ...wait })
-  capture.fleet = { ...upkeep.fleet, removed: new Set(upkeep.fleet.removed) }
-  capture.journalsInR2 = { readAt: upkeep.journalsInR2.readAt, isRewritten: new Map(upkeep.journalsInR2.isRewritten) }
 }
 
 const ownCommand = (): string[] => (import.meta.dir.startsWith('/$bunfs/') ? [process.execPath] : [process.execPath, join(import.meta.dir, 'main.ts')])
@@ -1252,7 +1245,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   const statusOf = (): Status => {
     const { state, url } = relay
     const updateProblem = current.get('relay update')
-    const rewritten = rewriteProgress(capture)
     return {
       device,
       relay: { url, state: state.is, message: 'message' in state ? state.message : '', bucket: state.is === 'connected' ? state.welcome.bucket : (countedRelay(capture.db)?.bucket ?? '') },
@@ -1262,7 +1254,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       problems: [...current].filter(([key]) => !key.startsWith('journal ') && key !== 'relay update').map(([, line]) => line),
       journalGaps: [...current].filter(([key]) => key.startsWith('journal ')).map(([, line]) => line),
       purges: nextPurges,
-      ...(rewritten === undefined ? {} : { rewritten }),
       ...(updateProblem === undefined ? {} : { updateProblem }),
       ...(isLoginNeeded ? { needsLogin: true } : {}),
       ...(connecting === undefined ? {} : { connecting: connecting.view }),
