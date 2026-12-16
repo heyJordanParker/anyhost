@@ -573,23 +573,16 @@ export const encodeRecord = (header: RecordHeader, bytes: Uint8Array): Uint8Arra
 
 export function framesOf(session: string, listed: readonly Listed[], batched: readonly HotFrame[] = []): { readonly frames: Frame[]; readonly sealedEnd: number; readonly stale: string[] } {
   const sealed: (Frame & { readonly end: number })[] = []
-  const hot: Frame[] = []
   for (const { key, size, uploaded } of listed) {
     const rest = key.slice(journalPrefix(session).length)
     const range = /^(?:sealed\/(\d+)-(\d+)|compacted\/(\d+)-(\d+)(?:-(\d+))?)\.zst$/.exec(rest)
     const start = Number(range?.[1] ?? range?.[3])
     const end = Number(range?.[2] ?? range?.[4])
     if (range !== null) sealed.push({ key, start, end, size, written: Number(range[5] ?? 0), ...(uploaded === undefined ? {} : { uploaded }) })
-    const hotStart = /^hot\/(\d+)\.zst$/.exec(rest)?.[1]
-    if (hotStart !== undefined) hot.push({ key, start: Number(hotStart), size })
   }
   const newest = new Map<number, HotFrame>()
   for (const frame of batched) if ((newest.get(frame.start)?.written ?? -1) <= frame.written) newest.set(frame.start, frame)
-  const listedStarts = new Set(hot.map(({ start }) => start))
-  for (const { key, start, length, position } of newest.values()) {
-    if (listedStarts.has(start)) hot.splice(hot.findIndex((frame) => frame.start === start), 1)
-    hot.push({ key, start, size: length, position })
-  }
+  const hot: Frame[] = [...newest.values()].map(({ key, start, length, position }) => ({ key, start, size: length, position }))
   const frames: Frame[] = []
   let sealedEnd = 0
   for (;;) {
@@ -600,7 +593,7 @@ export function framesOf(session: string, listed: readonly Listed[], batched: re
   }
   const covered = sealed.filter((frame) => !frames.includes(frame) && frame.end <= sealedEnd)
   frames.push(...hot.filter((frame) => frame.start >= sealedEnd).sort((a, b) => a.start - b.start))
-  return { frames, sealedEnd, stale: [...hot.filter((frame) => frame.start < sealedEnd && frame.position === undefined), ...covered].map(({ key }) => key) }
+  return { frames, sealedEnd, stale: covered.map(({ key }) => key) }
 }
 
 export async function journalIn(relay: Relay, session: string): Promise<{ readonly listed: readonly Listed[]; readonly frames: Frame[]; readonly sealedEnd: number; readonly stale: string[] }> {
@@ -1470,7 +1463,7 @@ export async function seal(capture: Capture, session: string): Promise<number> {
     runBytes += bytes.length
   }
   await flush()
-  await deleteFrames(relay, session, [...stale, ...hot.flatMap((frame) => (frame.position === undefined ? [frame.key] : [])), ...leftover])
+  await deleteFrames(relay, session, [...stale, ...leftover])
   const told = await relay.runOne({ op: 'sealed', session, end: at })
   if (told.status !== 200) throw new Error(`${told.holder.name} holds ${session}, so ${capture.device.name} tells the relay of no seal of it.`)
   dropSealedSpool(db, session, at)

@@ -692,7 +692,7 @@ describe('the holder', () => {
   test('a put with holder is refused with 409 once another machine took the session, on the socket and over HTTP', async () => {
     const taker = await joinNew(mac, 'taker')
     const session = crypto.randomUUID()
-    const frame = (start: number): string => `${prefix}journals/${session}/hot/${String(start).padStart(16, '0')}.zst`
+    const frame = (start: number): string => `${prefix}journals/${session}/sealed/${String(start).padStart(16, '0')}-${String(start + 3).padStart(16, '0')}.zst`
     expect(await mac.socket.results({ op: 'claim', session, take: false })).toEqual([{ status: 200, told: true }])
     const { answer: written } = await mac.socket.request([{ op: 'put', key: frame(0), size: 3, if: { none: '*' }, holder: session }], [bytesOf(3)])
     expect(written['results']).toEqual([{ status: 200, etag: md5(bytesOf(3)) }])
@@ -713,7 +713,7 @@ describe('the holder', () => {
   test("the first frame of a session no machine holds claims it for its writer, on the socket and over HTTP, and refuses another machine's frame after it", async () => {
     const other = await joinNew(mac, 'second-writer')
     const [bySocket, byHttp] = [crypto.randomUUID(), crypto.randomUUID()]
-    const frame = (session: string, start: number): string => `${prefix}journals/${session}/hot/${String(start).padStart(16, '0')}.zst`
+    const frame = (session: string, start: number): string => `${prefix}journals/${session}/sealed/${String(start).padStart(16, '0')}-${String(start + 3).padStart(16, '0')}.zst`
     const { answer: written } = await mac.socket.request([{ op: 'put', key: frame(bySocket, 0), size: 3, if: { none: '*' }, holder: bySocket }], [bytesOf(3)])
     expect(written['results']).toEqual([{ status: 200, etag: md5(bytesOf(3)) }])
     expect((await putObject(mac.token, frame(byHttp, 0), 'abc', { 'if-none-match': '*', 'x-anyhost-holder': byHttp })).status).toBe(200)
@@ -729,7 +729,7 @@ describe('the holder', () => {
   test('a takeover answers only after the frame a streaming PUT is writing landed, or that PUT is refused', async () => {
     const taker = await joinNew(mac, 'waiter')
     const session = crypto.randomUUID()
-    const key = `${prefix}journals/${session}/hot/0000000000000000.zst`
+    const key = `${prefix}journals/${session}/sealed/0000000000000000-0000000000000003.zst`
     expect(await mac.socket.results({ op: 'claim', session, take: false })).toEqual([{ status: 200, told: true }])
     const size = 64 * 1024
     const body = new ReadableStream<Uint8Array>({
@@ -767,7 +767,7 @@ describe('the holder', () => {
     const taker = await joinNew(mac, 'socket-waiter')
     const session = crypto.randomUUID()
     const frame = bytesOf(MAX_MESSAGE_BYTES - 64, 5)
-    const key = `${prefix}journals/${session}/hot/0000000000000000.zst`
+    const key = `${prefix}journals/${session}/sealed/0000000000000000-0000000000000003.zst`
     expect(await mac.socket.results({ op: 'claim', session, take: false })).toEqual([{ status: 200, told: true }])
     const writing = mac.socket.request([{ op: 'put', key, size: frame.length, if: { none: '*' }, holder: session }], [frame])
     const [taken] = await taker.socket.results({ op: 'claim', session, take: true })
@@ -796,7 +796,7 @@ describe('the holder', () => {
         controller.close()
       },
     })
-    const key = `${prefix}journals/${session}/hot/0000000000000000.zst`
+    const key = `${prefix}journals/${session}/sealed/0000000000000000-0000000000000003.zst`
     const putting = fetch(objectUrl(key), { method: 'PUT', body, headers: { authorization: `Bearer ${away.token}`, 'content-length': String(size), 'x-anyhost-holder': session } }).then((response) => ({
       status: response.status,
       at: performance.now(),

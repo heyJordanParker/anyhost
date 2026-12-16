@@ -231,6 +231,11 @@ test('a file the session deleted goes up as a deletion record, heard from the wa
 
 const position = (at: number): string => String(at).padStart(16, '0')
 
+test("a journal's frames are its sealed and compacted objects and the Pool's batched frames, and no other object under it", () => {
+  const listed = [{ key: `journals/${SESSION}/hot/${position(0)}.zst`, size: 259 }]
+  expect(framesOf(SESSION, listed)).toEqual({ frames: [], sealedEnd: 0, stale: [] })
+})
+
 const rewritten = lines.join('').replace('Plan the trip', 'Plan the long trip')
 
 async function rewrittenAndSealed(relay: MemoryRelay, { transcript, upload, capture }: ReturnType<typeof machine>): Promise<number> {
