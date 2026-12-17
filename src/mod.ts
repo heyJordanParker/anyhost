@@ -107,7 +107,7 @@ export const anyhost = defineMod({
     sessions.current.onNotification({ type: /^(permission_prompt|elicitation_dialog)$/ }, () => changed('asked'))
     sessions.current.onCwdChange(() => changed('moved'))
     commands.onRun({ name: 'rename' }, (run) => changed('renamed', undefined, run.args.trim() || sessions.current.title))
-    const continuesOn = (machine: string): string => `This session continues on ${machine}, in a terminal of herdr-core there. The anyhost pane of the Herdr app opens it.`
+    const continuesOn = (machine: string): string => `This session continues on ${machine}, in a terminal of herdr-core there. The Herdr app opens it.`
 
     const follow = (): void => {
       const session = sessions.current.id

@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.21.0] - 2026-12-17
+
+### Removed
+- anyhost no longer installs its own pane, layout and keys in the Herdr app. The cmod-herdr-ui mod draws the same sessions pane under its own layout. An update takes out the pane, the `anyhost` layout and the `layout:anyhost` keys earlier versions placed, keeps a pane you edited, and keeps every key you changed. The Herdr app's Claude Code still starts through cmod.
+
 ## [0.20.1] - 2026-12-17
 
 ### Changed
