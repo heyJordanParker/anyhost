@@ -75,7 +75,7 @@ const USAGE = `anyhost ${plugin.version} keeps every Claude Code and Codex sessi
   anyhost shown <window> [terminal...]
                                      say which terminals a Herdr window shows, as the Herdr pane does, so their sessions stay awake and read
   anyhost serve                      capture this machine's sessions, as the anyhost mod runs it
-  anyhost herdr install|uninstall    add or take out anyhost's pane, layout and keys in the Herdr app, as anyhost's cmod install and uninstall steps run it
+  anyhost herdr install|uninstall    start the Herdr app's Claude Code through cmod, or give back its own command, as anyhost's cmod install and uninstall steps run it
   anyhost work                       upload one session's large change in a process of its own, as anyhost serve runs it
   anyhost --version                  print the version`
 

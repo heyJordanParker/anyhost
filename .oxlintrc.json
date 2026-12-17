@@ -14,14 +14,6 @@
       "rules": {
         "anyhost/spawn-env": "error"
       }
-    },
-    {
-      "files": ["herdr/**/*.js"],
-      "rules": {
-        "anyhost/ui-tokens": "error",
-        "anyhost/ui-primitives": "error",
-        "anyhost/shared-state": "error"
-      }
     }
   ]
 }

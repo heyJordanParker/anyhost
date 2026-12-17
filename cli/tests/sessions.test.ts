@@ -11,7 +11,6 @@ import { restore } from '../src/resume.ts'
 import { agentsOf, downloadJournal, listSessions, type Agent } from '../src/sessions.ts'
 import type { AgentStatus } from '../../relay/protocol.ts'
 import { organize, pin, settle, sharedOf, snooze, type Organize, type Shared } from '../src/shared.ts'
-import { movedTo, orderDropOf, pinDropOf } from '../../herdr/anyhost/lists.js'
 import { copyT3Marks } from '../src/t3.ts'
 import { SUMMARY_RULES } from '../src/transcript.ts'
 import { test } from './test.ts'
@@ -675,36 +674,6 @@ test('a new pin lists on top of the pins you ordered, and a pin dropped above it
     [jarvis, dent, cmod],
     [cmod, jarvis, dent],
   ])
-})
-
-test('an unpinned inbox session dropped above the first pinned row is pinned in the top row', async () => {
-  const relay = await memoryRelay()
-  const { capture } = captureOn(mac, relay)
-  const [jarvis, dent, copium] = ['aaaaaaaa-0000-0000-0000-000000000001', 'bbbbbbbb-0000-0000-0000-000000000002', 'cccccccc-0000-0000-0000-000000000003']
-  await pin(capture.relay, dent, true)
-  await pin(capture.relay, jarvis, true)
-  const drawn = (await agentsOf(capture)).pinOrder
-
-  const plan = pinDropOf([...drawn, copium], copium, 0, false)
-  if (plan?.pin === true) await pin(capture.relay, copium, true)
-  if (plan !== null) await organize(capture.relay, mac.id, [{ op: 'movePins', sessions: plan.sessions, before: plan.before }])
-
-  expect([drawn, (await agentsOf(capture)).pinOrder]).toEqual([
-    [jarvis, dent],
-    [copium, jarvis, dent],
-  ])
-})
-
-test('a project dropped above one nobody dragged lands in the top row', async () => {
-  const relay = await memoryRelay()
-  const { capture } = captureOn(mac, relay)
-  await organize(capture.relay, mac.id, [{ op: 'moveProjects', projects: ['acme/dent', 'acme/cmod'], before: null }])
-  const drawn = ['acme/parkerlabs', 'acme/dent', 'acme/cmod', 'none']
-
-  const { items, before } = orderDropOf(movedTo(drawn, 1, 0), 'none')
-  await organize(capture.relay, mac.id, [{ op: 'moveProjects', projects: items, before }])
-
-  expect((await agentsOf(capture)).projectOrder).toEqual(['acme/dent', 'acme/parkerlabs', 'acme/cmod'])
 })
 
 test("a restore opens a session's transcript before the history its last compaction summarized, and fetches no chunk of a transcript a later rewrite replaced", async () => {
