@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.23.1] - 2026-12-17
+
+### Fixed
+- A mail branch totalrecall forks from an earlier branch lists with no parent, under the agent it joined, as cmod records it since 21.15.4. It took the earlier branch's old parent before, so the pane could pull it into the agent's tab as a subagent. A fork you make of a session still lists under that session's parent.
+
 ## [0.23.0] - 2026-12-17
 
 ### Added

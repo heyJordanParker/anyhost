@@ -8,7 +8,7 @@ import { NOTHING_SHOWN } from '../src/activity.ts'
 import { HeldElsewhere, takeClaim } from '../src/claims.ts'
 import { devicesOf, type Device, type MachineRoots } from '../src/device.ts'
 import { restore } from '../src/resume.ts'
-import { agentsOf, downloadJournal, listSessions, type Agent } from '../src/sessions.ts'
+import { agentsOf, downloadJournal, listSessions, parentsOf, type Agent } from '../src/sessions.ts'
 import type { AgentStatus } from '../../relay/protocol.ts'
 import { organize, pin, settle, sharedOf, snooze, type Organize, type Shared } from '../src/shared.ts'
 import { copyT3Marks } from '../src/t3.ts'
@@ -733,4 +733,17 @@ test("a list after a machine writes its index again, with one session changed, r
 
   expect([1, 2, 3, 4, 5].map((n) => listed.agents.includes(again.agents.find(({ id }) => id === idOf(n)) as Agent))).toEqual([true, true, true, true, false])
   expect(again.agents.find(({ id }) => id === idOf(5))?.title).toBe('Book the hotel')
+})
+
+test("a mail branch forked from an earlier branch, which cmod once gave the agent as its parent, lists with no parent, while a fork you make of that branch lists under the agent", () => {
+  const sessions = [
+    { id: 'jarvis', parent: '', source: '' },
+    { id: 'earlier-branch', parent: 'jarvis', source: 'jarvis', instance: 'jarvis' },
+    { id: 'mail-branch', parent: '', source: 'earlier-branch', instance: 'jarvis' },
+    { id: 'your-fork', parent: '', source: 'earlier-branch' },
+  ]
+
+  const parents = parentsOf(sessions)
+
+  expect([parents.get('mail-branch'), parents.get('your-fork')]).toEqual(['', 'jarvis'])
 })

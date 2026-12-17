@@ -175,7 +175,7 @@ export const NO_TERMINALS: Terminals = { tabs: new Map(), runners: new Map() }
 
 export type ListRead = { readonly devices: ReadonlyMap<string, Protocol.Device>; readonly indexes: ReadonlyMap<string, readonly IndexedSession[]>; readonly shared: Shared; readonly windows: Windows; readonly holders: ReadonlyMap<string, string> }
 
-export function parentsOf(sessions: readonly Pick<IndexedSession, 'id' | 'parent' | 'source'>[]): ReadonlyMap<string, string> {
+export function parentsOf(sessions: readonly Pick<IndexedSession, 'id' | 'parent' | 'source' | 'instance'>[]): ReadonlyMap<string, string> {
   const started = new Map(sessions.map(({ id, parent }) => [id, parent]))
   const topOf = (id: string): string => {
     const seen = new Set([id])
@@ -187,8 +187,8 @@ export function parentsOf(sessions: readonly Pick<IndexedSession, 'id' | 'parent
     return top
   }
   return new Map(
-    sessions.map(({ id, parent, source }) => {
-      const asked = parent !== '' || source === '' || source === id ? parent : (started.get(source) ?? '')
+    sessions.map(({ id, parent, source, instance = '' }) => {
+      const asked = parent !== '' || source === '' || source === id || instance !== '' ? parent : (started.get(source) ?? '')
       const top = asked === '' ? '' : topOf(asked)
       return [id, top === id ? '' : top]
     }),
