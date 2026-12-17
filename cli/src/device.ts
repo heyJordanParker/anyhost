@@ -65,8 +65,8 @@ export async function cmod(args: readonly string[], { stdin, env = process.env, 
 
 type Listed = ReturnType<CmodInterfaces['cmod/Sessions']['methods']['sessions']>[number]
 type SessionProcess = Awaited<ReturnType<CmodInterfaces['cmod/Sessions']['methods']['open']>>
-type Listing = Pick<Listed, 'id' | 'release' | 'device' | 'parent' | 'repository' | 'repositoryUrl' | 'root'> & { readonly process?: SessionProcess }
-export type Running = Pick<Listing, 'id' | 'release' | 'parent'> & { readonly process: SessionProcess }
+type Listing = Pick<Listed, 'id' | 'release' | 'device' | 'parent' | 'repository' | 'repositoryUrl' | 'root'> & { readonly instance?: string; readonly branches?: readonly string[]; readonly process?: SessionProcess }
+export type Running = Pick<Listing, 'id' | 'release' | 'parent' | 'instance' | 'branches'> & { readonly process: SessionProcess }
 type WaitCondition = SessionProcess['status'] | 'ended'
 
 export type SessionRead = (session: string) => Promise<Listing | undefined>

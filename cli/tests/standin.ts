@@ -28,6 +28,7 @@ function running(faked: string): Listed[] {
   const released = new Map([...pairsOf(join(faked, 'cmod.releases'))].map(([id, policy]) => [id, JSON.parse(policy) as object]))
   const unowned = new Set(linesOf(join(faked, 'cmod.unowned')))
   const parents = pairsOf(join(faked, 'cmod.parents'))
+  const instances = [...pairsOf(join(faked, 'cmod.instances'))]
   const runners = pairsOf(join(faked, 'cmod.runners'))
   const records = recordsFolder()
   return (existsSync(records) ? readdirSync(records) : []).flatMap((name) => {
@@ -40,11 +41,13 @@ function running(faked: string): Listed[] {
     const since = new Date(record.statusUpdatedAt ?? statSync(path).mtimeMs).toISOString()
     const parent = parents.get(id)
     const runner = runners.get(id)
+    const branches = instances.filter(([, instance]) => instance === id).map(([branch]) => branch)
     return [
       {
         id,
         device: { id: process.env['ANYHOST_DEVICE_ID'] },
         ...(parent === undefined ? {} : { parent }),
+        ...(branches.length === 0 ? {} : { branches }),
         release: { idleAfterMs: 120000, ...released.get(id) },
         process: {
           id: `process-${pid}`,

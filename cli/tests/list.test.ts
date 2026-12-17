@@ -131,6 +131,19 @@ test("a task keeps the parent cmod names for it once it stops running, so it sta
   expect(parentOf(JSON.parse((await anyhostOn(laptop.env, ['list', '--json'])).out).agents)).toBe(OTHER_SESSION)
 }, 60_000)
 
+test("a mail branch cmod runs as its source's agent lists with that source as its instance and no parent, so the pane folds it under the agent and never pulls it into the agent's tab", async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay)
+  writeFileSync(join(dirname(laptop.transcript), `${OTHER_SESSION}.jsonl`), `{"type":"user","cwd":"${laptop.cwd}","sessionId":"${OTHER_SESSION}","forkedFrom":{"sessionId":"${SESSION}","messageUuid":"${crypto.randomUUID()}"},"message":{"role":"user","content":"Answer the review"}}\n`)
+  await hookOn(laptop.socket, 'started', laptop.cwd, OTHER_SESSION)
+  writeFileSync(join(laptop.folder, 'cmod.instances'), `${OTHER_SESSION} ${SESSION}\n`)
+  await laptop.status('busy')
+
+  await watchList(laptop.socket, (agents) => agents.some(({ id, instance }) => id === OTHER_SESSION && instance === SESSION))
+
+  expect((JSON.parse((await anyhostOn(laptop.env, ['list', '--json'])).out) as { agents: ListedAgent[] }).agents.find(({ id }) => id === OTHER_SESSION)).toMatchObject({ instance: SESSION, parent: '' })
+}, 60_000)
+
 test("a change Claude Code reports, a new session, a /rename and a /cd alike, reaches a list read that waits for it at once, long before the next upload", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP, { uploadEvery: 3600 })

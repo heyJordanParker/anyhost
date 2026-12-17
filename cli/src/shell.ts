@@ -5,7 +5,7 @@ export const OLDER_SETTLED_PAGE = 25
 export const SEARCH_MOST = 200
 const LAST_SAID_LENGTH = 160
 
-export const shellRowOf = ({ id, tool, title, cwd, repo, repoFolder, machine, holder, entrypoint, lastSaid, lastActivity, lastPromptAt, status, statusSince, background, terminal, runner, state, stateSince, isAsking, snoozedUntil, visitedAt, deleted, parent, isHeadless, metadata, rule, source, pinned, tags, stage }: Agent) => ({
+export const shellRowOf = ({ id, tool, title, cwd, repo, repoFolder, machine, holder, entrypoint, lastSaid, lastActivity, lastPromptAt, status, statusSince, background, terminal, runner, state, stateSince, isAsking, snoozedUntil, visitedAt, deleted, parent, instance, isHeadless, metadata, rule, source, pinned, tags, stage }: Agent) => ({
   id,
   tool,
   title,
@@ -30,6 +30,7 @@ export const shellRowOf = ({ id, tool, title, cwd, repo, repoFolder, machine, ho
   visitedAt,
   deleted: deleted === true,
   parent,
+  instance: instance ?? '',
   isHeadless,
   metadata,
   rule,
@@ -43,7 +44,8 @@ export type ShellRow = ReturnType<typeof shellRowOf> & { readonly restingChildre
 export type OlderSettled = { readonly before: string; readonly counts: readonly { readonly repo: string; readonly count: number }[] }
 export type Shell = { readonly rows: readonly ShellRow[]; readonly olderSettled: OlderSettled }
 
-const isTop = (agent: Agent): boolean => agent.parent === ''
+const holderOf = (agent: Agent): string => agent.parent || (agent.instance ?? '')
+const isTop = (agent: Agent): boolean => holderOf(agent) === ''
 const isSettledTop = (agent: Agent): boolean => isTop(agent) && agent.state === 'settled'
 const isLiveChild = (agent: Agent): boolean => agent.state === 'working' || agent.state === 'inbox' || agent.status === 'working' || agent.status === 'waiting' || agent.background
 const isGone = (agent: Agent): boolean => agent.state === 'archived' || agent.state === 'purged'
@@ -60,7 +62,7 @@ export function shellOf(agents: readonly Agent[], held: ReadonlySet<string>): Sh
   const isOlder = (agent: Agent): boolean => isSettledTop(agent) && before !== '' && agent.stateSince < before
   const kept = new Set<string>()
   const keepUp = (agent: Agent): void => {
-    for (let at: Agent | undefined = agent; at !== undefined && !kept.has(at.id); at = byId.get(at.parent)) kept.add(at.id)
+    for (let at: Agent | undefined = agent; at !== undefined && !kept.has(at.id); at = byId.get(holderOf(at))) kept.add(at.id)
   }
   for (const agent of agents) {
     if (held.has(agent.id)) keepUp(agent)
@@ -72,7 +74,7 @@ export function shellOf(agents: readonly Agent[], held: ReadonlySet<string>): Sh
   const counts = new Map<string, number>()
   for (const agent of agents) {
     if (kept.has(agent.id)) continue
-    if (!isTop(agent) && isCounted(agent)) resting.set(agent.parent, (resting.get(agent.parent) ?? 0) + 1)
+    if (!isTop(agent) && isCounted(agent)) resting.set(holderOf(agent), (resting.get(holderOf(agent)) ?? 0) + 1)
     if (isOlder(agent)) counts.set(agent.repo, (counts.get(agent.repo) ?? 0) + 1)
   }
   return {
@@ -87,7 +89,7 @@ export const olderSettledOf = (agents: readonly Agent[], repos: readonly string[
     .sort((a, b) => b.stateSince.localeCompare(a.stateSince))
     .slice(0, OLDER_SETTLED_PAGE)
 
-export const familyOf = (agents: readonly Agent[], session: string): readonly Agent[] => agents.filter((agent) => agent.parent === session)
+export const familyOf = (agents: readonly Agent[], session: string): readonly Agent[] => agents.filter((agent) => holderOf(agent) === session)
 
 export function searchOf(agents: readonly Agent[], query: string): readonly Agent[] {
   const words = query.trim().toLowerCase()

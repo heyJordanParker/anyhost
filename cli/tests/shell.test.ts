@@ -93,6 +93,19 @@ test('a resting subagent leaves the shell and counts on its parent, and a workin
   expect(rows.find(({ id }) => id === 'middle')?.restingChildren).toBe(0)
 })
 
+test("a mail branch folds under the agent it joined as a subagent does, and its row names that agent as its instance and no parent", () => {
+  const source = agent('source', { state: 'working', status: 'working' })
+  const running = agent('running', { instance: 'source', state: 'working', status: 'working' })
+  const ended = agent('ended', { instance: 'source', state: 'settled' })
+
+  const { rows } = shellOf([source, running, ended], new Set())
+
+  expect(idsOf(rows)).toEqual(['running', 'source'])
+  expect(rows.find(({ id }) => id === 'running')).toMatchObject({ instance: 'source', parent: '' })
+  expect(rows.find(({ id }) => id === 'source')?.restingChildren).toBe(1)
+  expect(idsOf(familyOf([source, running, ended], 'source'))).toEqual(['ended', 'running'])
+})
+
 test('older settled sessions come 25 at a time, newest first, before a time and in the asked repos', () => {
   const work = settled(60)
   const other = settled(3, 'git@github.com:ada/other.git')
