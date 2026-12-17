@@ -74,6 +74,20 @@ test("cmod's messages go through the relay up to a burst of 6000, and the next o
   expect(new Set(outcomes.slice(6001))).toEqual(new Set([CMOD_LIMIT]))
 })
 
+test("a cmod message of 2.8 MB, the size of a page of cmod's Board, reaches the other machine whole", async () => {
+  const relay = await memoryRelay()
+  const other: Device = { id: 'device-b', name: 'anyhost-b', os: 'linux', arch: 'arm64' }
+  const here = relay.connect(device, roots('/home/ada'))
+  const there = relay.connect(other, roots('/home/bob'))
+  await Promise.all([welcomed(here), welcomed(there)])
+  const page = 'b'.repeat(2_800_000)
+  const heard = new Promise<unknown>((resolve) => there.on('cmod', (message) => resolve(message.message)))
+
+  here.send({ t: 'cmod', to: other.id, message: { page } })
+
+  expect(((await heard) as { page: string }).page.length).toBe(page.length)
+}, 30_000)
+
 test('a machine with the id of a connected machine and another name, as a clone has, is refused with the fix', async () => {
   const relay = await memoryRelay()
   const token = await relay.join(device, roots('/home/ada'))
