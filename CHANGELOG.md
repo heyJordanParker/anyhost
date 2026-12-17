@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.22.0] - 2026-12-17
+
+### Added
+- Each session in `anyhost list --json` and the sidebar's stream names its `instance`: for a session totalrecall runs beside its source as that source's agent, the source it joined, as cmod records it. Such a branch folds under its agent in the sidebar as a subagent does, so the pane can show and stop it without taking it for a subagent, and anyhost needs cmod 21.15.3 or later.
+
 ## [0.21.0] - 2026-12-17
 
 ### Removed
