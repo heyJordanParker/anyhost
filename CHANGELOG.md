@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.20.1] - 2026-12-17
+
+### Changed
+- A session's code backup goes up in groups of about 1 MiB again, as before 0.19.37. The smaller groups did not lower R2 writes: Dec 16 put 0.354 chunks per batch, against 0.356 on Dec 15.
+
 ## [0.20.0] - 2026-12-16
 
 ### Added
