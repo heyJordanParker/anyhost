@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.23.0] - 2026-12-17
+
+### Added
+- Apps such as cmod's browser app keep small settings on every machine through the `anyhost/KeyValue` interface, typed in `types/index.d.ts`: `all`, `get`, `set` and `remove` a key of a named store. A change shows on the machine that made it at once, even while the relay is unreachable, reaches your other machines once it is, and tells `Change` with the keys on every machine. When two machines change one key, the later change wins, and changes to different keys both stay.
+
 ## [0.22.0] - 2026-12-17
 
 ### Added

@@ -33,5 +33,14 @@ declare module 'claude-code' {
       }
       events: { Change: { readonly part: 'machines' | 'adding' } }
     }
+    'anyhost/KeyValue': {
+      methods: {
+        all(store: string): Readonly<Record<string, unknown>>
+        get(store: string, key: string): unknown
+        set(store: string, key: string, value: unknown): void
+        remove(store: string, key: string): void
+      }
+      events: { Change: { readonly store: string; readonly keys: readonly string[] } }
+    }
   }
 }

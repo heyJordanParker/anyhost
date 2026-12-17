@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline'
 import { provide, providers, type BoardTasks, type BoardThread, type BoardThreads, type Usage } from '@cmodjs/core/mod.js'
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
 import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './activity.ts'
+import { KEY_VALUE_PREFIX, keyValueStore } from './keyvalue.ts'
 import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordInstance, recordParent, recordPlace, unkeyedSessions, recordSource, type Repository, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Problems } from './capture.ts'
 import { pausedSessions, resumeStops } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
@@ -1263,6 +1264,8 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   const adding = new Map<string, { readonly error?: string }>()
   let machinesChanged: (part: 'machines' | 'adding') => void = () => undefined
+  let keyValueChanged: (store: string, keys: readonly string[]) => void = () => undefined
+  const keyValues = keyValueStore(capture.db, relay, device.id, (store, keys) => keyValueChanged(store, keys), (store, error) => readFailed(`the key-value store ${store}`)(error))
   const machinesListed = async () => {
     const [devices, shared, reached] = await Promise.all([devicesOf(relay), sharedOf(relay), hcPath() === undefined ? [] : machinesReached()])
     const machines = [...devices.values()].filter((device) => device.removedAt === undefined)
@@ -1301,7 +1304,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     return { session, machine: machine || device.name }
   }
   type Revalidated<T> = { readonly last?: T | undefined; readonly keep?: (value: T) => void; readonly unknown?: T }
-  const resyncs: (() => void)[] = []
+  const resyncs: (() => void)[] = [() => keyValues.sync()]
   const revalidating = <T,>(read: () => Promise<T>, what: string, signatureOf: (value: T) => string, { last, keep = () => undefined, unknown }: Revalidated<T> = {}): (() => Promise<T>) => {
     let kept: { readonly value: T; readonly at: number } | undefined = last === undefined ? undefined : { value: last, at: 0 }
     let reading: Promise<T> | undefined
@@ -1410,10 +1413,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   activityChanged = () => void tellStatuses().catch(readFailed('the sessions here'))
   announceWrite = ({ key, etag }) => {
-    if (key === SHARED_KEY || key === indexKeyOf(device.id)) tellOthers((to) => ({ t: 'stored', to, key, etag }))
+    if (key === SHARED_KEY || key === indexKeyOf(device.id) || key.startsWith(KEY_VALUE_PREFIX)) tellOthers((to) => ({ t: 'stored', to, key, etag }))
   }
   relay.on('written', (written) => announceWrite(written))
   relay.on('stored', ({ key, etag }) => {
+    keyValues.heard(key)
     if (listedEtags.get(key) === etag || !listKeys.includes(key)) return
     readList(listKeys).catch(readFailed('the session lists'))
   })
@@ -1760,6 +1764,13 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           }),
       })
       machinesChanged = (part) => machinesProvided.tell('Change', { part })
+      const keyValueProvided = provide('anyhost/KeyValue', {
+        all: (store) => keyValues.all(store),
+        get: (store, key) => keyValues.get(store, key),
+        set: (store, key, value) => keyValues.set(store, key, value),
+        remove: (store, key) => keyValues.remove(store, key),
+      })
+      keyValueChanged = (store, keys) => keyValueProvided.tell('Change', { store, keys })
       relay.on('presence', () => machinesChanged('machines'))
       relay.on('cmod', ({ from, message }) => devices.tell('Message', { device: from.id, message }))
       showToCmod = (session) => connection.call('cmod/UI', 'show', [session, 'anyhost', [], { isVisible: true }])

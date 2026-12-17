@@ -171,7 +171,7 @@ export const keptAnswer = <T>(db: Database, name: string): { readonly last: T | 
 const versionOf = (db: Database): number => db.query<{ user_version: number }, []>('pragma user_version').get()?.user_version ?? 0
 
 function startOver(db: Database): void {
-  for (const table of ['files', 'sessions', 'journals', 'line_offsets', 'holders', 'holders_changed', 'index_changed', 'index_changes', 'index_pruned', 'chunks', 'rewrites', 'relay_reads', 'kept_answers']) db.run(`drop table if exists ${table}`)
+  for (const table of ['files', 'sessions', 'journals', 'line_offsets', 'holders', 'holders_changed', 'index_changed', 'index_changes', 'index_pruned', 'chunks', 'rewrites', 'relay_reads', 'kept_answers', 'key_values']) db.run(`drop table if exists ${table}`)
   for (const folder of ['code', 'spool', 'bases']) rmSync(join(dirname(db.filename), folder), { recursive: true, force: true })
   db.run(`pragma user_version = ${OLDEST_SCHEMA}`)
 }
@@ -210,6 +210,7 @@ function makeTables(db: Database): void {
   db.run("create table if not exists rewrites (session text primary key, done integer not null default 0, at integer not null default 0, ops integer not null default 0, failure text not null default '')")
   db.run("create table if not exists relay_reads (key text primary key, status integer not null, etag text not null default '', bytes blob not null default x'')")
   db.run('create table if not exists kept_answers (name text primary key, json text not null)')
+  db.run('create table if not exists key_values (store text not null, key text not null, value text not null, at integer not null, device text not null, removed integer not null default 0, pushed integer not null default 0, primary key (store, key))')
   db.run('insert into holders_changed (changed) select 0 where not exists (select 1 from holders_changed)')
   db.run('create table if not exists index_changed (changed integer not null)')
   db.run('insert into index_changed (changed) select 0 where not exists (select 1 from index_changed)')
