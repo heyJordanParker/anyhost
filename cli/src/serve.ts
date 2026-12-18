@@ -89,7 +89,7 @@ const STOP_MS = Number(process.env['ANYHOST_STOP_MS'] ?? 24 * 60 * 60_000)
 const RESTING: ReadonlySet<AgentState> = new Set(['snoozed', 'settled', 'archived'])
 const GONE: ReadonlySet<AgentState> = new Set(['deleted', 'purged'])
 const ATTACH_IN_PLACE_MS = 60_000
-const ASLEEP_TAB_MS = Number(process.env['ANYHOST_ASLEEP_TAB_MS'] ?? 10_000)
+const ENDED: ReadonlySet<AgentState> = new Set(['archived', ...GONE])
 const CMOD_SESSION_LABEL = 'cmod.session'
 const UPDATE_FIRST_MS = 60_000
 const UPDATE_MOST_MS = 60 * 60_000
@@ -419,6 +419,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     onReleased: (session, holder) => release(session, holder),
     onPlaced: (changes) => {
       sessionsChanged()
+      closeEndedNow()
       for (const { session } of changes) place(session)
       void releaseHeld(new Set(changes.map(({ session }) => session))).catch(readFailed('the sessions another machine took'))
     },
@@ -693,10 +694,9 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       await following.read
       const tab = sessionTerminals().get(session)
       const opened = openedTabs.get(session)
-      if (tab !== undefined) openedTabs.delete(session)
       if (tab !== undefined) return tab
-      if (opened !== undefined && !terminals.has(opened)) return opened
-      const opening = openingTabs.get(session) ?? open().then((address) => { openedTabs.set(session, address); return address }).finally(() => openingTabs.delete(session))
+      if (opened !== undefined) return opened
+      const opening = openingTabs.get(session) ?? open().then((address) => { if (!terminals.has(address)) openedTabs.set(session, address); return address }).finally(() => openingTabs.delete(session))
       openingTabs.set(session, opening)
       return await opening
     },
@@ -736,7 +736,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     activityChanged()
     noteChildren(runningNow)
     labelNow()
-    closeAsleepNow()
     releasePoliciesNow()
     sessionsChanged()
     runningRead()
@@ -849,21 +848,21 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     }
   }
   const attachNow = (): void => void settle('attached', attachInPlace)
-  const asleepSince = new Map<string, number>()
-  const closeAsleepTabs = async (): Promise<void> => {
-    const runs = new Set(runningNow.map(({ id }) => id))
-    const now = Date.now()
-    const tabs = [...terminals].filter(([address, terminal]) => isHere(address) && terminal.state === 'live' && isAttach(terminal) && sessionIn(address) !== '')
-    const asleep = new Set(tabs.map(([address]) => sessionIn(address)).filter((session) => !runs.has(session) && !openingTabs.has(session)))
-    for (const session of asleepSince.keys()) if (!asleep.has(session)) asleepSince.delete(session)
-    for (const session of asleep) {
-      if (asleepSince.has(session)) continue
-      asleepSince.set(session, now)
-      setTimeout(closeAsleepNow, ASLEEP_TAB_MS)
+  const closeEndedTabs = async (): Promise<void> => {
+    const holders = capture.holders.known()
+    const shared = sharedIn(relay.cached([SHARED_KEY])[0])
+    const tabs = [...terminals].filter(([address, terminal]) => isHere(address) && terminal.state === 'live' && isAttach(terminal) && !closedHere.has(address) && sessionIn(address) !== '' && !openingTabs.has(sessionIn(address)))
+    const isMarked = (session: string): boolean => shared.archived[session]?.archived === true || shared.deleted[session]?.deleted === true || shared.purgeAsked[session] !== undefined || shared.purged[session] !== undefined
+    const states = tabs.some(([address]) => isMarked(sessionIn(address))) ? new Map((await listedAgents()).map(({ id, state }) => [id, state])) : new Map<string, AgentState>()
+    for (const [address] of tabs) {
+      const session = sessionIn(address)
+      const holder = holders.get(session) ?? device.id
+      if (holder !== device.id || ENDED.has(states.get(session) ?? 'inbox')) await closeTab(address)
     }
-    for (const [address] of tabs) if (now - (asleepSince.get(sessionIn(address)) ?? now) >= ASLEEP_TAB_MS) await closeTab(address)
   }
-  const closeAsleepNow = (): void => void settle('asleep tabs', closeAsleepTabs)
+  const { promise: setUp, resolve: setUpDone } = Promise.withResolvers<void>()
+  let closingEnded = setUp
+  const closeEndedNow = (): void => void (closingEnded = closingEnded.then(() => settle('ended tabs', closeEndedTabs)))
   const isClosedByPerson = (terminal: Terminal | undefined): boolean => terminal !== undefined && isTab(terminal) && (terminal.reason === 'killed' || (terminal.reason === 'exited' && terminal.exitCode === 0))
   const archiveClosed = (change: TerminalChange): void => {
     const session = sessionIn(change.address)
@@ -931,9 +930,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   const following = followTerminals((now, change) => {
     terminals = now
     if (change?.type === 'labels' || change?.type === 'removed') ownLabels.delete(change.address)
+    for (const [session, address] of openedTabs) if (now.has(address)) openedTabs.delete(session)
     for (const wake of [...runnerWaits]) wake()
     if (change === undefined) refreshRunning()
-    if (change === undefined || change.type === 'created' || change.type === 'removed') closeAsleepNow()
+    if (change === undefined || change.type === 'created' || change.type === 'removed') closeEndedNow()
     if (change === undefined || change.type === 'created' || change.type === 'restarted' || (change.type === 'foreground' && isCodexRun(now.get(change.address)?.foreground?.argv ?? []))) labelNow()
     if (change === undefined || change.type === 'foreground' || change.type === 'lost') attachNow()
     if (change !== undefined) archiveClosed(change)
@@ -1232,6 +1232,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     if (queue.uploadEvery === 0) queue.drain()
     await settle('index', () => writeIndex(capture))
     releasePoliciesNow()
+    closeEndedNow()
     archiveQuitsNow()
     await settle('purges', () => purgesNext())
     await settle('t3', () => copyT3Marks(relay, capture.db))
@@ -1374,6 +1375,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           return was !== undefined && was !== etagOf(reads[at])
         })
         if (changed.length > 0) sessionsChanged()
+        if (changed.includes(SHARED_KEY)) closeEndedNow()
       } while (isListReadAgain)
     })().finally(() => (listReading = undefined))
     return listReading
@@ -1418,6 +1420,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   activityChanged = () => void tellStatuses().catch(readFailed('the sessions here'))
   announceWrite = ({ key, etag }) => {
+    if (key === SHARED_KEY) closeEndedNow()
     if (key === SHARED_KEY || key === indexKeyOf(device.id) || key.startsWith(KEY_VALUE_PREFIX)) tellOthers((to) => ({ t: 'stored', to, key, etag }))
   }
   relay.on('written', (written) => announceWrite(written))
@@ -2075,6 +2078,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     },
   )
 
+  setUpDone()
   await startLineOffsets(capture)
   const shell = serveShell({
     list: async () => {

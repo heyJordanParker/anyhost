@@ -3,7 +3,7 @@ import { test } from './test.ts'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
-import { cmodServeOf, hookOn, isIndexed, killMachine, LAPTOP, logOf, machineFor, postTo, runningOn, runsOn, script, serveOn, SESSION, tripOn, withCmod, WORKER, workerOn } from './program.ts'
+import { anyhostOn, cmodServeOf, coreEvent, coreSays, hookOn, isIndexed, killMachine, LAPTOP, logOf, machineFor, postTo, runningOn, runsOn, script, serveOn, SESSION, tripOn, withCmod, WORKER, workerOn } from './program.ts'
 
 test("an open runs Claude Code through cmod, resumed in the folder it last ran in, with no anyhost process in between, and its tab carries none of anyhost's cmod identity", async () => {
   const relay = await memoryRelay()
@@ -16,6 +16,22 @@ test("an open runs Claude Code through cmod, resumed in the folder it last ran i
   expect(logOf(laptop.folder, 'identity.log').filter((call) => call.includes('anyhost.session='))).toEqual([])
   expect(runsOn(laptop.folder).map(({ cwd, command }) => ({ cwd, command: command.split(' ').slice(-3).join(' ') }))).toEqual([{ cwd: laptop.cwd, command: `claude --resume ${SESSION}` }])
   expect(runsOn(laptop.folder)[0]?.command).not.toContain(' run ')
+}, 60_000)
+
+test('an open after the tab it opened ended opens a new tab, and never answers the ended one', async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay)
+  const open = async (): Promise<string> => String((await postTo(laptop.socket, '/agents/open', { session: SESSION })).body['terminal'])
+  const tabOf = async (): Promise<string | undefined> => (JSON.parse((await anyhostOn(laptop.env, ['list', '--json'])).out) as { agents: { id: string; terminal: string }[] }).agents.find(({ id }) => id === SESSION)?.terminal
+
+  const first = await open()
+  await until(async () => (await tabOf()) === first, 'the list showing the tab')
+  coreSays(laptop.folder, coreEvent('removed', first, {}))
+  await until(async () => (await tabOf()) === '', 'the list dropping the ended tab')
+  const second = await open()
+
+  expect(second).not.toBe(first)
+  expect(logOf(laptop.folder, 'calls.log').filter((call) => call.startsWith('run ') && call.includes('anyhost.session='))).toHaveLength(2)
 }, 60_000)
 
 const herdrAppOn = (folder: string): void => void
