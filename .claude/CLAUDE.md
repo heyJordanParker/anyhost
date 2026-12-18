@@ -20,6 +20,7 @@ anyhost keeps every Claude Code and Codex session of every machine the Architect
   - `bun run --cwd cli test` runs `cli/tests/`, each file in its own worker, slowest first per `cli/tests/timings.json`.
   - `cmod check .` type-checks, lints with oxlint and runs the mod's and the relay's tests.
 - `bun run --cwd cli check` and `bun run --cwd cli test` first build `relay/dist/relay.js`, which the program embeds. The program's tests need `bun install --cwd relay` for Miniflare.
+- `main` is the development branch and `release` the production branch, which only `cmod publish` in CI moves. A builder rebases on `main`, pushes `land/<thread id>`, and once its CI run is green pushes that commit to `main`.
 - A release raises only `.claude-plugin/plugin.json`'s `version`. A push to `main` publishes `v<version>` once CI passes. `docs/releasing.md` holds the steps.
 
 ## Code

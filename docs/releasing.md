@@ -1,6 +1,6 @@
 # Releasing
 
-A push to `main` that raises the version releases it. The [CI workflow](../.github/workflows/ci.yml) tests the push on Linux, which the Mac you push from does not run, then runs `cmod publish`, which builds the `anyhost` program, attaches it to a GitHub release, and points the mod's marketplace at the new version. Claude Code then updates everyone who installed anyhost.
+`main` is the development branch and `release` the production branch. A push to `main` that raises the version releases it, and only that release moves `release`. The [CI workflow](../.github/workflows/ci.yml) tests the push on Linux, which the Mac you push from does not run, then runs `cmod publish`, which builds the `anyhost` program, attaches it to a GitHub release, and points the mod's marketplace at the new version. Claude Code then updates everyone who installed anyhost.
 
 ## Release a version
 
@@ -19,7 +19,21 @@ A push to `main` that raises the version releases it. The [CI workflow](../.gith
    ```
 
    `bun run --cwd cli check` writes `relay/dist/relay.js`, the relay the program carries, which the program's tests need, and they run the relay with Miniflare from `relay/node_modules`. `cmod check .` runs the mod's and the relay's tests.
-4. Push to `main`.
+4. Land the commit through its own branch, named for its Board thread:
+
+   ```bash
+   git pull --rebase origin main
+   git push origin HEAD:land/<thread id>
+   ```
+
+   CI runs every job on the land branch and releases nothing. Once that run is green, push the same commit to `main` and delete the land branch:
+
+   ```bash
+   git push origin land/<thread id>:main
+   git push origin --delete land/<thread id>
+   ```
+
+   A push to `main` that another landing beat is refused as non-fast-forward. Rebase on `main` and land again.
 
 CI then:
 
