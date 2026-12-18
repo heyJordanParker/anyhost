@@ -101,6 +101,7 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
 
       - name: Skip the release when its version is released already
         id: version
