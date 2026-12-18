@@ -153,9 +153,10 @@ export const callerSession = async (): Promise<string> =>
 
 export const endSession = async (session: string, message = ''): Promise<void> => void (await cmod(['sessions', 'end', session, ...(message === '' ? [] : ['--message', message])], { deadlineMs: Infinity }))
 
-type EndedInCmod = Pick<Listed, 'id' | 'end'>
+type ListedInCmod = Pick<Listed, 'id' | 'end'> & Pick<Listing, 'branches'>
 
-export const endedInCmod = async (device: string): Promise<readonly EndedInCmod[]> => JSON.parse(await cmod(['sessions', 'list', '--every-project', '--device', device, '--since', '1h', '--json'])) as EndedInCmod[]
+export const listedInCmod = async (device: string, since?: string): Promise<readonly ListedInCmod[]> =>
+  JSON.parse(await cmod(['sessions', 'list', '--every-project', '--device', device, ...(since === undefined ? [] : ['--since', since]), '--json'])) as ListedInCmod[]
 
 export const cmodDevice = async (): Promise<Device> => JSON.parse(await cmod(['device', '--json'])) as Device
 

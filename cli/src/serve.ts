@@ -12,7 +12,7 @@ import { KEY_VALUE_PREFIX, keyValueStore } from './keyvalue.ts'
 import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordInstance, recordParent, recordPlace, unkeyedSessions, recordSource, type Repository, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Problems } from './capture.ts'
 import { pausedSessions, resumeStops } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
-import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, type SessionChange, sessionFolders, endSession, endedInCmod, stateFolder, type Running, type SessionRead, type DataFolder, type Device } from './device.ts'
+import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, type SessionChange, sessionFolders, endSession, listedInCmod, stateFolder, type Running, type SessionRead, type DataFolder, type Device } from './device.ts'
 import { closeTerminal, followTerminals, hcPath, isAttach, isKeptShell, isTab, shownAt, label, machinesReached, sendTo, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SPACE_LABEL, type Terminal, type TerminalChange } from './hc.ts'
 import { PLACES, type Place } from './herdr.ts'
 import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machines.ts'
@@ -711,10 +711,15 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     isReleasing = true
     void settle('release policies', () => setReleasePolicies()).finally(() => (isReleasing = false))
   }
+  let isEveryListed = false
   const archiveQuits = async (): Promise<void> => {
     const { archived } = sharedIn(relay.cached([SHARED_KEY])[0])
-    for (const { id, end } of await endedInCmod(device.id)) {
-      if (end?.reason !== 'quit' || (archived[id]?.at ?? '') >= end.at) continue
+    const hourAgo = new Date(Date.now() - 3_600_000).toISOString()
+    const listed = await listedInCmod(device.id, isEveryListed ? '1h' : undefined)
+    isEveryListed = true
+    if (listed.flatMap(({ id, branches }) => (branches ?? []).map((branch) => recordInstance(capture.db, branch, id))).some(Boolean)) sessionsChanged()
+    for (const { id, end } of listed) {
+      if (end?.reason !== 'quit' || end.at < hourAgo || (archived[id]?.at ?? '') >= end.at) continue
       await unlabelShellsOf(id)
       await archiveSession(id, true)
       if (transcriptOf(capture.roots.claudeHome, id) === undefined) forgetUnstarted(capture.db, id)

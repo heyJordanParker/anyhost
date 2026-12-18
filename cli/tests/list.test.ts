@@ -5,7 +5,9 @@ import { dirname, join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
 import { anyhostOn, cmodServeOf, hookOn, isUploaded, LAPTOP, loggedIn, logOf, machineFor, OTHER_SESSION, runningOn, script, serveOn, SESSION, watchList, watchMachines, whenUploaded, withCmod, WORKER, workerOn, type ListedAgent, type ListedMachine } from './program.ts'
 
-const firstPassRead = (lists: () => string[]): Promise<void> => until(() => lists().some((line) => line.includes('--since 1h')), "the first backup pass's read of the sessions cmod ended")
+const THIRD_SESSION = '33333333-4444-5555-6666-777777777777'
+
+const firstPassRead = (lists: () => string[]): Promise<void> => until(() => lists().some((line) => line.includes('--every-project')), "the first backup pass's read of every session cmod lists here")
 
 test("the backup pass asks only this machine's cmod which sessions ended, so no other machine hears from it", async () => {
   const relay = await memoryRelay()
@@ -14,7 +16,7 @@ test("the backup pass asks only this machine's cmod which sessions ended, so no 
 
   await firstPassRead(lists)
 
-  expect(lists().filter((line) => line.includes('--since 1h'))).toEqual([`sessions list --every-project --device ${laptop.env['ANYHOST_DEVICE_ID']} --since 1h --json`])
+  expect(lists().filter((line) => line.includes('--every-project'))).toEqual([`sessions list --every-project --device ${laptop.env['ANYHOST_DEVICE_ID']} --json`])
 }, 60_000)
 
 test("a hook that changes no running session only asks this machine's cmod which sessions run, so an idle machine sends nothing to the others", async () => {
@@ -142,6 +144,23 @@ test("a mail branch cmod runs as its source's agent lists with that source as it
   await watchList(laptop.socket, (agents) => agents.some(({ id, instance }) => id === OTHER_SESSION && instance === SESSION))
 
   expect((JSON.parse((await anyhostOn(laptop.env, ['list', '--json'])).out) as { agents: ListedAgent[] }).agents.find(({ id }) => id === OTHER_SESSION)).toMatchObject({ instance: SESSION, parent: '' })
+}, 60_000)
+
+test("a mail branch that ended before anyhost saw it run lists under the agent cmod's list names it a branch of, and a fork that is no branch keeps its own row", async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay, LAPTOP, {}, ['sleep', '600'], { ANYHOST_BACKUP_MS: '1000' })
+  const transcriptOf = (session: string, fork: string): void =>
+    writeFileSync(join(dirname(laptop.transcript), `${session}.jsonl`), `{"type":"user","cwd":"${laptop.cwd}","sessionId":"${session}","forkedFrom":{"sessionId":"${fork}","messageUuid":"${crypto.randomUUID()}"},"message":{"role":"user","content":"Answer the review"}}\n`)
+  transcriptOf(OTHER_SESSION, SESSION)
+  transcriptOf(THIRD_SESSION, SESSION)
+  for (const session of [OTHER_SESSION, THIRD_SESSION]) await hookOn(laptop.socket, 'started', laptop.cwd, session)
+  writeFileSync(join(laptop.folder, 'cmod.ended'), JSON.stringify([{ id: SESSION, branches: [OTHER_SESSION] }]))
+
+  await watchList(laptop.socket, (agents) => agents.some(({ id, instance }) => id === OTHER_SESSION && instance === SESSION) && agents.some(({ id }) => id === THIRD_SESSION))
+
+  const agents = (JSON.parse((await anyhostOn(laptop.env, ['list', '--json'])).out) as { agents: ListedAgent[] }).agents
+  expect(agents.find(({ id }) => id === OTHER_SESSION)).toMatchObject({ instance: SESSION, parent: '' })
+  expect(agents.find(({ id }) => id === THIRD_SESSION)?.instance).toBeUndefined()
 }, 60_000)
 
 test("a change Claude Code reports, a new session, a /rename and a /cd alike, reaches a list read that waits for it at once, long before the next upload", async () => {
