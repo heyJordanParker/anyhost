@@ -29,7 +29,7 @@
    CI runs every job on the land branch and releases nothing. Once that run is green, push the same commit to `main` and delete the land branch:
 
    ```bash
-   git push origin land/<thread id>:main
+   git push origin origin/land/<thread id>:main
    git push origin --delete land/<thread id>
    ```
 
