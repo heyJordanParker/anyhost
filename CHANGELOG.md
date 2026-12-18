@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.23.3] - 2026-12-19
+
+### Fixed
+- A session that sleeps, runs out its 24 hours or whose machine stops it keeps its pane, so your layout and its splits stay. The pane shows the session's title, Released and its last reply, and Enter, a message from the Board or the inbox, or an open runs it there again. Archiving, deleting or quitting a session closes its pane on every machine, and moving it closes the pane on the machine it left.
+- Opening a session whose tab had ended opens a new tab, instead of answering the ended one, which no pane could show.
+
 ## [0.23.2] - 2026-12-18
 
 ### Fixed
