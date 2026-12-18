@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.23.2] - 2026-12-18
+
+### Fixed
+- A mail branch that ended before anyhost saw it run lists under the agent it joined, as cmod's list names it, instead of as its own row in your inbox. Branches from before 0.23.0 move under their agent on each machine once that machine runs this version. A fork you make keeps its own row.
+
 ## [0.23.1] - 2026-12-17
 
 ### Fixed
