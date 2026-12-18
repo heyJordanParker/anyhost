@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.23.4] - 2026-12-19
+
+### Fixed
+- An idle session no longer holds its Claude Code process for a day. anyhost stopped setting each running session's release time, so cmod's own setting decides when an idle session's process ends, and the memory comes back. A session whose process ended keeps its pane, and a message, a keystroke or an open starts it again there.
+
 ## [0.23.3] - 2026-12-19
 
 ### Fixed
