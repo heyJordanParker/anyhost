@@ -98,8 +98,8 @@ if [ "$1 $2 $4" = "sessions update --release" ]; then
     [ -s "$faked/cmod.refuses" ] || printf '%s' "$3" > "$faked/cmod.refuses"
     if [ "$(cat "$faked/cmod.refuses")" = "$3" ]; then echo 'cmod sessions: update takes title, color, and metadata, not release.' >&2; exit 1; fi
   fi
-  echo "$*" >> "$faked/cmod.log"
   echo "$3 $5" >> "$faked/cmod.releases"
+  echo "$*" >> "$faked/cmod.log"
   exit 0
 fi
 if [ "$1 $2" = "sessions list" ]; then echo "$*" >> "$faked/lists.log"; fi
