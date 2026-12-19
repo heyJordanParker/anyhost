@@ -24,7 +24,7 @@ import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listSessi
 import { serveShell } from './shell.ts'
 import { profiled, PROFILE_MOST_SECONDS } from './profile.ts'
 import { hasCopyHere, markOldDeletesOnce, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
-import { anyhostEntryOf, archive, askPurge, markDeleted, tagsOf, taggedMetadata, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, LEFT_SCREEN_MS, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
+import { anyhostEntryOf, archive, askPurge, markDeleted, tagsOf, taggedMetadata, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
 import { copyT3Marks } from './t3.ts'
 import { codexSessionOf, codexState, filesUnder, isCodexRun, transcriptOf, watchedFolders, type Tool } from './transcript.ts'
 
@@ -85,8 +85,6 @@ const WATCHER_MS = 10_000
 const RUNNING_MS = 2000
 const LIST_WAIT_MS = 25_000
 const LISTINGS_KEPT = 32
-const STOP_MS = Number(process.env['ANYHOST_STOP_MS'] ?? 24 * 60 * 60_000)
-const RESTING: ReadonlySet<AgentState> = new Set(['snoozed', 'settled', 'archived'])
 const GONE: ReadonlySet<AgentState> = new Set(['deleted', 'purged'])
 const ATTACH_IN_PLACE_MS = 60_000
 const ENDED: ReadonlySet<AgentState> = new Set(['archived', ...GONE])
@@ -705,11 +703,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     activityChanged()
     sessionsChanged()
   })
-  let isReleasing = false
-  const releasePoliciesNow = (): void => {
-    if (isReleasing) return
-    isReleasing = true
-    void settle('release policies', () => setReleasePolicies()).finally(() => (isReleasing = false))
+  let isEnding = false
+  const endGoneNow = (): void => {
+    if (isEnding) return
+    isEnding = true
+    void settle('gone sessions', () => endGoneSessions()).finally(() => (isEnding = false))
   }
   let isEveryListed = false
   const archiveQuits = async (): Promise<void> => {
@@ -736,7 +734,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     activityChanged()
     noteChildren(runningNow)
     labelNow()
-    releasePoliciesNow()
+    endGoneNow()
     sessionsChanged()
     runningRead()
   }
@@ -1192,26 +1190,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   let nextPurges: readonly Purge[] = []
   let isDeletesMarked = false
-  const refusedPolicies = new Map<string, string>()
-  const setReleasePolicies = async (): Promise<void> => {
+  const endGoneSessions = async (): Promise<void> => {
     const runs = runningNow
     if (runs.length === 0) return
-    const agents = new Map((await listedAgents()).map((agent) => [agent.id, agent]))
-    for (const { id: sessionId, process, release } of runs) {
-      const state = agents.get(sessionId)?.state ?? 'inbox'
-      if (GONE.has(state)) {
-        await endSession(sessionId)
-        continue
-      }
-      const idleAfterMs = (agents.get(sessionId)?.pinned ?? '') !== '' ? 'never' : RESTING.has(state) ? LEFT_SCREEN_MS : STOP_MS
-      const tried = `${process.pid} ${idleAfterMs}`
-      if (release?.idleAfterMs === idleAfterMs || refusedPolicies.get(sessionId) === tried) continue
-      await settle(`release policy of ${sessionId.slice(0, 8)}`, async () => {
-        refusedPolicies.set(sessionId, tried)
-        await cmod(['sessions', 'update', sessionId, '--release', JSON.stringify({ idleAfterMs })], { deadlineMs: Infinity })
-        refusedPolicies.delete(sessionId)
-      })
-    }
+    const states = new Map((await listedAgents()).map(({ id, state }) => [id, state]))
+    for (const { id: sessionId } of runs) if (GONE.has(states.get(sessionId) ?? 'inbox')) await endSession(sessionId)
   }
   const listedAgents = async (): Promise<readonly Agent[]> => (await agentsEverywhere()).agents
   const backup = async (): Promise<void> => {
@@ -1231,7 +1214,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     if (relay.state.is !== 'connected') return
     if (queue.uploadEvery === 0) queue.drain()
     await settle('index', () => writeIndex(capture))
-    releasePoliciesNow()
+    endGoneNow()
     closeEndedNow()
     archiveQuitsNow()
     await settle('purges', () => purgesNext())

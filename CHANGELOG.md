@@ -4,8 +4,8 @@ What changed in each version of anyhost, for the people who use it. cmod publish
 
 ## [0.23.6] - 2026-12-19
 
-### Fixed
-- Sessions sleep by anyhost's own rules again, as before 0.23.4: a pinned session never sleeps, a snoozed, settled or archived one sleeps once no screen shows it for 5 minutes, and any other after 24 hours. Since 0.23.4 a session's process could end after 2 minutes idle, so sessions went to sleep in the middle of work. A session with no process shows asleep again, as before 0.23.5.
+### Changed
+- cmod alone decides when a session sleeps. anyhost no longer writes a release policy for any session, and a session shows asleep exactly when its Claude Code process has ended, as before 0.23.5. A deleted session's Claude Code still ends.
 
 ## [0.23.5] - 2026-12-19
 

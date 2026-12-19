@@ -94,10 +94,6 @@ const STANDIN_SH = STANDIN.map((part) => `'${part}'`).join(' ')
 const UNKNOWN_CMOD_COMMAND = `*) printf 'cmod: "%s" is not a command.\\n\\nUsage: cmod <command> [arguments]\\n\\n  install     Install any plugin through Claude Code.\\n' "$1" >&2; exit 1 ;;`
 const FAKE_CMOD_SESSIONS = `faked="$(dirname "$(command -v hc)")/.."
 if [ "$1 $2 $4" = "sessions update --release" ]; then
-  if [ -f "$faked/cmod.refuses" ]; then
-    [ -s "$faked/cmod.refuses" ] || printf '%s' "$3" > "$faked/cmod.refuses"
-    if [ "$(cat "$faked/cmod.refuses")" = "$3" ]; then echo 'cmod sessions: update takes title, color, and metadata, not release.' >&2; exit 1; fi
-  fi
   echo "$3 $5" >> "$faked/cmod.releases"
   echo "$*" >> "$faked/cmod.log"
   exit 0
