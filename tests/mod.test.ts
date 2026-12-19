@@ -115,7 +115,7 @@ test("a slash command's turn tells the program it started once Claude answers in
   expect([afterModel, posted.slice(0, beforeReply).some((body) => body.includes('"turnStart"')), started]).toEqual([[], false, [expect.objectContaining({ event: 'turnStart', at: review?.at })]])
 })
 
-const textOf = (body: string | { readonly base64: string }): string => (typeof body === 'string' ? body : atob(body.base64))
+const textOf = (body: string | Readonly<Record<string, unknown>> | Uint8Array): string => (typeof body === 'string' ? body : body instanceof Uint8Array ? new TextDecoder().decode(body) : JSON.stringify(body))
 
 type Answer = { readonly status?: number; readonly body?: unknown; readonly delayMs?: number; readonly fails?: string }
 type Asked = { readonly method: string; readonly path: string; readonly body?: unknown }
