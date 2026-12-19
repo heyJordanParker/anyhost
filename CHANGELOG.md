@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.23.8] - 2026-12-19
+
+### Fixed
+- An agent and the branches cmod runs as it archive, settle, snooze and delete as one. Archiving an agent such as the project manager left hundreds of its branches in the inbox.
+
 ## [0.23.7] - 2026-12-19
 
 ### Fixed
