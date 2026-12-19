@@ -116,13 +116,14 @@ test("cmod/Sessions reads the messages and usage of a session of a machine that 
   expect(usage).toEqual(USAGE)
 }, 120_000)
 
-test("cmod/Sessions answers each action on a session of a machine that is off as anyhost's own routes do: running it is refused with why, a visit marks it, a delete marks it Deleted where it is, and a task on that machine is refused while a task on a machine that is on is not held", async () => {
+test("cmod/Sessions answers each action on a session of a machine that is off as anyhost's own routes do: opening it is refused and never moves it here, running it is refused with why, a visit marks it, a delete marks it Deleted where it is, and a task on that machine is refused while a task on a machine that is on is not held", async () => {
   const { relay, worker, cmod, listed, changes, refusal } = await laptopOff()
   const offline = `${LAPTOP.name}, which holds ${SESSION.slice(0, 8)}, is offline. open_agent continues it on another machine.`
   const visitedAt = '2026-11-20T10:00:00.000Z'
   const isTold = (part: string): boolean => changes().some((change) => change.session === SESSION && change.part === part)
 
   const refused = {
+    open: await refusal('open', SESSION, null, {}),
     send: await refusal('send', SESSION, { type: 'prompt', text: 'Go on', as: 'session' }, { caller: OTHER_SESSION }),
     note: await refusal('send', SESSION, { type: 'note', text: 'Go on' }, {}),
     abort: await refusal('abort', SESSION, null, {}),
@@ -142,6 +143,7 @@ test("cmod/Sessions answers each action on a session of a machine that is off as
   const claims = await relay.claims()
 
   expect(Object.fromEntries(Object.entries(refused).map(([method, { message }]) => [method, message]))).toEqual({
+    open: `${LAPTOP.name} is offline`,
     send: offline,
     note: offline,
     abort: offline,

@@ -1889,11 +1889,8 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           return listedOf(await ownedSession(started))
         },
         open: async (session) => {
-          await offSession(session)
-          await openHere(capture, session, mover)
-          const opened = (await readRunningNow()).find(({ id }) => id === session)?.process
-          if (opened === undefined) throw new Error(`cmod lists no process of ${session.slice(0, 8)} after anyhost opened it on ${device.name}.`)
-          return opened
+          const { machine } = await offSession(session)
+          throw new Error(`${machine.name} is offline`)
         },
         release: async (session) => void (await offSession(session)),
         update: async (session) => {

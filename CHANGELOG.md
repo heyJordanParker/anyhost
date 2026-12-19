@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.24.4] - 2026-12-19
+
+### Fixed
+- Clicking a session of a machine that is off no longer moves it to this machine. The open is refused with "<machine> is offline" and the session stays where it is; only an explicit move moves a session.
+
 ## [0.24.3] - 2026-12-19
 
 ### Fixed
