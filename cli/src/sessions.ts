@@ -236,6 +236,7 @@ export async function agentsOf(
       shared,
       {
         id: session.id,
+        agent: session.instance || session.id,
         lastActivity: session.lastActivity,
         parent: parentOf(session.id),
         status,
@@ -259,7 +260,7 @@ export async function agentsOf(
       state: placed.state,
       stateSince: placed.since,
       isAsking: placed.isAsking,
-      snoozedUntil: placed.state === 'snoozed' ? (shared.snoozed[session.id]?.until ?? '') : '',
+      snoozedUntil: placed.state === 'snoozed' ? (shared.snoozed[session.instance || session.id]?.until ?? '') : '',
       visitedAt: shared.visited[session.id] ?? '',
       parent: parentOf(session.id),
       source: session.source ?? '',

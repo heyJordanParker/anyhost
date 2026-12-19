@@ -101,7 +101,7 @@ const NOW = Date.parse('2026-11-15T12:00:00.000Z')
 const hoursAgo = (hours: number): string => new Date(NOW - hours * 3_600_000).toISOString()
 const idOf = (n: number): string => `aaaaaaaa-0000-0000-0000-00000000000${n}`
 
-async function listedWith(sessions: readonly { readonly lastActivity: string; readonly lastPromptAt?: string; readonly parent?: string; readonly source?: string; readonly cwd?: string }[], shared: object, statuses: Readonly<Record<string, AgentStatus>> = {}) {
+async function listedWith(sessions: readonly { readonly lastActivity: string; readonly lastPromptAt?: string; readonly parent?: string; readonly source?: string; readonly cwd?: string; readonly instance?: string }[], shared: object, statuses: Readonly<Record<string, AgentStatus>> = {}) {
   const relay = await memoryRelay()
   const { capture } = captureOn(mac, relay)
   const entry = { tool: 'claude', title: '', firstPrompt: 'Plan the trip', cwd: '/work', repo: '', repoFolder: '', entrypoint: 'cli', size: 10, lastPromptAt: '', source: '' }
@@ -142,6 +142,19 @@ test("a session an agent runs in a temporary folder, as a probe started outside 
     [idOf(1), ''],
     [idOf(3), idOf(1)],
   ])
+})
+
+test("an agent's archive, settle, snooze and delete reach every branch cmod runs as that agent, so the agent and its branches rest as one", async () => {
+  const marked = { at: hoursAgo(1) }
+  const agents = [recent, { ...recent, instance: idOf(1) }, recent, { ...recent, instance: idOf(3) }, recent, { ...recent, instance: idOf(5) }, recent, { ...recent, instance: idOf(7) }]
+  const { byId } = await listedWith(agents.map((agent) => ({ ...agent, lastActivity: hoursAgo(2) })), {
+    archived: { [idOf(1)]: { archived: true, ...marked } },
+    settled: { [idOf(3)]: { settled: true, ...marked } },
+    snoozed: { [idOf(5)]: { until: hoursAgo(-24), ...marked } },
+    deleted: { [idOf(7)]: { deleted: true, ...marked } },
+  })
+
+  expect(byId('state')).toEqual(['archived', 'archived', 'settled', 'settled', 'snoozed', 'snoozed', 'deleted', 'deleted'])
 })
 
 test('a pin clears a settle and a snooze, and a settle clears a pin and a snooze', async () => {
