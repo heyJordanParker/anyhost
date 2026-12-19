@@ -24,7 +24,7 @@ import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listSessi
 import { serveShell } from './shell.ts'
 import { profiled, PROFILE_MOST_SECONDS } from './profile.ts'
 import { hasCopyHere, markOldDeletesOnce, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
-import { anyhostEntryOf, archive, askPurge, GONE, markDeleted, markSlept, tagsOf, taggedMetadata, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
+import { anyhostEntryOf, archive, askPurge, markDeleted, tagsOf, taggedMetadata, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, LEFT_SCREEN_MS, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
 import { copyT3Marks } from './t3.ts'
 import { codexSessionOf, codexState, filesUnder, isCodexRun, transcriptOf, watchedFolders, type Tool } from './transcript.ts'
 
@@ -85,7 +85,9 @@ const WATCHER_MS = 10_000
 const RUNNING_MS = 2000
 const LIST_WAIT_MS = 25_000
 const LISTINGS_KEPT = 32
-const WRITTEN_POLICIES: ReadonlySet<number | 'never'> = new Set([24 * 60 * 60_000, 5 * 60_000, 'never'])
+const STOP_MS = Number(process.env['ANYHOST_STOP_MS'] ?? 24 * 60 * 60_000)
+const RESTING: ReadonlySet<AgentState> = new Set(['snoozed', 'settled', 'archived'])
+const GONE: ReadonlySet<AgentState> = new Set(['deleted', 'purged'])
 const ATTACH_IN_PLACE_MS = 60_000
 const ENDED: ReadonlySet<AgentState> = new Set(['archived', ...GONE])
 const CMOD_SESSION_LABEL = 'cmod.session'
@@ -707,7 +709,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   const releasePoliciesNow = (): void => {
     if (isReleasing) return
     isReleasing = true
-    void settle('release policies', () => clearReleasePolicies()).finally(() => (isReleasing = false))
+    void settle('release policies', () => setReleasePolicies()).finally(() => (isReleasing = false))
   }
   let isEveryListed = false
   const archiveQuits = async (): Promise<void> => {
@@ -1190,19 +1192,25 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   let nextPurges: readonly Purge[] = []
   let isDeletesMarked = false
-  const clearedPolicies = new Set<number>()
-  const clearReleasePolicies = async (): Promise<void> => {
+  const refusedPolicies = new Map<string, string>()
+  const setReleasePolicies = async (): Promise<void> => {
     const runs = runningNow
     if (runs.length === 0) return
     const agents = new Map((await listedAgents()).map((agent) => [agent.id, agent]))
     for (const { id: sessionId, process, release } of runs) {
-      if (GONE.has(agents.get(sessionId)?.state ?? 'inbox')) {
+      const state = agents.get(sessionId)?.state ?? 'inbox'
+      if (GONE.has(state)) {
         await endSession(sessionId)
         continue
       }
-      if (!WRITTEN_POLICIES.has(release?.idleAfterMs ?? 0) || clearedPolicies.has(process.pid)) continue
-      clearedPolicies.add(process.pid)
-      await settle(`release policy of ${sessionId.slice(0, 8)}`, () => cmod(['sessions', 'update', sessionId, '--release', 'null'], { deadlineMs: Infinity }))
+      const idleAfterMs = (agents.get(sessionId)?.pinned ?? '') !== '' ? 'never' : RESTING.has(state) ? LEFT_SCREEN_MS : STOP_MS
+      const tried = `${process.pid} ${idleAfterMs}`
+      if (release?.idleAfterMs === idleAfterMs || refusedPolicies.get(sessionId) === tried) continue
+      await settle(`release policy of ${sessionId.slice(0, 8)}`, async () => {
+        refusedPolicies.set(sessionId, tried)
+        await cmod(['sessions', 'update', sessionId, '--release', JSON.stringify({ idleAfterMs })], { deadlineMs: Infinity })
+        refusedPolicies.delete(sessionId)
+      })
     }
   }
   const listedAgents = async (): Promise<readonly Agent[]> => (await agentsEverywhere()).agents
@@ -1649,12 +1657,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           (error: unknown) => failed(400, error),
         )
       case '/agents/tell':
-        return await (sleep ? sessionOf(capture, session).then((asked) => markSlept(relay, asked)) : Promise.resolve())
-          .then(() => tell(capture, session, { text, keys, lines, sender, messages, skip, sleep, restart }, mover))
-          .then(
-            (told) => Response.json(told),
-            (error: unknown) => failed(400, error),
-          )
+        return await tell(capture, session, { text, keys, lines, sender, messages, skip, sleep, restart }, mover).then(
+          (told) => Response.json(told),
+          (error: unknown) => failed(400, error),
+        )
       case '/agents/open':
         return await restoreDeleted(session).then(() => openHere(capture, session, mover)).then(
           (opened) => (void restoreOpened(opened.session), Response.json({ ...opened, machine: device.name })),

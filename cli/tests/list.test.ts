@@ -11,7 +11,7 @@ const firstPassRead = (lists: () => string[]): Promise<void> => until(() => list
 
 test("the backup pass asks only this machine's cmod which sessions ended, so no other machine hears from it", async () => {
   const relay = await memoryRelay()
-  const laptop = await runningOn(relay, LAPTOP, {}, ['sleep', '600'], { ANYHOST_BACKUP_MS: '3600000' })
+  const laptop = await runningOn(relay, LAPTOP, {}, ['sleep', '600'], { ANYHOST_BACKUP_MS: '3600000', ANYHOST_STOP_MS: '120000' })
   const lists = (): string[] => logOf(laptop.folder, 'lists.log')
 
   await firstPassRead(lists)
@@ -21,7 +21,7 @@ test("the backup pass asks only this machine's cmod which sessions ended, so no 
 
 test("a hook that changes no running session only asks this machine's cmod which sessions run, so an idle machine sends nothing to the others", async () => {
   const relay = await memoryRelay()
-  const laptop = await runningOn(relay, LAPTOP, {}, ['sleep', '600'], { ANYHOST_BACKUP_MS: '3600000' })
+  const laptop = await runningOn(relay, LAPTOP, {}, ['sleep', '600'], { ANYHOST_BACKUP_MS: '3600000', ANYHOST_STOP_MS: '120000' })
   const lists = (): string[] => logOf(laptop.folder, 'lists.log')
   const hookRead = async (): Promise<void> => {
     await hookOn(laptop.socket, 'turnEnd', laptop.cwd)
@@ -40,7 +40,7 @@ test("a hook that changes no running session only asks this machine's cmod which
 
 test("a session whose status changes only reads which sessions run, and reads the sessions cmod ended once one stops running", async () => {
   const relay = await memoryRelay()
-  const laptop = await runningOn(relay, LAPTOP, {}, ['sleep', '600'], { ANYHOST_BACKUP_MS: '3600000' })
+  const laptop = await runningOn(relay, LAPTOP, {}, ['sleep', '600'], { ANYHOST_BACKUP_MS: '3600000', ANYHOST_STOP_MS: '120000' })
   const lists = (): string[] => logOf(laptop.folder, 'lists.log')
   const listed = async (): Promise<string | undefined> => (JSON.parse((await anyhostOn(laptop.env, ['list', '--json', '--brief'])).out) as { agents: { id: string; status: string }[] }).agents.find(({ id }) => id === SESSION)?.status
   await firstPassRead(lists)
@@ -128,7 +128,7 @@ test("a task keeps the parent cmod names for it once it stops running, so it sta
   laptop.claude.kill('SIGKILL')
   await laptop.claude.exited
   await hookOn(laptop.socket, 'ended', laptop.cwd)
-  await watchList(laptop.socket, (agents) => agents.find(({ id }) => id === SESSION)?.status === 'idle')
+  await watchList(laptop.socket, (agents) => agents.find(({ id }) => id === SESSION)?.status === '')
 
   expect(parentOf(JSON.parse((await anyhostOn(laptop.env, ['list', '--json'])).out).agents)).toBe(OTHER_SESSION)
 }, 60_000)

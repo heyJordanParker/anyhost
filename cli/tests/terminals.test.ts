@@ -1,11 +1,11 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
 import type { Subprocess } from 'bun'
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { startOf } from '../src/claude.ts'
 import { memoryRelay, until, welcomed } from './memory.ts'
-import { anyhostOn, cmodServeOf, coreEvent, coreSays, decoder, DESKTOP, hookOn, LAPTOP, logOf, loggedIn, machineFor, OTHER_SESSION, postTo, roots, runningOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, STANDIN, temporaryFolder, terminalIn, watchList, withCmod, workerOn } from './program.ts'
+import { anyhostOn, cmodServeOf, coreEvent, coreSays, decoder, DESKTOP, hookOn, LAPTOP, logOf, loggedIn, machineFor, metadataLine, OTHER_SESSION, postTo, roots, runningOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, STANDIN, temporaryFolder, terminalIn, watchList, withCmod, workerOn } from './program.ts'
 
 const SHELL = ['/bin/zsh', '-l']
 const CLAUDE = ['claude']
@@ -39,53 +39,37 @@ const runnerIn = (machine: Machine, address: string, session: string, status: st
   return { copy, terminal: { ...terminalIn(address, CLAUDE, {}), pid: copy.pid, foreground: { argv: CLAUDE, pid: copy.pid } } }
 }
 
+const transcriptOf = (machine: Machine, cwd: string, session: string): string => join(machine.env['CLAUDE_CONFIG_DIR'] ?? '', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${session}.jsonl`)
 
 const cmodOn = (machine: Machine): string => join(machine.env['XDG_DATA_HOME'] ?? '', 'cmod', 'programs', 'cmod')
 
-test("anyhost sets no release policy, so cmod's own decides when a running session's process ends: it clears each policy an earlier anyhost wrote, once, and leaves any other", async () => {
+test("each session running here tells cmod when to release it: a pinned one never, an archived one once no screen shows it, any other after anyhost's stop time, and an archived parent's subagent keeps its own, even when cmod refuses another session's policy, and again once cmod forgets it", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
+  const refuses = join(laptop.folder, 'cmod.refuses')
+  writeFileSync(refuses, '')
   const cwd = transcriptIn(laptop)
-  const sessions = [SESSION, OTHER_SESSION, THIRD_SESSION, FOURTH_SESSION]
-  for (const session of sessions) transcriptIn(laptop, session)
-  const written = { [SESSION]: '{"idleAfterMs":86400000}', [OTHER_SESSION]: '{"idleAfterMs":20000}', [THIRD_SESSION]: '{"idleAfterMs":"never"}', [FOURTH_SESSION]: '{"idleAfterMs":300000}' }
-  writeFileSync(join(laptop.folder, 'cmod.releases'), Object.entries(written).map(([session, policy]) => `${session} ${policy}\n`).join(''))
-  const runs = sessions.map((session, at) => runnerIn(laptop, `t${at}`, session, 'idle'))
+  for (const session of [OTHER_SESSION, THIRD_SESSION, FOURTH_SESSION]) transcriptIn(laptop, session)
+  appendFileSync(transcriptOf(laptop, cwd, OTHER_SESSION), metadataLine({ parent: SESSION }))
+  const runs = [SESSION, OTHER_SESSION, THIRD_SESSION, FOURTH_SESSION].map((session, at) => runnerIn(laptop, `t${at}`, session, 'idle'))
   coreSays(laptop.folder, { seq: 1, terminals: runs.map(({ terminal }) => terminal) })
-  await serveOn({ ...laptop.env, ANYHOST_BACKUP_MS: '1000' })
-  for (const session of sessions) await hookOn(laptop.socket, 'started', cwd, session)
-  const updates = (): string[] => logOf(laptop.folder, 'cmod.log').filter((line) => line.startsWith('sessions update'))
-  const passes = (): number => logOf(laptop.folder, 'lists.log').filter((line) => line.includes('--every-project')).length
+  await relay.objects.put('shared.json', JSON.stringify({ pinned: { [THIRD_SESSION]: new Date().toISOString() } }))
+  await serveOn({ ...laptop.env, ANYHOST_BACKUP_MS: '1000', ANYHOST_LEFT_SCREEN_MS: '5000', ANYHOST_STOP_MS: '60000' })
+  for (const session of [SESSION, OTHER_SESSION, THIRD_SESSION, FOURTH_SESSION]) await hookOn(laptop.socket, 'started', cwd, session)
 
-  await until(() => updates().length === 3, 'anyhost clearing the three policies it wrote', 30_000)
-  const cleared = passes()
-  await until(() => passes() >= cleared + 2, 'two more backup passes', 30_000)
+  expect((await postTo(laptop.socket, '/agents/archive', { session: SESSION, archived: true })).status).toBe(200)
+  const policies = { [SESSION]: '5000', [OTHER_SESSION]: '60000', [THIRD_SESSION]: '"never"', [FOURTH_SESSION]: '60000' }
+  const wanted = (): string[] =>
+    Object.entries(policies)
+      .filter(([session]) => session !== readFileSync(refuses, 'utf8'))
+      .map(([session, idleAfterMs]) => `sessions update ${session} --release {"idleAfterMs":${idleAfterMs}}`)
+  const told = (times: number): boolean => readFileSync(refuses, 'utf8') !== '' && wanted().every((line) => logOf(laptop.folder, 'cmod.log').filter((each) => each === line).length >= times)
+  await until(() => told(1), 'cmod hearing every release policy but the refused one', 30_000)
+  writeFileSync(join(laptop.folder, 'cmod.releases'), '')
+  await until(() => told(2), 'cmod hearing each forgotten release policy again', 30_000)
 
-  expect(updates().sort()).toEqual([SESSION, THIRD_SESSION, FOURTH_SESSION].map((session) => `sessions update ${session} --release null`).sort())
   expect(runs.map(({ copy }) => hasEnded(copy))).toEqual([false, false, false, false])
-}, 60_000)
-
-test("a session with no process lists idle until anyhost's settings put it to sleep: past its stop time, or put to sleep until its next prompt", async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  const cwd = transcriptIn(laptop)
-  const lineAt = (session: string, at: string): string => `{"type":"user","cwd":"${cwd}","sessionId":"${session}","timestamp":"${at}","message":{"role":"user","content":"Plan the trip"}}\n`
-  const transcriptOf = (session: string): string => join(laptop.env['CLAUDE_CONFIG_DIR'] ?? '', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${session}.jsonl`)
-  writeFileSync(transcriptOf(SESSION), lineAt(SESSION, new Date(Date.now() - 3_600_000).toISOString()))
-  writeFileSync(transcriptOf(OTHER_SESSION), lineAt(OTHER_SESSION, new Date().toISOString()))
-  await serveOn({ ...laptop.env, ANYHOST_STOP_MS: '600000' })
-  for (const session of [SESSION, OTHER_SESSION]) await hookOn(laptop.socket, 'started', cwd, session)
-  const statusOf = async (session: string): Promise<string | undefined> => (JSON.parse((await anyhostOn(laptop.env, ['list', '--json'])).out) as { agents: { id: string; status: string }[] }).agents.find(({ id }) => id === session)?.status
-
-  await until(async () => (await statusOf(OTHER_SESSION)) === 'idle', 'the fresh session listing idle with no process')
-  const stopped = await statusOf(SESSION)
-  await postTo(laptop.socket, '/agents/tell', { session: OTHER_SESSION, sleep: true })
-  await until(async () => (await statusOf(OTHER_SESSION)) === '', 'the session put to sleep listing asleep')
-  appendFileSync(transcriptOf(OTHER_SESSION), lineAt(OTHER_SESSION, new Date(Date.now() + 1000).toISOString()))
-  await hookOn(laptop.socket, 'turnStart', cwd, OTHER_SESSION)
-  await until(async () => (await statusOf(OTHER_SESSION)) === 'idle', 'a prompt waking the session put to sleep')
-
-  expect(stopped).toBe('')
+  expect((await sharedIn(relay)).archived?.[OTHER_SESSION]).toBeUndefined()
 }, 60_000)
 
 const attachIn = (address: string, session: string) => terminalIn(address, ['cmod', 'sessions', 'attach', session], { 'anyhost.session': session })

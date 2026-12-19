@@ -719,7 +719,7 @@ test("a list after one session's status changes rebuilds only that session and i
 
   const agentOf = (agents: readonly { readonly id: string }[], n: number) => agents.find(({ id }) => id === idOf(n))
   expect([1, 2, 3, 4, 5].map((n) => agentOf(again.agents, n) === agentOf(listed.agents, n))).toEqual([false, false, true, true, true])
-  expect([1, 2].map((n) => again.agents.find(({ id }) => id === idOf(n))).map((agent) => [agent?.status, agent?.isAsking])).toEqual([['idle', true], ['waiting', true]])
+  expect([1, 2].map((n) => again.agents.find(({ id }) => id === idOf(n))).map((agent) => [agent?.status, agent?.isAsking])).toEqual([['', true], ['waiting', true]])
 })
 
 test("a list after a machine writes its index again, with one session changed, rebuilds only that session's Agent", async () => {
