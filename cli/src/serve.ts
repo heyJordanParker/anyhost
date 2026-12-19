@@ -87,6 +87,8 @@ const LIST_WAIT_MS = 25_000
 const LISTINGS_KEPT = 32
 const GONE: ReadonlySet<AgentState> = new Set(['deleted', 'purged'])
 const ATTACH_IN_PLACE_MS = 60_000
+const CMOD_ENDS: ReadonlySet<string> = new Set(['idle', 'release', 'end'])
+const CMOD_END_MS = 60_000
 const ENDED: ReadonlySet<AgentState> = new Set(['archived', ...GONE])
 const CMOD_SESSION_LABEL = 'cmod.session'
 const UPDATE_FIRST_MS = 60_000
@@ -861,12 +863,16 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   const { promise: setUp, resolve: setUpDone } = Promise.withResolvers<void>()
   let closingEnded = setUp
   const closeEndedNow = (): void => void (closingEnded = closingEnded.then(() => settle('ended tabs', closeEndedTabs)))
+  const isEndedByCmod = async (session: string, closedAt: number): Promise<boolean> =>
+    (await listedInCmod(device.id, '1h')).some(({ id, end }) => id === session && end !== undefined && CMOD_ENDS.has(end.reason) && Date.parse(end.at) >= closedAt - CMOD_END_MS)
   const isClosedByPerson = (terminal: Terminal | undefined): boolean => terminal !== undefined && isTab(terminal) && (terminal.reason === 'killed' || (terminal.reason === 'exited' && terminal.exitCode === 0))
   const archiveClosed = (change: TerminalChange): void => {
     const session = sessionIn(change.address)
     if (change.type !== 'finished' && change.type !== 'lost') return
     if (closedHere.delete(change.address) || !isHere(change.address) || session === '' || mover.stopping.has(session) || !isClosedByPerson(terminals.get(change.address))) return
+    const closedAt = Date.now()
     void settle('closed', async () => {
+      if (await isEndedByCmod(session, closedAt)) return
       await archiveSession(session, true)
       sessionsChanged()
     })

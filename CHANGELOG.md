@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.23.7] - 2026-12-19
+
+### Fixed
+- A session whose own pane cmod closes as it puts the session to sleep stays where it is. anyhost read every closed pane as you closing it and archived its session, so a session that slept in a split lost its place and its pane.
+
 ## [0.23.6] - 2026-12-19
 
 ### Changed

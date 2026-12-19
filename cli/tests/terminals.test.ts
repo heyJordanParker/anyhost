@@ -147,6 +147,23 @@ test('a tab the program closes itself archives nothing, even when herdr-core rep
   expect((await sharedIn(relay)).archived?.[OTHER_SESSION]).toBeUndefined()
 }, 60_000)
 
+test("a session's own tab that cmod kills as it ends the session for idleness archives nothing, while a tab the person closes still archives its session", async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const cwd = transcriptIn(laptop)
+  const copy = claudeIn(laptop, 't0', SESSION, 'idle')
+  const own = { ...terminalIn('t0', SHELL, { 'anyhost.session': SESSION }, CLAUDE), pid: copy.pid, foreground: { argv: CLAUDE, pid: copy.pid } }
+  coreSays(laptop.folder, { seq: 1, terminals: [own, terminalIn('t2', SHELL, { 'anyhost.session': OTHER_SESSION }, CLAUDE)] })
+  await serveOn(laptop.env)
+  await hookOn(laptop.socket, 'started', cwd)
+
+  writeFileSync(join(laptop.folder, 'cmod.ended'), JSON.stringify([{ id: SESSION, end: { reason: 'idle', at: new Date().toISOString(), exitCode: null, signal: null } }]))
+  coreSays(laptop.folder, coreEvent('finished', 't0', { exit_code: 1, finished_ms: Date.now(), reason: 'killed', signal: null }), coreEvent('finished', 't2', { exit_code: null, finished_ms: Date.now(), reason: 'killed', signal: 1 }))
+  await watchList(laptop.socket, async () => (await sharedIn(relay)).archived?.[OTHER_SESSION]?.archived === true)
+
+  expect((await sharedIn(relay)).archived?.[SESSION]).toBeUndefined()
+}, 60_000)
+
 test('Restart of a session that runs in a tab of its own, as an older anyhost started them, archives nothing when cmod kills the tab, while a tab the person closes still archives its session', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
