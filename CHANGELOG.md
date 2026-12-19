@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.24.2] - 2026-12-19
+
+### Fixed
+- anyhost loads in Claude Code again: its marketplace lists cmod-claude-code, which cmod 25.2 needs beside cmod.
+
 ## [0.24.1] - 2026-12-19
 
 ### Changed
