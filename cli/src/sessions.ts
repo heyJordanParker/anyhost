@@ -7,7 +7,7 @@ import { bytesOfChunks, indexedIn, chainOf, chunkReader, chunksIn, decompressDel
 import { devicesOf } from './device.ts'
 import { isTemporary } from './transcript.ts'
 import type { Read, Relay } from './relay.ts'
-import { pinsInOrder, ruleOf, sharedOf, stateOf, tagsOf, windowsIn, windowsKeyOf, type AgentState, type Rule, type Shared, type Stage, type Tag, type Windows, type Worktree } from './shared.ts'
+import { asleepAt, pinsInOrder, ruleOf, sharedOf, stateOf, tagsOf, windowsIn, windowsKeyOf, type AgentState, type Rule, type Shared, type Stage, type Tag, type Windows, type Worktree } from './shared.ts'
 
 export type ListedSession = IndexedSession & { readonly machine: string; readonly device: string; readonly holder: string }
 export type Segment = Pick<RecordHeader, 'device' | 'checkout' | 'path'> & { readonly offset: number; readonly size: number }
@@ -232,27 +232,26 @@ export async function agentsOf(
   const built = (session: ListedSession): Built => {
     const status = statusOf(session.id)
     const family = familyOf(session.id)
-    const placed = stateOf(
-      shared,
-      {
-        id: session.id,
-        lastActivity: session.lastActivity,
-        parent: parentOf(session.id),
-        status,
-        statusSince: sinceOf(session.id),
-        turnStartedAt: latest(family.map(({ lastPromptAt }) => lastPromptAt)),
-        askedAt: latest(family.filter(({ id }) => statusOf(id) === 'waiting').map(({ id }) => sinceOf(id) || new Date(now).toISOString())),
-        isFamilyBusy: family.some(({ id }) => statusOf(id) === 'working' || statusOf(id) === 'waiting'),
-        shownAt: shownAt.get(session.id) ?? 0,
-      },
-      now,
-    )
+    const facts = {
+      id: session.id,
+      lastActivity: session.lastActivity,
+      parent: parentOf(session.id),
+      status,
+      statusSince: sinceOf(session.id),
+      turnStartedAt: latest(family.map(({ lastPromptAt }) => lastPromptAt)),
+      askedAt: latest(family.filter(({ id }) => statusOf(id) === 'waiting').map(({ id }) => sinceOf(id) || new Date(now).toISOString())),
+      isFamilyBusy: family.some(({ id }) => statusOf(id) === 'working' || statusOf(id) === 'waiting'),
+      shownAt: shownAt.get(session.id) ?? 0,
+    }
+    const placed = stateOf(shared, facts, now)
+    const sleepsAt = status === '' ? asleepAt(shared, facts, placed.state) : ''
+    const isAwake = status === '' && (sleepsAt === '' || Date.parse(sleepsAt) > now)
     const agent: Agent = {
       ...session,
       title: session.title || titleOfPrompt(session.firstPrompt) || NEW_SESSION,
       terminal: terminals.tabs.get(session.id) ?? '',
       runner: terminals.runners.get(session.id) ?? '',
-      status,
+      status: isAwake ? 'idle' : status,
       statusSince: sinceOf(session.id),
       background: background.has(session.id),
       deleted: placed.state === 'deleted',
@@ -269,7 +268,7 @@ export async function agentsOf(
       stage: shared.staged[session.id] ?? '',
       rule: ruleOf(shared, { parent: parentOf(session.id), isHeadless: session.isHeadless, metadata: metadataOf(session), harness: session.tool === 'codex' ? 'codex' : 'claude-code' }),
     }
-    return { agent, inputs: inputsOf(session), changesAt: placed.changesAt }
+    return { agent, inputs: inputsOf(session), changesAt: isAwake && sleepsAt !== '' && (placed.changesAt === '' || sleepsAt < placed.changesAt) ? sleepsAt : placed.changesAt }
   }
   const inputsOf = (session: ListedSession): readonly unknown[] => [
     base.get(session.id), session.parent, parentOf(session.id), statusOf(session.id), shown.since[session.id], terminals.tabs.get(session.id), terminals.runners.get(session.id), background.has(session.id), shownAt.get(session.id),

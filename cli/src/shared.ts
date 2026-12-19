@@ -15,6 +15,7 @@ export type Shared = {
   readonly projectNames: Readonly<Record<string, string>>
   readonly projectOrder: readonly string[]
   readonly visited: Readonly<Record<string, string>>
+  readonly slept: Readonly<Record<string, string>>
   readonly lastMachine: string
   readonly reach: Readonly<Record<string, string>>
   readonly pinned: Readonly<Record<string, string>>
@@ -75,7 +76,7 @@ const DAY_MS = 86_400_000
 const SUBAGENT_SETTLE_MS = 3_600_000
 export const SETTLE_MOST_DAYS = 90
 export const PURGE_AFTER_DAYS = [7, 30, 90]
-const EMPTY: Shared = { archived: {}, settled: {}, snoozed: {}, deleted: {}, purgeAsked: {}, purged: {}, settleAfterDays: 7, purgeAfterDays: 30, projectNames: {}, projectOrder: [], visited: {}, lastMachine: '', reach: {}, pinned: {}, pinOrder: [], tags: {}, codexMetadata: {}, stages: [], staged: {}, worktreeOrder: {}, preferences: {}, rules: [] }
+const EMPTY: Shared = { archived: {}, settled: {}, snoozed: {}, deleted: {}, purgeAsked: {}, purged: {}, settleAfterDays: 7, purgeAfterDays: 30, projectNames: {}, projectOrder: [], visited: {}, slept: {}, lastMachine: '', reach: {}, pinned: {}, pinOrder: [], tags: {}, codexMetadata: {}, stages: [], staged: {}, worktreeOrder: {}, preferences: {}, rules: [] }
 
 const decodedOnce = new WeakMap<Read, Shared>()
 const LISTED_PREFERENCES = ['shelves', 'unfolded', 'closed']
@@ -152,6 +153,22 @@ export function stateOf(shared: Shared, agent: AgentFacts, now = Date.now()): Pl
 }
 
 const markedNow = (): string => new Date().toISOString()
+
+export const STOP_MS = Number(process.env['ANYHOST_STOP_MS'] ?? DAY_MS)
+const RESTING: ReadonlySet<AgentState> = new Set(['snoozed', 'settled', 'archived'])
+export const GONE: ReadonlySet<AgentState> = new Set(['deleted', 'purged'])
+
+export function asleepAt(shared: Shared, agent: Pick<AgentFacts, 'id' | 'lastActivity' | 'turnStartedAt' | 'shownAt'>, state: AgentState): string {
+  const slept = shared.slept[agent.id]
+  if (slept !== undefined && slept >= agent.turnStartedAt) return slept
+  if (GONE.has(state)) return iso(0)
+  if (shared.pinned[agent.id] !== undefined) return ''
+  const idleAt = iso((Date.parse(agent.lastActivity) || 0) + STOP_MS)
+  const leftAt = RESTING.has(state) ? iso(agent.shownAt + LEFT_SCREEN_MS) : idleAt
+  return leftAt < idleAt ? leftAt : idleAt
+}
+
+export const markSlept = (relay: Relay, session: string): Promise<Shared> => updateShared(relay, (shared) => ({ ...shared, slept: { ...shared.slept, [session]: markedNow() } }))
 
 export const archive = (relay: Relay, session: string, archived: boolean): Promise<Shared> =>
   updateShared(relay, (shared) => ({ ...shared, archived: { ...shared.archived, [session]: { archived, at: markedNow() } } }))

@@ -24,7 +24,7 @@ import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listSessi
 import { serveShell } from './shell.ts'
 import { profiled, PROFILE_MOST_SECONDS } from './profile.ts'
 import { hasCopyHere, markOldDeletesOnce, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
-import { anyhostEntryOf, archive, askPurge, markDeleted, tagsOf, taggedMetadata, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
+import { anyhostEntryOf, archive, askPurge, GONE, markDeleted, markSlept, tagsOf, taggedMetadata, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
 import { copyT3Marks } from './t3.ts'
 import { codexSessionOf, codexState, filesUnder, isCodexRun, transcriptOf, watchedFolders, type Tool } from './transcript.ts'
 
@@ -86,7 +86,6 @@ const RUNNING_MS = 2000
 const LIST_WAIT_MS = 25_000
 const LISTINGS_KEPT = 32
 const WRITTEN_POLICIES: ReadonlySet<number | 'never'> = new Set([24 * 60 * 60_000, 5 * 60_000, 'never'])
-const GONE: ReadonlySet<AgentState> = new Set(['deleted', 'purged'])
 const ATTACH_IN_PLACE_MS = 60_000
 const ENDED: ReadonlySet<AgentState> = new Set(['archived', ...GONE])
 const CMOD_SESSION_LABEL = 'cmod.session'
@@ -1650,10 +1649,12 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           (error: unknown) => failed(400, error),
         )
       case '/agents/tell':
-        return await tell(capture, session, { text, keys, lines, sender, messages, skip, sleep, restart }, mover).then(
-          (told) => Response.json(told),
-          (error: unknown) => failed(400, error),
-        )
+        return await (sleep ? sessionOf(capture, session).then((asked) => markSlept(relay, asked)) : Promise.resolve())
+          .then(() => tell(capture, session, { text, keys, lines, sender, messages, skip, sleep, restart }, mover))
+          .then(
+            (told) => Response.json(told),
+            (error: unknown) => failed(400, error),
+          )
       case '/agents/open':
         return await restoreDeleted(session).then(() => openHere(capture, session, mover)).then(
           (opened) => (void restoreOpened(opened.session), Response.json({ ...opened, machine: device.name })),

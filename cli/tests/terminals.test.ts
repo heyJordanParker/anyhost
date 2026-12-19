@@ -1,7 +1,7 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
 import type { Subprocess } from 'bun'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { startOf } from '../src/claude.ts'
 import { memoryRelay, until, welcomed } from './memory.ts'
@@ -63,6 +63,29 @@ test("anyhost sets no release policy, so cmod's own decides when a running sessi
 
   expect(updates().sort()).toEqual([SESSION, THIRD_SESSION, FOURTH_SESSION].map((session) => `sessions update ${session} --release null`).sort())
   expect(runs.map(({ copy }) => hasEnded(copy))).toEqual([false, false, false, false])
+}, 60_000)
+
+test("a session with no process lists idle until anyhost's settings put it to sleep: past its stop time, or put to sleep until its next prompt", async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const cwd = transcriptIn(laptop)
+  const lineAt = (session: string, at: string): string => `{"type":"user","cwd":"${cwd}","sessionId":"${session}","timestamp":"${at}","message":{"role":"user","content":"Plan the trip"}}\n`
+  const transcriptOf = (session: string): string => join(laptop.env['CLAUDE_CONFIG_DIR'] ?? '', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${session}.jsonl`)
+  writeFileSync(transcriptOf(SESSION), lineAt(SESSION, new Date(Date.now() - 3_600_000).toISOString()))
+  writeFileSync(transcriptOf(OTHER_SESSION), lineAt(OTHER_SESSION, new Date().toISOString()))
+  await serveOn({ ...laptop.env, ANYHOST_STOP_MS: '600000' })
+  for (const session of [SESSION, OTHER_SESSION]) await hookOn(laptop.socket, 'started', cwd, session)
+  const statusOf = async (session: string): Promise<string | undefined> => (JSON.parse((await anyhostOn(laptop.env, ['list', '--json'])).out) as { agents: { id: string; status: string }[] }).agents.find(({ id }) => id === session)?.status
+
+  await until(async () => (await statusOf(OTHER_SESSION)) === 'idle', 'the fresh session listing idle with no process')
+  const stopped = await statusOf(SESSION)
+  await postTo(laptop.socket, '/agents/tell', { session: OTHER_SESSION, sleep: true })
+  await until(async () => (await statusOf(OTHER_SESSION)) === '', 'the session put to sleep listing asleep')
+  appendFileSync(transcriptOf(OTHER_SESSION), lineAt(OTHER_SESSION, new Date(Date.now() + 1000).toISOString()))
+  await hookOn(laptop.socket, 'turnStart', cwd, OTHER_SESSION)
+  await until(async () => (await statusOf(OTHER_SESSION)) === 'idle', 'a prompt waking the session put to sleep')
+
+  expect(stopped).toBe('')
 }, 60_000)
 
 const attachIn = (address: string, session: string) => terminalIn(address, ['cmod', 'sessions', 'attach', session], { 'anyhost.session': session })

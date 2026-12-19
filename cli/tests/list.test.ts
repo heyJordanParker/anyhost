@@ -128,7 +128,7 @@ test("a task keeps the parent cmod names for it once it stops running, so it sta
   laptop.claude.kill('SIGKILL')
   await laptop.claude.exited
   await hookOn(laptop.socket, 'ended', laptop.cwd)
-  await watchList(laptop.socket, (agents) => agents.find(({ id }) => id === SESSION)?.status === '')
+  await watchList(laptop.socket, (agents) => agents.find(({ id }) => id === SESSION)?.status === 'idle')
 
   expect(parentOf(JSON.parse((await anyhostOn(laptop.env, ['list', '--json'])).out).agents)).toBe(OTHER_SESSION)
 }, 60_000)
