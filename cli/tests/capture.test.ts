@@ -279,6 +279,34 @@ test('a restore that listed the journal before a compaction reads it whole after
   expect([readFileSync(replayed.files.get(writer.transcript)?.staged ?? '', 'utf8'), replayed.end, replayed.sealedEnd]).toEqual([rewritten, end, end])
 })
 
+test("a compaction keeps only the session's last code record and the parts it names, the one record a resume restores", async () => {
+  const relay = await memoryRelay()
+  const folder = temporaryFolder()
+  const [trip, camp] = ['trip', 'camp'].map((name) => join(rootsUnder(folder).home, 'work', name))
+  const partOf = (at: string): string => `anyhost:code/${SESSION}/parts/${basename(at)}`
+  const writer = machine(deviceA, relay, folder, {
+    captureCode: async (at) => ({
+      header: new TextEncoder().encode(`${JSON.stringify({ at, parts: [[basename(at), 4, 'record']] })}\n`),
+      parts: [{ path: partOf(at), bytes: new TextEncoder().encode(basename(at)) }],
+    }),
+    restoreCode: async (_header, _readPart, at) => at,
+  }, undefined, 0)
+  for (const [index, at] of [trip, camp].entries()) {
+    mkdirSync(at ?? '', { recursive: true })
+    appendFileSync(writer.transcript, (lines[index + 1] ?? '').replace(JSON.stringify(TRIP), JSON.stringify(at)))
+    await writer.upload(writer.transcript)
+    await writer.capture.codeRuns.get(SESSION)
+    await writer.upload(`${at}/`)
+  }
+  expect(recordsOf(await relay.hotBytes(SESSION)).filter(({ header }) => header.path.endsWith('/')).map(({ header }) => header.path)).toEqual([`${trip}/`, `${camp}/`])
+  await sealJournal(writer.capture, SESSION, 'claude', failTest)
+
+  await sealQuiet(writer.capture, failTest, Date.now() + 1)
+  await sealQuiet(writer.capture, failTest, Date.now() + 2)
+  const replayed = await downloadJournal(writer.capture.relay, SESSION, temporaryFolder(), ({ path }) => path)
+  expect([[...replayed.code.keys()], replayed.files.has(partOf(trip ?? '')), replayed.files.has(partOf(camp ?? ''))]).toEqual([[`${camp}/`], false, true])
+})
+
 test("a compaction keeps a whole copy that another machine's append to the same file builds on, so the journal still replays", async () => {
   const relay = await memoryRelay()
   const { capture } = machine(deviceA, relay, temporaryFolder(), noCode, undefined, 0)
