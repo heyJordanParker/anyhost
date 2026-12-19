@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.23.5] - 2026-12-19
+
+### Fixed
+- A session looks asleep only when your settings put it to sleep. cmod now ends an idle session's process after 2 minutes, and the sidebar drew those sessions asleep. A session with no process now shows awake until it has been idle past the stop time, sat snoozed, settled or archived off every screen for 5 minutes, or you put it to sleep. Sleep shows on every machine until the session's next prompt.
+
 ## [0.23.4] - 2026-12-19
 
 ### Fixed
