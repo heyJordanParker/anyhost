@@ -29,6 +29,8 @@ function running(faked: string): Listed[] {
   const parents = pairsOf(join(faked, 'cmod.parents'))
   const instances = [...pairsOf(join(faked, 'cmod.instances'))]
   const runners = pairsOf(join(faked, 'cmod.runners'))
+  const terminals = join(faked, 'terminals')
+  const terminalOfPid = new Map((existsSync(terminals) ? readdirSync(terminals) : []).map((address) => [Number(readFileSync(join(terminals, address), 'utf8').split(' ')[1]), address]))
   const records = recordsFolder()
   return (existsSync(records) ? readdirSync(records) : []).flatMap((name) => {
     const pid = Number(/^(\d+)\.json$/.exec(name)?.[1])
@@ -39,7 +41,7 @@ function running(faked: string): Listed[] {
     const state = record.parkedJobId === undefined ? (record.status ?? 'idle') : 'idle'
     const since = new Date(record.statusUpdatedAt ?? statSync(path).mtimeMs).toISOString()
     const parent = parents.get(id)
-    const runner = runners.get(id)
+    const runner = runners.get(id) ?? terminalOfPid.get(pid)
     const branches = instances.filter(([, instance]) => instance === id).map(([branch]) => branch)
     return [
       {

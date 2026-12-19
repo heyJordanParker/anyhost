@@ -2,10 +2,15 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
-## [0.24.2] - 2026-12-19
+## [0.24.3] - 2026-12-19
 
 ### Fixed
-- anyhost loads in Claude Code again: its marketplace lists cmod-claude-code, which cmod 25.2 needs beside cmod.
+- Opening a session that runs in Herdr shows it where it runs again, where since cmod 23.7 anyhost stopped it, reopened it, and failed after a minute with "runs outside herdr-core". Restart and messages to a running session reach it again too.
+
+## [0.24.2] - 2026-12-19
+
+### Changed
+- anyhost is republished with cmod 25.2.3.
 
 ## [0.24.1] - 2026-12-19
 

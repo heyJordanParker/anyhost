@@ -253,6 +253,23 @@ test('Restart releases a session through cmod and opens it again in a fresh Clau
   expect(sessionCalls()).toEqual([`sessions release ${SESSION}`, `sessions open ${SESSION}`])
 }, 60_000)
 
+test("an open of a session cmod runs under its supervisor in a terminal finds that terminal by cmod's runner, and neither stops nor reopens the session", async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const cwd = transcriptIn(laptop)
+  const copy = claudeIn(laptop, 't0', SESSION, 'idle')
+  const supervisor = spawnForTest(['sleep', '600'])
+  coreSays(laptop.folder, { seq: 1, terminals: [{ ...terminalIn('t0', ['cmod', 'sessions', 'run', SESSION], {}), pid: supervisor.pid, foreground: { argv: ['cmod', 'sessions', 'run', SESSION], pid: supervisor.pid } }] })
+  await serveOn(laptop.env)
+  await hookOn(laptop.socket, 'started', cwd)
+
+  const opened = await postTo(laptop.socket, '/agents/open', { session: SESSION })
+
+  expect(opened.status).toBe(200)
+  expect(hasEnded(copy)).toBe(false)
+  expect(logOf(laptop.folder, 'cmod.log').filter((call) => call.endsWith(` ${SESSION}`))).toEqual([])
+}, 60_000)
+
 test("after a herdr-core restart gives a session's kept terminal a shell, the shell attaches to the session through cmod, so its tab and split stay, once", async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)

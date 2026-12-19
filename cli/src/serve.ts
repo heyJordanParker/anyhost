@@ -782,10 +782,9 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   const terminalsHere = (): Terminals => ({ tabs: sessionTerminals(), runners: new Map(runningNow.flatMap(({ id, process }) => (process.runner.kind === 'terminal' ? [[id, process.runner.terminal] as const] : []))) })
   const runsOf = async (): Promise<[address: string, session: string, terminal: Terminal][]> => {
-    const sessionOfPid = new Map(runningNow.map(({ id, process }) => [process.pid, id]))
+    const sessionOfTerminal = new Map(runningNow.flatMap(({ id, process }) => (process.runner.kind === 'terminal' ? [[process.runner.terminal, id] as const] : [])))
     return [...terminals].flatMap(([address, terminal]): [string, string, Terminal][] => {
-      const pid = [terminal.pid, terminal.foreground?.pid].find((each): each is number => typeof each === 'number' && sessionOfPid.has(each))
-      const session = pid === undefined ? undefined : sessionOfPid.get(pid)
+      const session = sessionOfTerminal.get(address)
       return isHere(address) && terminal.state === 'live' && session !== undefined ? [[address, session, terminal]] : []
     })
   }
