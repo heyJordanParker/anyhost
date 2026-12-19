@@ -89,6 +89,7 @@ const GONE: ReadonlySet<AgentState> = new Set(['deleted', 'purged'])
 const ATTACH_IN_PLACE_MS = 60_000
 const CMOD_ENDS: ReadonlySet<string> = new Set(['idle', 'release', 'end'])
 const CMOD_END_MS = 60_000
+const RESTING: ReadonlySet<AgentState> = new Set(['snoozed', 'settled', 'archived'])
 const ENDED: ReadonlySet<AgentState> = new Set(['archived', ...GONE])
 const CMOD_SESSION_LABEL = 'cmod.session'
 const UPDATE_FIRST_MS = 60_000
@@ -705,11 +706,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     activityChanged()
     sessionsChanged()
   })
-  let isEnding = false
-  const endGoneNow = (): void => {
-    if (isEnding) return
-    isEnding = true
-    void settle('gone sessions', () => endGoneSessions()).finally(() => (isEnding = false))
+  let isReconciling = false
+  const reconcileNow = (): void => {
+    if (isReconciling) return
+    isReconciling = true
+    void settle('running sessions', () => reconcileRunning()).finally(() => (isReconciling = false))
   }
   let isEveryListed = false
   const archiveQuits = async (): Promise<void> => {
@@ -736,7 +737,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     activityChanged()
     noteChildren(runningNow)
     labelNow()
-    endGoneNow()
+    reconcileNow()
     sessionsChanged()
     runningRead()
   }
@@ -1196,11 +1197,26 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   let nextPurges: readonly Purge[] = []
   let isDeletesMarked = false
-  const endGoneSessions = async (): Promise<void> => {
+  const toldMarks = new Map<string, string>()
+  const reconcileRunning = async (): Promise<void> => {
     const runs = runningNow
     if (runs.length === 0) return
-    const states = new Map((await listedAgents()).map(({ id, state }) => [id, state]))
-    for (const { id: sessionId } of runs) if (GONE.has(states.get(sessionId) ?? 'inbox')) await endSession(sessionId)
+    const agents = new Map((await listedAgents()).map((agent) => [agent.id, agent]))
+    for (const { id: sessionId, instance = '', process } of runs) {
+      const agent = agents.get(sessionId)
+      if (GONE.has(agent?.state ?? 'inbox')) {
+        await endSession(sessionId)
+        continue
+      }
+      const pinned = (agents.get(instance || sessionId)?.pinned ?? '') !== ''
+      const resting = RESTING.has(agent?.state ?? 'inbox')
+      const marks = `${process.pid} ${pinned} ${resting}`
+      if (toldMarks.get(sessionId) === marks) continue
+      await settle(`marks of ${sessionId.slice(0, 8)}`, async () => {
+        await cmod(['sessions', 'update', sessionId, '--pinned', String(pinned), '--resting', String(resting)], { deadlineMs: Infinity })
+        toldMarks.set(sessionId, marks)
+      })
+    }
   }
   const listedAgents = async (): Promise<readonly Agent[]> => (await agentsEverywhere()).agents
   const backup = async (): Promise<void> => {
@@ -1220,7 +1236,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     if (relay.state.is !== 'connected') return
     if (queue.uploadEvery === 0) queue.drain()
     await settle('index', () => writeIndex(capture))
-    endGoneNow()
+    reconcileNow()
     closeEndedNow()
     archiveQuitsNow()
     await settle('purges', () => purgesNext())
@@ -1364,7 +1380,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           return was !== undefined && was !== etagOf(reads[at])
         })
         if (changed.length > 0) sessionsChanged()
-        if (changed.includes(SHARED_KEY)) closeEndedNow()
+        if (changed.includes(SHARED_KEY)) {
+          closeEndedNow()
+          reconcileNow()
+        }
       } while (isListReadAgain)
     })().finally(() => (listReading = undefined))
     return listReading
@@ -1409,7 +1428,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   activityChanged = () => void tellStatuses().catch(readFailed('the sessions here'))
   announceWrite = ({ key, etag }) => {
-    if (key === SHARED_KEY) closeEndedNow()
+    if (key === SHARED_KEY) {
+      closeEndedNow()
+      reconcileNow()
+    }
     if (key === SHARED_KEY || key === indexKeyOf(device.id) || key.startsWith(KEY_VALUE_PREFIX)) tellOthers((to) => ({ t: 'stored', to, key, etag }))
   }
   relay.on('written', (written) => announceWrite(written))

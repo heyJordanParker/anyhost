@@ -25,7 +25,6 @@ const recordsFolder = (): string => join(process.env['CLAUDE_CONFIG_DIR'] ?? '',
 type Listed = { readonly id: string; readonly process: { readonly status: string } }
 
 function running(faked: string): Listed[] {
-  const released = new Map([...pairsOf(join(faked, 'cmod.releases'))].map(([id, policy]) => [id, JSON.parse(policy) as object]))
   const unowned = new Set(linesOf(join(faked, 'cmod.unowned')))
   const parents = pairsOf(join(faked, 'cmod.parents'))
   const instances = [...pairsOf(join(faked, 'cmod.instances'))]
@@ -48,7 +47,7 @@ function running(faked: string): Listed[] {
         device: { id: process.env['ANYHOST_DEVICE_ID'] },
         ...(parent === undefined ? {} : { parent }),
         ...(branches.length === 0 ? {} : { branches }),
-        release: { idleAfterMs: 120000, ...released.get(id) },
+        release: { idleAfterMs: 86400000 },
         process: {
           id: `process-${pid}`,
           pid,

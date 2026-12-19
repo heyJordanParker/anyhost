@@ -41,7 +41,7 @@ const runnerIn = (machine: Machine, address: string, session: string, status: st
 
 const cmodOn = (machine: Machine): string => join(machine.env['XDG_DATA_HOME'] ?? '', 'cmod', 'programs', 'cmod')
 
-test("anyhost writes no release policy for a session running here, pinned, archived or neither, so cmod alone decides when it sleeps, and a deleted session's Claude Code ends", async () => {
+test("each session running here carries its pinned and resting marks in cmod, which alone decides when it sleeps, a mark changing as its state does, and a deleted session's Claude Code ends", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   const cwd = transcriptIn(laptop)
@@ -49,14 +49,19 @@ test("anyhost writes no release policy for a session running here, pinned, archi
   const runs = [SESSION, OTHER_SESSION, THIRD_SESSION, FOURTH_SESSION].map((session, at) => runnerIn(laptop, `t${at}`, session, 'idle'))
   coreSays(laptop.folder, { seq: 1, terminals: runs.map(({ terminal }) => terminal) })
   await relay.objects.put('shared.json', JSON.stringify({ pinned: { [THIRD_SESSION]: new Date().toISOString() } }))
-  await serveOn({ ...laptop.env, ANYHOST_BACKUP_MS: '1000', ANYHOST_LEFT_SCREEN_MS: '1000' })
+  await serveOn({ ...laptop.env, ANYHOST_BACKUP_MS: '1000' })
   for (const session of [SESSION, OTHER_SESSION, THIRD_SESSION, FOURTH_SESSION]) await hookOn(laptop.socket, 'started', cwd, session)
+  const marksOf = (session: string): string | undefined => logOf(laptop.folder, 'cmod.log').filter((line) => line.startsWith(`sessions update ${session} `)).at(-1)?.replace(`sessions update ${session} `, '')
 
   expect((await postTo(laptop.socket, '/agents/archive', { session: SESSION, archived: true })).status).toBe(200)
   expect((await postTo(laptop.socket, '/agents/delete', { session: FOURTH_SESSION.slice(0, 8) })).status).toBe(200)
   await until(() => runs[3] !== undefined && hasEnded(runs[3].copy), "the deleted session's Claude Code ending", 30_000)
+  await until(() => marksOf(SESSION) === '--pinned false --resting true', 'cmod hearing the archived session rest', 30_000)
+  const archived = [SESSION, OTHER_SESSION, THIRD_SESSION].map(marksOf)
+  expect((await postTo(laptop.socket, '/agents/archive', { session: SESSION, archived: false })).status).toBe(200)
+  await until(() => marksOf(SESSION) === '--pinned false --resting false', 'cmod hearing the restored session wake', 30_000)
 
-  expect(logOf(laptop.folder, 'cmod.log').filter((line) => line.includes('--release'))).toEqual([])
+  expect(archived).toEqual(['--pinned false --resting true', '--pinned false --resting false', '--pinned true --resting false'])
   expect(runs.slice(0, 3).map(({ copy }) => hasEnded(copy))).toEqual([false, false, false])
 }, 60_000)
 

@@ -93,8 +93,7 @@ export const STANDIN = [process.execPath, join(import.meta.dir, 'standin.ts')]
 const STANDIN_SH = STANDIN.map((part) => `'${part}'`).join(' ')
 const UNKNOWN_CMOD_COMMAND = `*) printf 'cmod: "%s" is not a command.\\n\\nUsage: cmod <command> [arguments]\\n\\n  install     Install any plugin through Claude Code.\\n' "$1" >&2; exit 1 ;;`
 const FAKE_CMOD_SESSIONS = `faked="$(dirname "$(command -v hc)")/.."
-if [ "$1 $2 $4" = "sessions update --release" ]; then
-  echo "$3 $5" >> "$faked/cmod.releases"
+if [ "$1 $2 $4" = "sessions update --pinned" ]; then
   echo "$*" >> "$faked/cmod.log"
   exit 0
 fi

@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.24.0] - 2026-12-19
+
+### Changed
+- Sessions sleep by your rules again: a pinned session never sleeps, and a snoozed, settled or archived one sleeps 5 minutes after it leaves every screen. anyhost tells cmod 24, which decides when a session sleeps, which sessions you pinned and which rest. Needs cmod 24.0.0.
+
 ## [0.23.8] - 2026-12-19
 
 ### Fixed
