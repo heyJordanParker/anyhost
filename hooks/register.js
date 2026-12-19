@@ -1,6 +1,3 @@
-// node_modules/@cmodjs/core/runtime/claude.js
-var heldLock = "Lock file is already being held";
-
 // node_modules/@cmodjs/core/ids.js
 var idText = /^\S{1,128}$/;
 function idOf(name) {
@@ -309,6 +306,7 @@ function readPermissions(steps) {
 var installFix = "Install it in Plugins.";
 var secretFix = "Set it in /config, where Claude Code keeps it in your keychain.";
 var pendingStepsMethod = "cmod:pendingSteps";
+var hookTimesMethod = "cmod:hookTimes";
 var finishStepsMethod = "cmod:finishSteps";
 function instanceFolder(store, mod) {
   return `${store}/instances/${checkedName(mod)}`;
@@ -333,13 +331,13 @@ function preferencesPath(store) {
 function devicePath(store) {
   return `${store}/device.json`;
 }
-var preferenceKeys = ["showsInstalledModErrors", "servesWebUi", "servesTailnet", "servesApi", "runsAgentsAsSessions", "roundsBarEnds"];
+var preferenceKeys = ["showsInstalledModErrors", "servesTailnet", "servesApi", "runsAgentsAsSessions", "roundsBarEnds"];
 function parsePreferences(value, path) {
   if (value !== undefined && (!isObject(value) || preferenceKeys.some((key) => value[key] !== undefined && typeof value[key] !== "boolean")))
     throw new Error(`${path} is not a map of cmod's preferences to true or false. Delete it, and cmod uses its defaults.`);
   const saved = isObject(value) ? value : {};
   const until = saved["profileServeUntil"];
-  return { showsInstalledModErrors: saved["showsInstalledModErrors"] === true, servesWebUi: saved["servesWebUi"] === true, servesTailnet: saved["servesTailnet"] !== false, servesApi: saved["servesApi"] === true, runsAgentsAsSessions: saved["runsAgentsAsSessions"] === true, roundsBarEnds: saved["roundsBarEnds"] === true, ...typeof until === "string" && !Number.isNaN(Date.parse(until)) ? { profileServeUntil: until } : {} };
+  return { showsInstalledModErrors: saved["showsInstalledModErrors"] === true, servesTailnet: saved["servesTailnet"] !== false, servesApi: saved["servesApi"] === true, runsAgentsAsSessions: saved["runsAgentsAsSessions"] === true, roundsBarEnds: saved["roundsBarEnds"] === true, ...typeof until === "string" && !Number.isNaN(Date.parse(until)) ? { profileServeUntil: until } : {} };
 }
 var nerdFontTerminals = ["herdr", "ghostty", "WezTerm"];
 function isNerdFontTerminal({ program, ...set }) {
@@ -364,7 +362,7 @@ function readHotkeys(hotkeys) {
     throw new Error(`package.json "cmod.hotkeys" is not a map of hotkeys to their title and optional default combo. ${fix}`);
   return { hotkeys: checkHotkeys('package.json "cmod"', hotkeys) };
 }
-var coreVersion = "21.15.3";
+var coreVersion = "24.2.0";
 var oldestCmodVersion = "20.13.0";
 function hotkeyCommand(mod, hotkey) {
   return `${mod}--${hotkey}`;
@@ -473,22 +471,6 @@ function isObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 var claudeCodeHarness = HarnessId.parse("claude-code");
-function releaseOf(value) {
-  if (!isObject(value))
-    throw new Error("release takes { idleAfterMs, holdWhileShownMs, maxBackgroundHoldMs }.");
-  const unknown = Object.keys(value).filter((key) => !["idleAfterMs", "holdWhileShownMs", "maxBackgroundHoldMs"].includes(key));
-  if (unknown.length > 0)
-    throw new Error(`release takes idleAfterMs, holdWhileShownMs, and maxBackgroundHoldMs, not ${unknown.join(", ")}.`);
-  const { idleAfterMs, holdWhileShownMs, maxBackgroundHoldMs } = value;
-  const isMs = (given) => typeof given === "number" && Number.isFinite(given) && given >= 0;
-  if (idleAfterMs !== undefined && idleAfterMs !== "never" && !isMs(idleAfterMs))
-    throw new Error("release.idleAfterMs takes milliseconds, or 'never'.");
-  if (holdWhileShownMs !== undefined && holdWhileShownMs !== false && !isMs(holdWhileShownMs))
-    throw new Error("release.holdWhileShownMs takes milliseconds, or false.");
-  if (maxBackgroundHoldMs !== undefined && !isMs(maxBackgroundHoldMs))
-    throw new Error("release.maxBackgroundHoldMs takes milliseconds.");
-  return value;
-}
 var modNamePattern = /^[a-z][a-z0-9-]*$/;
 var metadataLimit = 262144;
 var settingCommands = { color: "color" };
@@ -496,13 +478,14 @@ var chosenSettings = ["title", "model", "effort", "agentType"];
 var textSettings = [...chosenSettings, ...Object.keys(settingCommands)];
 function updateOf(input) {
   if (!isObject(input))
-    throw new Error("update takes { title, color, model, effort, agentType, metadata, release, repositoryUrl }.");
-  const named = [...textSettings, "metadata", "release", "repositoryUrl"];
+    throw new Error("update takes { title, color, model, effort, agentType, metadata, pinned, resting, repositoryUrl }.");
+  const named = [...textSettings, "metadata", "pinned", "resting", "repositoryUrl"];
   const unknown = Object.keys(input).filter((key) => !named.includes(key));
   if (unknown.length > 0)
-    throw new Error(`update takes title, color, model, effort, agentType, metadata, release, and repositoryUrl, not ${unknown.join(", ")}.`);
-  if (input["release"] !== undefined && input["release"] !== null)
-    releaseOf(input["release"]);
+    throw new Error(`update takes title, color, model, effort, agentType, metadata, pinned, resting, and repositoryUrl, not ${unknown.join(", ")}.`);
+  for (const mark of ["pinned", "resting"])
+    if (input[mark] !== undefined && typeof input[mark] !== "boolean")
+      throw new Error(`update takes ${mark} as true or false.`);
   if (input["repositoryUrl"] !== undefined && input["repositoryUrl"] !== null && (typeof input["repositoryUrl"] !== "string" || input["repositoryUrl"].trim() === ""))
     throw new Error("update takes repositoryUrl as text, or null to clear a key the folder no longer names.");
   for (const key of textSettings) {
@@ -511,7 +494,7 @@ function updateOf(input) {
       throw new Error(`update takes ${key} as text.`);
   }
   if (Object.values(input).every((value) => value === undefined))
-    throw new Error("update needs a change: title, color, model, effort, agentType, metadata, release, or repositoryUrl.");
+    throw new Error("update needs a change: title, color, model, effort, agentType, metadata, pinned, resting, or repositoryUrl.");
   return input;
 }
 var cmodPluginName = "cmod";
@@ -529,180 +512,6 @@ function withMetadataEntry(metadata, name, value) {
 }
 function isTextList(value) {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
-}
-
-// node_modules/@cmodjs/core/session/subagent.js
-var Subagent = "task";
-var SubagentStart = "taskStart";
-var SubagentEnd = "taskEnd";
-
-// node_modules/@cmodjs/core/session/context/turn/message/note.js
-var Note = "note";
-var modNoteBlock = new RegExp(`<(${pluginName.source.slice(1, -1)})_mod>\\n([\\s\\S]*?)\\n</\\1_mod>`, "g");
-function modNote(mod, text) {
-  return `<${mod}_mod>
-${text}
-</${mod}_mod>`;
-}
-
-// node_modules/@cmodjs/core/session/context/turn/message/prompt.js
-var Prompt = "prompt";
-
-// node_modules/@cmodjs/core/session/context/turn/message/sender.js
-var Person = "person";
-var Mod = "mod";
-var Schedule = "schedule";
-var Channel = "channel";
-var Sdk = "sdk";
-var Engine = "engine";
-var personOrigins = ["human", "composer", "bridge", "slack-ping"];
-var sessionOrigins = ["peer", "peer-send-message", "coordinator", "projects-relay", "observer", "observer-activity"];
-function senderOf(origin, isInTask) {
-  const fields = isObject(origin) ? origin : {};
-  const kind = typeof fields["kind"] === "string" ? fields["kind"] : undefined;
-  if (kind === undefined)
-    return { type: isInTask ? Subagent : Person };
-  if (personOrigins.includes(kind))
-    return { type: Person };
-  if (sessionOrigins.includes(kind))
-    return { type: "session" };
-  if (kind === "auto-continuation")
-    return { type: Engine };
-  if (kind === "plugin" && typeof fields["name"] === "string")
-    return { type: Mod, name: fields["name"], ...fields["asUser"] === true ? { as: Person } : {} };
-  if (kind === "scheduled-trigger")
-    return { type: Schedule };
-  if (kind === "channel" && typeof fields["server"] === "string")
-    return { type: Channel, name: fields["server"] };
-  if (kind === "sdk")
-    return { type: Sdk };
-  if (kind === "task-notification")
-    return { type: Subagent };
-  return { type: isInTask ? Subagent : Person };
-}
-
-// node_modules/@cmodjs/core/session/context/turn/message/tool-call.js
-var ToolCall = "toolCall";
-
-// node_modules/@cmodjs/core/session/context/turn/message/tool-result.js
-var ToolResult = "toolResult";
-
-// node_modules/@cmodjs/core/session/context/turn/message/message.js
-var Message = "message";
-
-// node_modules/@cmodjs/core/session/context/context.js
-var ContextStart = "contextStart";
-var ContextEnd = "contextEnd";
-
-// node_modules/@cmodjs/core/session/context/turn/turn.js
-var TurnStart = "turnStart";
-var TurnEnd = "turnEnd";
-
-// node_modules/@cmodjs/core/session/conversation.js
-var GoalChange = "goalChange";
-var searchLimit = 50;
-
-// node_modules/@cmodjs/core/session/session.js
-var Session = "session";
-var Mail = "mail";
-var Send = "send";
-var Offer = "offer";
-var sessionEvents = {
-  Message: "message",
-  Prompt: "prompt",
-  Note: "note",
-  Reply: "reply",
-  ToolCall: "toolCall",
-  ToolResult: "toolResult",
-  Skill: "skill",
-  InstructionFile: "instructionFile",
-  AttachedFile: "attachedFile",
-  Notice: "notice",
-  ContextStart: "contextStart",
-  ContextEnd: "contextEnd",
-  TurnStart: "turnStart",
-  TurnEnd: "turnEnd",
-  SubagentStart: "taskStart",
-  SubagentEnd: "taskEnd",
-  UsageChange: "usageChange",
-  Mail: "mail",
-  Send: "send",
-  Offer: "offer"
-};
-var beforeEvents = ["Prompt", "Note", "Skill", "InstructionFile", "AttachedFile", "Reply", "ToolCall", "ToolResult", "Notice", "SubagentStart", "TurnEnd", "ContextEnd", "Mail", "Send", "Offer"];
-var processEvents = {
-  ProjectSetup: { on: "Setup", before: "Setup" },
-  SessionStart: { on: "SessionStart", before: "SessionStart" },
-  SessionEnd: { on: "SessionEnd" },
-  ModelChange: { on: "PostModelSwitch", before: "PreModelSwitch" },
-  CwdChange: { on: "CwdChanged" },
-  DirectoryAdd: { on: "DirectoryAdded" },
-  WorktreeCreate: { on: "WorktreeCreate", before: "WorktreeCreate" },
-  WorktreeRemove: { on: "WorktreeRemove" },
-  Notification: { on: "Notification" },
-  Elicitation: { on: "Elicitation", before: "Elicitation" },
-  ElicitationResponse: { on: "ElicitationResult", before: "ElicitationResult" },
-  PermissionCheck: { on: "tool.check", before: "tool.check" },
-  PermissionRequest: { on: "PermissionRequest", before: "PermissionRequest" },
-  PermissionDenial: { on: "PermissionDenied", before: "PermissionDenied" },
-  ToolBatch: { on: "PostToolBatch", before: "PostToolBatch" },
-  TodoCreate: { on: "TaskCreated", before: "TaskCreated" },
-  TodoComplete: { on: "TaskCompleted", before: "TaskCompleted" },
-  ReplyDisplay: { on: "MessageDisplay", before: "MessageDisplay" }
-};
-
-// node_modules/@cmodjs/core/utils/matcher.js
-function matches(value, matcher) {
-  if (matcher instanceof RegExp)
-    return value !== undefined && value !== null && matcher.test(String(value));
-  if (Array.isArray(matcher))
-    return matcher.some((each) => matches(value, each));
-  if (typeof matcher !== "object" || matcher === null)
-    return value === matcher;
-  if (Array.isArray(value))
-    return value.some((each) => matches(each, matcher));
-  if (typeof value !== "object" || value === null)
-    return false;
-  return Object.entries(matcher).every(([key, wanted]) => wanted === undefined || matches(value[key], wanted));
-}
-function sentMatcher(matcher) {
-  if (matcher instanceof RegExp)
-    return { regexp: matcher.source, flags: matcher.flags };
-  if (Array.isArray(matcher))
-    return matcher.map(sentMatcher);
-  if (typeof matcher !== "object" || matcher === null)
-    return matcher;
-  return Object.fromEntries(Object.entries(matcher).filter(([, value]) => value !== undefined).map(([key, value]) => [key, sentMatcher(value)]));
-}
-
-// node_modules/@cmodjs/core/runtime/conversations.js
-import { resolve as resolve4 } from "./cmod-vendor.js";
-
-// node_modules/@cmodjs/core/utils/paths.js
-import { basename, dirname, resolve } from "./cmod-vendor.js";
-var missingPath = /(?:^|: )(?:ENOENT|ENOTDIR)\b/;
-function isMissing(error) {
-  return missingPath.test(messageOf(error));
-}
-function ifMissing(value) {
-  return (error) => {
-    if (isMissing(error))
-      return value;
-    throw error;
-  };
-}
-var homePrefix = /^(~|\$HOME|\$CLAUDE_CONFIG_DIR)(?=\/|$)/;
-function expandHome(path, home, configRoot = `${home}/.claude`) {
-  const prefix = homePrefix.exec(path)?.[0];
-  if (prefix === undefined)
-    return path;
-  return `${prefix === "$CLAUDE_CONFIG_DIR" ? configRoot : home}${path.slice(prefix.length)}`;
-}
-function relativePath(base, path) {
-  if (path === base)
-    return "";
-  const prefix = base === "/" ? "/" : `${base}/`;
-  return path.startsWith(prefix) ? path.slice(prefix.length) : undefined;
 }
 
 // node_modules/@cmodjs/core/runtime/deadline.js
@@ -787,6 +596,114 @@ function beforeDeadline(clock, { ms, job }, call, run) {
   });
 }
 
+// node_modules/@cmodjs/core/runtime/holds.js
+var longHoldMs = 200;
+function heldFor(ui, mod, label, run) {
+  const started = performance.now();
+  try {
+    return run();
+  } finally {
+    const held = performance.now() - started;
+    if (held > longHoldMs)
+      ui.warn(`held:${label}`, `${mod}: held the hooks worker ${Math.round(held)} ms in ${label} without yielding, which delays every mod's hooks in this session`);
+  }
+}
+
+// node_modules/@cmodjs/core/utils/paths.js
+import { basename, dirname, resolve } from "./cmod-vendor.js";
+var missingPath = /(?:^|: )(?:ENOENT|ENOTDIR)\b/;
+function isMissing(error) {
+  return missingPath.test(messageOf(error));
+}
+function ifMissing(value) {
+  return (error) => {
+    if (isMissing(error))
+      return value;
+    throw error;
+  };
+}
+var homePrefix = /^(~|\$HOME|\$CLAUDE_CONFIG_DIR)(?=\/|$)/;
+function expandHome(path, home, configRoot = `${home}/.claude`) {
+  const prefix = homePrefix.exec(path)?.[0];
+  if (prefix === undefined)
+    return path;
+  return `${prefix === "$CLAUDE_CONFIG_DIR" ? configRoot : home}${path.slice(prefix.length)}`;
+}
+function relativePath(base, path) {
+  if (path === base)
+    return "";
+  const prefix = base === "/" ? "/" : `${base}/`;
+  return path.startsWith(prefix) ? path.slice(prefix.length) : undefined;
+}
+
+// node_modules/@cmodjs/core/runtime/announce.js
+var announcementMs = 1e4;
+async function announcementOf(claude, plugin, added, openSettings) {
+  const manifest = jsonOf(await claude.fs.read(`${plugin.root}/.claude-plugin/plugin.json`).catch(ifMissing(undefined)));
+  const { program, hotkeys } = plugin.steps;
+  const rules = (await claude.fs.list(`${plugin.root}/rules`).catch(ifMissing([]))).filter((entry) => entry.kind === "file" && entry.name.endsWith(".md")).map((entry) => entry.name.slice(0, -".md".length)).toSorted();
+  const lines = [
+    isObject(manifest) && typeof manifest["description"] === "string" ? manifest["description"] : undefined,
+    added.length > 0 ? `Adds ${listed(added)}.` : undefined,
+    rules.length > 0 ? `Adds ${rules.length} ${rules.length === 1 ? "rule" : "rules"}: ${listed(rules)}.` : undefined,
+    program === undefined ? undefined : `Installed the ${program} program.`,
+    ...Object.values(hotkeys ?? {}).flatMap(({ title, default: combo }) => combo === undefined ? [] : [`Binds ${combo} to ${title}.`])
+  ].filter((line) => line !== undefined);
+  return { message: "Installed", ...lines.length === 0 ? {} : { description: lines.join(`
+`) }, action: { label: "Settings", onClick: () => openSettings() } };
+}
+function jsonOf(text) {
+  try {
+    return text === undefined ? undefined : JSON.parse(text);
+  } catch (error) {
+    if (error instanceof SyntaxError)
+      return;
+    throw error;
+  }
+}
+
+// node_modules/@cmodjs/core/runtime/bound.js
+var current;
+var chains;
+function bind(imports) {
+  current = imports;
+  chains?.enter(imports);
+}
+function bound() {
+  const imports = chains?.get() ?? current;
+  if (imports === undefined)
+    throw new Error("A mod's imports work once its setup runs. Call them from setup or from a hook, never at the top of a module.");
+  return imports;
+}
+
+// node_modules/@cmodjs/core/runtime/hook-times.js
+var times = new Map;
+function hookTimes() {
+  return Object.fromEntries([...times].map(([event, time]) => [event, { ...time }]));
+}
+async function recordHook(event, now, run) {
+  const time = times.get(event) ?? { calls: 0, ownMs: 0, chainMs: 0 };
+  times.set(event, time);
+  const started = now();
+  let chained = 0;
+  try {
+    return await run((chain) => new Proxy(chain, {
+      async apply(target, _this, args) {
+        const begun = now();
+        try {
+          return await target(...args);
+        } finally {
+          chained += now() - begun;
+        }
+      }
+    }));
+  } finally {
+    time.calls += 1;
+    time.chainMs += chained;
+    time.ownMs += now() - started - chained;
+  }
+}
+
 // node_modules/@cmodjs/core/runtime/dependencies.js
 var loadedMethod = "cmod:isLoaded";
 async function answerCall(name, api, e) {
@@ -865,230 +782,16 @@ function isUnanswered(error) {
   return false;
 }
 
-// node_modules/@cmodjs/core/runtime/tool-calls.js
-var reservedKeys = ["tool", "tool_use_id", "consent", "agentId"];
-function toolInputOf(envelope) {
-  return Object.fromEntries(Object.entries(envelope).filter(([key]) => !reservedKeys.includes(key)));
+// node_modules/@cmodjs/core/runtime/engine.js
+var engines = new WeakMap;
+function keepEngine(mod, engine) {
+  engines.set(mod, engine);
 }
-function toolCalls(claude, router) {
-  let mainAgentType;
-  const agentIds = new Map;
-  const noteAgent = (e) => {
-    if (e.agent_id === undefined)
-      mainAgentType = e.agent_type;
-  };
-  router.add("classic.SessionStart", (e, next) => {
-    noteAgent(e);
-    return next(e);
-  });
-  router.add("classic.UserPromptSubmit", (e, next) => {
-    noteAgent(e);
-    return next(e);
-  });
-  router.add("tool.call", async (e, next) => {
-    if (e.agentId === undefined)
-      return next(e);
-    agentIds.set(e.tool_use_id, e.agentId);
-    try {
-      return await next(e);
-    } finally {
-      agentIds.delete(e.tool_use_id);
-    }
-  });
-  return {
-    async agentOf(toolUseId) {
-      const agentId = toolUseId === undefined ? undefined : agentIds.get(toolUseId);
-      const agentType = agentId === undefined ? mainAgentType : (await claude.agent.list()).find((agent) => agent.id === agentId)?.type;
-      return { ...agentId === undefined ? {} : { agentId }, ...agentType === undefined ? {} : { agentType } };
-    }
-  };
-}
-
-// node_modules/@cmodjs/core/runtime/before.js
-import { resolve as resolve2 } from "./cmod-vendor.js";
-function withAnswer(change, answer) {
-  if (change.type === Message && answer.output !== undefined && change.message.type === ToolResult)
-    return { ...change, message: { ...change.message, output: answer.output } };
-  if (change.type === Message && answer.text !== undefined)
-    return { ...change, message: { ...change.message, text: answer.text } };
-  if (change.type === Message && answer.input !== undefined && change.message.type === ToolCall)
-    return { ...change, message: { ...change.message, input: answer.input } };
-  if (change.type === Mail || change.type === Send)
-    return { ...change, mail: { ...change.mail, ...answer.text === undefined ? {} : { text: answer.text }, ...answer.type === undefined ? {} : { type: answer.type }, ...answer.from === undefined ? {} : { from: answer.from } } };
-  if (change.type === SubagentStart) {
-    const { agentType, model } = answer.owner ?? {};
-    return { ...change, task: { ...change.task, ...answer.title === undefined ? {} : { title: answer.title }, ...agentType === undefined ? {} : { agentType }, ...model === undefined ? {} : { model } } };
-  }
-  return change;
-}
-var methodOf = (prefix, event) => `${prefix}${Object.entries(sessionEvents).find(([, each]) => each === event)?.[0] ?? event}`;
-var beforeAnswerKeys = {
-  prompt: ["text", "note", "title", "refuse"],
-  note: ["text"],
-  skill: ["text"],
-  instructionFile: ["text", "refuse"],
-  attachedFile: ["text", "refuse"],
-  reply: ["text"],
-  toolCall: ["input", "result", "refuse", "note"],
-  toolResult: ["output", "isError", "note"],
-  notice: ["text"],
-  taskStart: ["prompt", "title", "owner", "isAsync", "refuse"],
-  turnEnd: ["refuse", "note"],
-  contextEnd: ["refuse", "summary"],
-  mail: ["text", "type", "session", "refuse", "discard"],
-  send: ["text", "type", "from", "refuse"],
-  offer: ["refuse"]
-};
-function foldBefore(event, change, askers, report) {
-  return foldAnswers(methodOf("before", event), beforeAnswerKeys[event], ["refuse", "discard", "result", "session"], change, askers, report, withAnswer);
-}
-function takenAnswer(method, takes, answer) {
-  if (answer === undefined || answer === null || answer === false)
-    return;
-  if (typeof answer !== "object" || Array.isArray(answer))
-    throw new Error(`it answered ${JSON.stringify(answer)}, but ${method} takes an object or nothing: ${takes.map((key) => `{ ${key} }`).join(", ") || "no answer"}.`);
-  const unread = Object.keys(answer).filter((key) => !takes.includes(key));
-  if (unread.length > 0)
-    throw new Error(`it answered ${unread.join(" and ")}, which ${method} does not take. It takes ${takes.map((key) => `{ ${key} }`).join(", ") || "no answer"}.`);
-  return answer;
-}
-async function foldAnswers(method, takes, ends, change, askers, report, applied = (same) => same) {
-  let latest = change;
-  let result;
-  for (const ask of askers) {
-    try {
-      const answer = takenAnswer(method, takes, await ask(latest));
-      if (typeof answer !== "object" || answer === null)
-        continue;
-      const given = answer;
-      const notes = [result?.["note"], given["note"]].filter((note) => typeof note === "string");
-      result = { ...result, ...given, ...notes.length === 0 ? {} : { note: notes.join(`
-
-`) } };
-      if (ends.some((key) => given[key] !== undefined))
-        return result;
-      latest = applied(latest, answer);
-    } catch (error) {
-      report(error);
-    }
-  }
-  return result;
-}
-
-// node_modules/@cmodjs/core/runtime/device.js
-var cmodAppId = "1fd8a8ee972047c4a89640fd51048522";
-var sha256Block = 64;
-var systems = { Darwin: "darwin", Linux: "linux" };
-var machines = { arm64: "arm64", aarch64: "arm64", x86_64: "x64", amd64: "x64" };
-var platformUuid = /"IOPlatformUUID" = "([0-9A-Fa-f-]{36})"/;
-var machineId = /^[0-9a-f]{32}$/;
-var machineIdFiles = ["/etc/machine-id", "/var/lib/dbus/machine-id"];
-
-class MissingMachineId extends Error {
-}
-async function readDevice(claude, store) {
-  const text = await claude.fs.read(devicePath(store)).catch(ifMissing(undefined));
-  return (text === undefined ? undefined : storedDevice(text)) ?? measureDevice(claude);
-}
-function storedDevice(text) {
-  let value;
-  try {
-    value = JSON.parse(text);
-  } catch (error) {
-    if (error instanceof SyntaxError)
-      return;
-    throw error;
-  }
-  if (!isObject(value))
-    return;
-  const { id, name, os, arch } = value;
-  const isDevice = typeof id === "string" && machineId.test(id) && typeof name === "string" && Object.values(systems).includes(os) && Object.values(machines).includes(arch);
-  return isDevice ? { id: DeviceId.parse(id), name, os, arch } : undefined;
-}
-async function measureDevice(claude) {
-  const output = async (argv) => {
-    const { exitCode, stdout, stderr } = await claude.process.run(argv);
-    if (exitCode !== 0)
-      throw new Error(`cmod could not read this computer: ${argv.join(" ")} ${formatExit(exitCode, stderr)}`);
-    return stdout.trim();
-  };
-  const [system = "", node = "", machine = ""] = (await output(["uname", "-snm"])).split(/\s+/);
-  const os = systems[system];
-  const arch = machines[machine];
-  if (os === undefined)
-    throw new Error(`cmod reads the device of macOS and Linux, and this computer runs ${system}.`);
-  if (arch === undefined)
-    throw new Error(`cmod reads the device of arm64 and x64 computers, and this one is ${machine}.`);
-  if (os === "linux")
-    return { id: DeviceId.parse(await appSpecific(await linuxMachineId(claude.fs))), name: node, os, arch };
-  const [platform, name] = await Promise.all([output(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]), output(["scutil", "--get", "LocalHostName"])]);
-  const uuid = platformUuid.exec(platform)?.[1];
-  if (uuid === undefined)
-    throw new Error("cmod could not read this computer: ioreg -rd1 -c IOPlatformExpertDevice names no IOPlatformUUID.");
-  return { id: DeviceId.parse(await appSpecific(uuid.replaceAll("-", "").toLowerCase())), name, os, arch };
-}
-async function linuxMachineId(fs) {
-  for (const path of machineIdFiles) {
-    const id = (await fs.read(path).catch(ifMissing(""))).trim();
-    if (machineId.test(id))
-      return id;
-  }
-  throw new MissingMachineId(`cmod could not read this computer: neither ${machineIdFiles.join(" nor ")} holds a machine id.`);
-}
-async function appSpecific(machine) {
-  if (!machineId.test(machine))
-    throw new Error("cmod could not read this computer: its machine id is not 32 hex digits.");
-  const id = (await hmacSha256(bytesOf(machine), bytesOf(cmodAppId))).slice(0, 16);
-  id[6] = (id[6] ?? 0) & 15 | 64;
-  id[8] = (id[8] ?? 0) & 63 | 128;
-  return [...id].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-async function hmacSha256(key, message) {
-  const sha256 = async (...parts) => new Uint8Array(await crypto.subtle.digest("SHA-256", Uint8Array.from(parts.flatMap((part) => [...part]))));
-  const padded = new Uint8Array(sha256Block);
-  padded.set(key);
-  return sha256(padded.map((byte) => byte ^ 92), await sha256(padded.map((byte) => byte ^ 54), message));
-}
-function bytesOf(hex) {
-  return Uint8Array.from(hex.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));
-}
-
-// node_modules/@cmodjs/core/runtime/holds.js
-var longHoldMs = 200;
-function heldFor(ui, mod, label, run) {
-  const started = performance.now();
-  try {
-    return run();
-  } finally {
-    const held = performance.now() - started;
-    if (held > longHoldMs)
-      ui.warn(`held:${label}`, `${mod}: held the hooks worker ${Math.round(held)} ms in ${label} without yielding, which delays every mod's hooks in this session`);
-  }
-}
-
-// node_modules/@cmodjs/core/runtime/claude-code-process.js
-function processOf(data) {
-  if (data.process === undefined)
-    return;
-  const { pid, startedAt } = data.process;
-  const jobs = data.process.jobs ?? [];
-  return {
-    id: data.process.id ?? ProcessId.of(pid, startedAt),
-    pid,
-    startedAt,
-    status: data.process.status ?? "starting",
-    ...data.process.statusSince === undefined ? {} : { statusSince: data.process.statusSince },
-    jobs,
-    hasBackgroundWork: jobs.length > 0 || data.process.hasBackgroundWork === true,
-    runner: data.process.runner ?? { kind: "detached" },
-    isOwned: data.process.isOwned === true
-  };
-}
-
-// node_modules/@cmodjs/core/runtime/release-policy.js
-var defaultReleasePolicy = { idleAfterMs: 120000, holdWhileShownMs: 90000, maxBackgroundHoldMs: 14400000 };
-function withRelease(global, override) {
-  return { ...global, ...override };
+function engineOf(mod) {
+  const engine = engines.get(mod);
+  if (engine === undefined)
+    throw new Error("This mod has not started, so it reaches no Claude Code calls yet.");
+  return engine;
 }
 
 // node_modules/@cmodjs/core/utils/parse-shell.js
@@ -2159,10 +1862,10 @@ function literal(text) {
 }
 
 // node_modules/@cmodjs/core/utils/call-effects.js
-import { resolve as resolve3 } from "./cmod-vendor.js";
+import { resolve as resolve2 } from "./cmod-vendor.js";
 function callEffects(use, workspace) {
   const { fs } = workspace;
-  const absolute = (path, folder = workspace.cwd) => resolve3(folder, expandHome(path, workspace.home, workspace.configRoot));
+  const absolute = (path, folder = workspace.cwd) => resolve2(folder, expandHome(path, workspace.home, workspace.configRoot));
   const access = (path) => ({ path: absolute(path), contents: undefined });
   const effects = { shell: undefined, reads: [], writes: [], urls: [], subagent: undefined };
   if (use.tool === "Bash") {
@@ -2307,6 +2010,1016 @@ function mergeClassic(below, ours) {
   return merged;
 }
 
+// node_modules/@cmodjs/core/runtime/programs.js
+function lastLineOf(text) {
+  const trimmed = text.trim();
+  return trimmed === "" ? undefined : trimmed.slice(trimmed.lastIndexOf(`
+`) + 1).trim();
+}
+function cmodError(stderr, command) {
+  const line = lastLineOf(stderr) ?? "";
+  const prefix = `cmod ${command}: `;
+  return line.startsWith(prefix) ? line.slice(prefix.length) : line;
+}
+async function readLines(stream, onLine) {
+  let pending = "";
+  let lastError = "";
+  let piece = await stream.next();
+  while (piece.done !== true) {
+    if (piece.value.stream === "stderr") {
+      lastError = lastLineOf(piece.value.text) ?? lastError;
+    } else {
+      const lines = `${pending}${piece.value.text}`.split(`
+`);
+      pending = lines.pop() ?? "";
+      for (const text of lines)
+        onLine(text);
+    }
+    piece = await stream.next();
+  }
+  if (pending !== "")
+    onLine(pending);
+  return { code: piece.value.code, signal: piece.value.signal, lastError };
+}
+var stopSignals = ["SIGTERM", "SIGHUP", "SIGINT"];
+function stoppedBy(signal) {
+  return `was stopped by ${signal}.`;
+}
+function isStoppedFromOutside(error) {
+  const message = messageOf(error);
+  return stopSignals.some((signal) => message.endsWith(stoppedBy(signal)));
+}
+function spawnCmod(claude, args, session, env = {}) {
+  return claude.process.spawn({ argv: ["cmod", ...args], env: { ...env, CLAUDE_CODE_SESSION_ID: session } });
+}
+async function isHeld(claude, lock, staleMs) {
+  const now = await claude.clock.now();
+  const holders = await claude.fs.list(lock).catch(ifMissing([]));
+  const touched = await Promise.all(holders.map(async ({ name }) => (await claude.fs.stat(`${lock}/${name}`).catch(ifMissing(undefined)))?.mtimeMs ?? 0));
+  return touched.some((at) => now - at < staleMs);
+}
+async function cmodStore(claude) {
+  return storeFolder({ HOME: await claude.env.home(), XDG_DATA_HOME: await claude.env.dataHome() });
+}
+async function newestCmodVersion(claude) {
+  const store = await cmodStore(claude);
+  return readCmodVersion({
+    list: async (folder) => (await claude.fs.list(folder).catch(ifMissing([]))).map((entry) => entry.name),
+    exists: async (path) => await claude.fs.stat(path).catch(ifMissing(undefined)) !== undefined
+  }, store);
+}
+async function runCmod(claude, args, session) {
+  const lines = [];
+  const { code, signal, lastError } = await readLines(spawnCmod(claude, args, session), (line) => void lines.push(line));
+  const command = `cmod ${args.slice(0, 2).join(" ")}`;
+  if (signal !== null)
+    throw new Error(`${command} ${stoppedBy(signal)}`);
+  if (code !== 0)
+    throw new Error(cmodError(lastError, args[0]) || `${command} ${formatExit(code, "")}.`);
+  return lines.join(`
+`);
+}
+function spawnedAfter(ready, spawn) {
+  let resolve = () => {
+    return;
+  };
+  let reject = () => {
+    return;
+  };
+  const result = new Promise((resolved, rejected) => {
+    resolve = resolved;
+    reject = rejected;
+  });
+  result.catch(() => {
+    return;
+  });
+  const stream = async function* () {
+    try {
+      await ready;
+      const ended = yield* spawn();
+      resolve(ended);
+      return ended;
+    } finally {
+      reject(new Error("cmod: the stream closed before the program ended."));
+    }
+  }();
+  return Object.assign(stream, { result });
+}
+function locatingPrograms(claude) {
+  let folder;
+  let names = new Set;
+  let downloading;
+  const located = (argv) => {
+    const [name, ...rest] = argv;
+    return folder !== undefined && name !== undefined && (name === "cmod" || names.has(name)) ? [`${folder}/${name}`, ...rest] : argv;
+  };
+  const waiting = (argv) => argv[0] === "cmod" ? downloading : undefined;
+  return {
+    claude: {
+      ...claude,
+      process: {
+        run: (argv, init) => {
+          const ready = waiting(argv);
+          return ready === undefined ? claude.process.run(located(argv), init) : ready.then(() => claude.process.run(located(argv), init));
+        },
+        spawn: (request) => {
+          const ready = waiting(request.argv);
+          const spawn = () => claude.process.spawn({ ...request, argv: located(request.argv) });
+          return ready === undefined ? spawn() : spawnedAfter(ready, spawn);
+        },
+        hookEnv: () => claude.process.hookEnv()
+      }
+    },
+    waitFor(download) {
+      const current = download.then(() => {
+        if (downloading === current)
+          downloading = undefined;
+      });
+      current.catch(() => {
+        return;
+      });
+      downloading = current;
+    },
+    async refresh() {
+      const programs = `${await cmodStore(claude)}/programs`;
+      names = new Set((await claude.fs.list(programs).catch(ifMissing([]))).map((entry) => entry.name));
+      folder = programs;
+    }
+  };
+}
+
+// node_modules/@cmodjs/core/runtime/listing.js
+var watchedKinds = ["agents"];
+var globOf = { agents: "**/*.md", skills: "*/SKILL.md" };
+var nameOf = (kind, { path, name }) => {
+  if (name !== undefined)
+    return name;
+  const parts = path.split("/");
+  return kind === "agents" ? (parts.at(-1) ?? "").replace(/\.md$/, "") : parts.at(-2) ?? "";
+};
+function createListing({ claude, files, places, watches, run, report }) {
+  const listeners = { tools: new Set, agents: new Set, skills: new Set };
+  const watching = {};
+  const watchQueue = {};
+  const pending = new Set;
+  const developedRoots = async () => {
+    const listed = await claude.fs.read(developmentPath(await cmodStore(claude), await claude.session.id())).catch(ifMissing(undefined));
+    const { pluginDirs } = listed === undefined ? {} : JSON.parse(listed);
+    const folders = Array.isArray(pluginDirs) ? pluginDirs.filter((folder) => typeof folder === "string") : [];
+    return Promise.all(folders.map(async (folder) => [JSON.parse(await claude.fs.read(`${folder}/.claude-plugin/plugin.json`)).name, folder]));
+  };
+  const pluginRoots = async () => {
+    const roots = new Map([[claude.plugin.name, claude.plugin.root], ...await developedRoots()]);
+    if (places.configRoot === undefined)
+      return roots;
+    const text = await claude.fs.read(`${places.configRoot}/plugins/installed_plugins.json`).catch(ifMissing(""));
+    const installed = text === "" ? {} : JSON.parse(text);
+    for (const [id, copies] of Object.entries(installed.plugins ?? {})) {
+      const name = id.replace(/@[^@]*$/, "");
+      const copy = copies[0];
+      if (!roots.has(name) && copy !== undefined)
+        roots.set(name, copy.installPath);
+    }
+    return roots;
+  };
+  const foldersOf = async (kind) => [
+    ...places.configRoot === undefined ? [] : [{ source: "userSettings", folder: `${places.configRoot}/${kind}` }],
+    { source: "projectSettings", folder: `${places.projectRoot()}/.claude/${kind}` },
+    ...[...await pluginRoots()].map(([plugin, root]) => ({ source: "plugin", plugin, folder: `${root}/${kind}` }))
+  ];
+  const defined = async (kind) => {
+    const folders = await foldersOf(kind);
+    const found = await files.find(folders.map(({ folder }) => `${folder}/${globOf[kind]}`));
+    return (source, plugin, name) => {
+      const scope = folders.find((each) => each.source === source && each.plugin === plugin);
+      return scope === undefined ? undefined : found.find((match) => match.path.startsWith(`${scope.folder}/`) && nameOf(kind, match) === name);
+    };
+  };
+  const usage = async () => (await claude.session.usage({ breakdown: "summary" })).context.breakdown;
+  const notify = (kind) => {
+    if (pending.has(kind))
+      return;
+    pending.add(kind);
+    claude.clock.after(0, () => {
+      pending.delete(kind);
+      for (const listener of listeners[kind]) {
+        Promise.resolve().then(() => run(listener)).catch((error) => report({ id: `${kind}:onChange`, message: `The ${kind}.onChange listener failed`, error }));
+      }
+    });
+  };
+  const watchFolders = (kind) => {
+    watchQueue[kind] = (watchQueue[kind] ?? Promise.resolve()).then(async () => {
+      watching[kind]?.remove();
+      watching[kind] = undefined;
+      if (listeners[kind].size === 0)
+        return;
+      const folders = await foldersOf(kind);
+      if (listeners[kind].size > 0)
+        watching[kind] = watches.add(folders.map(({ folder }) => `${folder}/${globOf[kind]}`), () => notify(kind));
+    }).catch((error) => report({ id: `${kind}:onChange`, message: `Could not watch the ${kind} files`, error }));
+  };
+  const subscribe = (kind, listener) => {
+    listeners[kind].add(listener);
+    if (kind === "agents" && listeners[kind].size === 1)
+      watchFolders(kind);
+    return {
+      remove() {
+        listeners[kind].delete(listener);
+        if (kind === "agents" && listeners[kind].size === 0)
+          watchFolders(kind);
+      }
+    };
+  };
+  return {
+    tools: {
+      list: async () => (await claude.tool.list()).map(({ name, description, inputSchema }) => ({ name, description, ...inputSchema === undefined ? {} : { inputSchema } })),
+      onChange: (listener) => subscribe("tools", listener)
+    },
+    agents: {
+      async list() {
+        const [breakdown, find] = await Promise.all([usage(), defined("agents")]);
+        return (breakdown?.agents ?? []).map(({ agentType, source }) => {
+          const colon = source === "plugin" ? agentType.indexOf(":") : -1;
+          const match = find(source, colon === -1 ? undefined : agentType.slice(0, colon), colon === -1 ? agentType : agentType.slice(colon + 1));
+          return {
+            name: agentType,
+            description: match?.description ?? "",
+            ...match === undefined ? {} : { path: match.path },
+            metadata: match?.metadata ?? {},
+            ...match?.error === undefined ? {} : { error: match.error }
+          };
+        });
+      },
+      onChange: (listener) => subscribe("agents", listener)
+    },
+    skills: {
+      async list() {
+        const [breakdown, find] = await Promise.all([usage(), defined("skills")]);
+        return (breakdown?.skills?.skillFrontmatter ?? []).flatMap(({ name, source, pluginName }) => {
+          const match = find(source, pluginName, pluginName !== undefined && name.startsWith(`${pluginName}:`) ? name.slice(pluginName.length + 1) : name);
+          if (match === undefined)
+            return [];
+          return [{ name, description: match.description ?? "", path: match.path, metadata: match.metadata, ...match.error === undefined ? {} : { error: match.error } }];
+        });
+      },
+      onChange: (listener) => subscribe("skills", listener)
+    },
+    changed() {
+      for (const kind of watchedKinds)
+        if (listeners[kind].size > 0)
+          watchFolders(kind);
+      for (const kind of Object.keys(listeners))
+        if (listeners[kind].size > 0)
+          notify(kind);
+    }
+  };
+}
+
+// node_modules/@cmodjs/core/runtime/board.js
+function createModBoard({ served, session, isPersonActing }) {
+  const writer = async () => isPersonActing() ? null : await session();
+  const proof = ({ epoch, token }) => ({ epoch, token });
+  return {
+    upload: async ({ data, name, type }) => served().upload(await session(), { data: base64Of(data), name, ...type === undefined ? {} : { type } }),
+    download: async (id) => {
+      const { data, ...file } = await served().download(await session(), id);
+      return { ...file, data: bytesOf(data) };
+    },
+    post: async (channel, input) => served().post(await writer(), channel, input),
+    reply: async (id, input) => served().reply(await writer(), id, input),
+    edit: async (id, text, options) => served().edit(await writer(), id, text, options),
+    label: async (id, change) => served().label(await writer(), id, change),
+    react: async (id, emoji, options) => served().react(await writer(), id, emoji, options),
+    schedule: async (target, input) => served().schedule(await session(), target, input),
+    schedules: async (query) => served().schedules(await session(), query),
+    cancelSchedule: async (id) => served().cancelSchedule(await session(), id),
+    pauseSchedule: async (id) => served().pauseSchedule(await session(), id),
+    resumeSchedule: async (id) => served().resumeSchedule(await session(), id),
+    thread: async (id, range) => served().thread(await session(), id, range),
+    threads: async (query) => served().threads(await session(), query),
+    channels: async (query) => served().channels(await session(), query),
+    createChannel: async (path, options) => served().createChannel(await writer(), path, options),
+    renameChannel: async (path, to) => served().renameChannel(await writer(), path, to),
+    archiveChannel: async (path) => served().archiveChannel(await writer(), path),
+    unarchiveChannel: async (path) => served().unarchiveChannel(await writer(), path),
+    deleteChannel: async (path) => served().deleteChannel(await writer(), path),
+    tasks: {
+      create: async (target, input) => served().tasksCreate(await session(), target, input),
+      list: async (query) => served().tasksList(await session(), query),
+      claim: async (target, options) => served().tasksClaim(await session(), target, options),
+      renew: async (claim, lease) => served().tasksRenew(await session(), claim.task.id, proof(claim), lease),
+      release: async (claim) => served().tasksRelease(await session(), claim.task.id, proof(claim)),
+      complete: async (claim, result) => served().tasksComplete(await session(), claim.task.id, proof(claim), result),
+      fail: async (claim, reason) => served().tasksFail(await session(), claim.task.id, proof(claim), reason),
+      block: async (target, reason, options) => typeof target === "string" ? served().tasksBlock(await session(), target, reason, options) : served().tasksBlock(await session(), target.task.id, reason, { ...options, proof: proof(target) }),
+      unblock: async (id) => served().tasksUnblock(await session(), id),
+      cancel: async (id, reason) => served().tasksCancel(await session(), id, reason),
+      reopen: async (id, reason) => served().tasksReopen(await session(), id, reason),
+      assign: async (id, actor) => served().tasksAssign(await session(), id, actor)
+    },
+    inbox: {
+      items: async (query) => served().inboxItems(await session(), query),
+      mark: async (id, options) => served().inboxMark(await session(), id, options),
+      snooze: async (id, until) => served().inboxSnooze(await session(), id, until),
+      done: async (id) => served().inboxDone(await session(), id),
+      follow: async (target) => served().inboxFollow(await session(), target)
+    },
+    poll: async (query) => served().poll(await session(), query),
+    onEvent: (...args) => served().onEvent(...args),
+    beforePost: (...args) => {
+      const hasMatcher = typeof args[1] === "function";
+      const listener = hasMatcher ? args[1] : args[0];
+      const own = async (write, signal) => write.session === await session() ? listener(write, signal) : undefined;
+      return served().beforePost(...hasMatcher ? [args[0], own, args[2]] : [own, args[1]]);
+    }
+  };
+}
+function base64Of(bytes) {
+  let text = "";
+  for (let at = 0;at < bytes.length; at += 32768)
+    text += String.fromCharCode(...bytes.subarray(at, at + 32768));
+  return btoa(text);
+}
+function bytesOf(base64) {
+  const text = atob(base64);
+  return Uint8Array.from(text, (character) => character.charCodeAt(0));
+}
+
+// node_modules/@cmodjs/core/runtime/metadata.js
+import { resolve as resolve3 } from "./cmod-vendor.js";
+var updateTries = 5;
+function resolvedPath(path, places) {
+  const configured = /^~\/\.claude(?=\/|$)/.exec(path);
+  if (configured !== null && places.configRoot !== undefined)
+    return resolve3(`${places.configRoot}${path.slice(configured[0].length)}`);
+  const prefix = homePrefix.exec(path)?.[0];
+  if (prefix !== undefined) {
+    if (places.home === undefined)
+      throw new Error(`${path} starts with ${prefix}, and HOME is not set. Start Claude Code with HOME set.`);
+    return resolve3(expandHome(path, places.home, places.configRoot));
+  }
+  return path.startsWith("/") ? resolve3(path) : resolve3(places.projectRoot(), path);
+}
+function createModFiles({ name, served, places, report }) {
+  const logged = new Set;
+  const ownOf = (metadata) => {
+    const own = metadata[name];
+    return isEntries(own) ? own : {};
+  };
+  return {
+    async find(glob) {
+      const patterns = (typeof glob === "string" ? [glob] : glob).map((pattern) => resolvedPath(pattern, places));
+      const found = await served().find([...patterns]);
+      return found.map(({ path, name: declared, description, body, metadata, data, error, errorLine }) => {
+        if (error !== undefined && errorLine !== undefined && !logged.has(error))
+          report({ id: `metadata:${path}`, message: `Skips the metadata of ${path}`, description: error });
+        if (error !== undefined)
+          logged.add(error);
+        return {
+          path,
+          ...declared === undefined ? {} : { name: declared },
+          ...description === undefined ? {} : { description },
+          ...body === undefined ? {} : { body },
+          metadata: ownOf(metadata),
+          data,
+          ...error === undefined ? {} : { error }
+        };
+      });
+    },
+    async read(path) {
+      const { metadata } = await served().read(resolvedPath(path, places)).catch((error) => {
+        throw new Error(`${name}: ${messageOf(error)}`, { cause: error });
+      });
+      return ownOf(metadata);
+    },
+    async update(path, change) {
+      const given = resolvedPath(path, places);
+      for (let tries = 1;tries <= updateTries; tries += 1) {
+        const { metadata, signature } = await served().read(given).catch((error) => {
+          throw new Error(`${name}: ${messageOf(error)}`, { cause: error });
+        });
+        const kept = metadata[name];
+        const next = change(kept === undefined ? undefined : structuredClone(kept));
+        if (JSON.stringify(next) === JSON.stringify(kept))
+          return;
+        const { isWritten } = await served().write(given, name, next === undefined ? null : JSON.parse(JSON.stringify(next)), signature);
+        if (isWritten)
+          return;
+      }
+      throw new Error(`${name}: ${given} changed ${updateTries} times while ${name} updated its metadata, so ${name} left it as it was.`);
+    }
+  };
+}
+function isEntries(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// node_modules/@cmodjs/core/options.js
+var option = {
+  text: (field) => ({ ...field, type: "text" }),
+  secret: (field) => ({ ...field, type: "secret" }),
+  number: (field) => ({ ...field, type: "number" }),
+  toggle: (field) => ({ ...field, type: "toggle", default: field.default ?? false }),
+  choice: (choices, field) => ({ ...field, type: "choice", choices }),
+  folder: (field) => ({ ...field, type: "folder" }),
+  file: (field) => ({ ...field, type: "file" }),
+  list: (field) => ({ ...field, type: "list" })
+};
+var optionKey = /^[A-Za-z_]\w*$/;
+function checkOptions(name, options) {
+  for (const [key, declared] of Object.entries(options)) {
+    const at = `${name}: options.${key}`;
+    if (!optionKey.test(key))
+      throw new Error(`${at} is not an option name. Use letters, digits, and _, starting with a letter, as Claude Code passes each option on as CLAUDE_PLUGIN_OPTION_${key.toUpperCase()}.`);
+    if (declared.title.trim() === "")
+      throw new Error(`${at} needs a title, the label /config shows.`);
+    if (declared.type === "choice" && (declared.choices ?? []).length === 0)
+      throw new Error(`${at} is a choice with no choices. Give option.choice(['a', 'b'], { ... }).`);
+    if (declared.type === "choice" && declared.default !== undefined && !(declared.choices ?? []).includes(declared.default))
+      throw new Error(`${at} defaults to ${String(declared.default)}, which is not one of its choices: ${(declared.choices ?? []).join(", ")}.`);
+  }
+  return options;
+}
+function projectOptionsOf(name, declared, text) {
+  let file;
+  try {
+    file = JSON.parse(text);
+  } catch (error) {
+    return { values: {}, ignored: [`is not JSON (${messageOf(error)}). Fix the file; ${name} uses its other options until then.`] };
+  }
+  if (!isObject(file))
+    return { values: {}, ignored: ['is not a JSON object. Write one, such as { "branch": "main" }.'] };
+  const values = {};
+  const ignored = [];
+  for (const [key, value] of Object.entries(file)) {
+    const option = declared[key];
+    if (option === undefined)
+      ignored.push(`sets ${key}, which ${name} does not declare. ${Object.keys(declared).length === 0 ? "Remove it." : `Remove it, or use one of: ${Object.keys(declared).join(", ")}.`}`);
+    else if (option.type === "secret")
+      ignored.push(`sets ${key}, a secret, and a project file is committed for everyone to read. Remove it. ${secretFix}`);
+    else {
+      const misfit = fitsOption(option, value);
+      if (misfit === undefined)
+        values[key] = value;
+      else
+        ignored.push(`sets ${key} to ${JSON.stringify(value)}, and ${option.title} ${misfit}.`);
+    }
+  }
+  return { values, ignored };
+}
+function isUnset(value) {
+  return value === undefined || value === "" || Array.isArray(value) && value.length === 0;
+}
+function fitsOption(declared, value) {
+  const type = declared.type;
+  if (type === "toggle")
+    return typeof value === "boolean" ? undefined : "takes true or false";
+  if (type === "number") {
+    if (typeof value !== "number" || !Number.isFinite(value))
+      return "takes a number";
+    if (declared.min !== undefined && value < declared.min)
+      return `takes ${declared.min} or more`;
+    if (declared.max !== undefined && value > declared.max)
+      return `takes ${declared.max} or less`;
+    return;
+  }
+  if (type === "list")
+    return Array.isArray(value) && value.every((item) => typeof item === "string") ? undefined : "takes a list of text";
+  if (typeof value !== "string")
+    return "takes text";
+  if (type === "choice" && !(declared.choices ?? []).includes(value))
+    return `takes one of: ${(declared.choices ?? []).join(", ")}`;
+  return;
+}
+
+// node_modules/@cmodjs/core/ui/elements.js
+var tableFacts = new WeakMap;
+var plainTerminal = { hasNerdFont: false, theme: "dark" };
+var keyedDrawnIn;
+function drawnIn() {
+  return drawing?.drawnIn ?? keyedDrawnIn ?? plainTerminal;
+}
+var unbuilt = Symbol("an element built outside a render");
+var drawing;
+var lowerings = new Map;
+function hostComponent(name, canonical, lower) {
+  lowerings.set(name, lower);
+  return (props) => elementNamed(name, canonical(props));
+}
+function elementNamed(name, props) {
+  return drawing === undefined ? { [unbuilt]: { name, props } } : build(drawing, name, props);
+}
+function drawWith(table, draw, markdown) {
+  const outer = drawing;
+  const current = { table, markdown, drawnIn: tableFacts.get(table) ?? plainTerminal };
+  drawing = current;
+  try {
+    const drawn = built(current, draw());
+    return drawn === dropped ? build(current, "Box", {}) : drawn;
+  } finally {
+    drawing = outer;
+  }
+}
+function element(name) {
+  return (props) => elementNamed(name, props);
+}
+var dropped = Symbol("an element its app does not draw");
+function build(current, name, props) {
+  const lower = lowerings.get(name);
+  if (lower !== undefined)
+    return lower(props);
+  const { fallback, ...rest } = props;
+  const draw = current.table[name];
+  const isMarkdown = name === "Markdown" && current.markdown !== undefined;
+  if (draw === undefined && !isMarkdown)
+    return fallback === undefined || fallback === "drop" ? dropped : built(current, fallback);
+  const children = "children" in rest ? built(current, rest.children) : undefined;
+  const ready = "children" in rest ? { ...rest, children: children === dropped ? [] : children } : rest;
+  if (isMarkdown)
+    return current.markdown(ready);
+  return draw(ready);
+}
+function built(current, value) {
+  if (Array.isArray(value))
+    return value.map((child) => built(current, child)).filter((child) => child !== dropped);
+  if (typeof value !== "object" || value === null || !(unbuilt in value))
+    return value;
+  const { name, props } = value[unbuilt];
+  return build(current, name, props);
+}
+function drawnAs(facts, draw) {
+  const outerDrawnIn = keyedDrawnIn;
+  keyedDrawnIn = facts;
+  try {
+    return draw();
+  } finally {
+    keyedDrawnIn = outerDrawnIn;
+  }
+}
+function drawKeyed(keyPrefix, draw) {
+  const outer = drawing;
+  const outerDrawnIn = keyedDrawnIn;
+  keyedDrawnIn = outer?.drawnIn ?? keyedDrawnIn;
+  drawing = undefined;
+  try {
+    return keyed(draw(), keyPrefix);
+  } finally {
+    drawing = outer;
+    keyedDrawnIn = outerDrawnIn;
+  }
+}
+function keyed(value, keyPrefix) {
+  if (Array.isArray(value))
+    return value.map((each) => keyed(each, keyPrefix));
+  if (typeof value !== "object" || value === null || !(unbuilt in value))
+    return value;
+  const { name, props } = value[unbuilt];
+  const prefixed = Object.fromEntries(Object.entries(props).map(([field, each]) => [field, field === "key" && typeof each === "string" ? `${keyPrefix}${each}` : keyed(each, keyPrefix)]));
+  return { [unbuilt]: { name, props: prefixed } };
+}
+var elementKey = "$cmodElement";
+var handlerKey = "$cmodHandler";
+function elementData(value, numberOf) {
+  if (typeof value === "function")
+    return { [handlerKey]: numberOf(value) };
+  if (Array.isArray(value))
+    return value.map((each) => elementData(each, numberOf));
+  if (typeof value !== "object" || value === null)
+    return value;
+  if (unbuilt in value) {
+    const { name, props } = value[unbuilt];
+    if (name === "Client")
+      throw new Error("Client draws only in panes and styles.");
+    return { [elementKey]: name, props: elementData(props, numberOf) };
+  }
+  if (Object.getPrototypeOf(value) !== Object.prototype)
+    throw new Error("a widget draws only the elements of ui/elements.js and ui/components.js, text, numbers, and plain objects.");
+  return Object.fromEntries(Object.entries(value).map(([key, each]) => [key, elementData(each, numberOf)]));
+}
+function elementOf(data, keyPrefix, press) {
+  if (Array.isArray(data))
+    return data.map((each) => elementOf(each, keyPrefix, press));
+  if (typeof data !== "object" || data === null)
+    return data;
+  const fields = data;
+  if (typeof fields[handlerKey] === "number") {
+    const handler = fields[handlerKey];
+    return (...args) => press(handler, JSON.parse(JSON.stringify(args)));
+  }
+  const name = fields[elementKey];
+  if (name === undefined)
+    return Object.fromEntries(Object.entries(fields).map(([key, each]) => [key, elementOf(each, keyPrefix, press)]));
+  if (typeof name !== "string" || !(Object.hasOwn(constructors, name) || lowerings.has(name)))
+    throw new Error(`a widget drew ${String(name)}, which is not an element of ui/elements.js or ui/components.js.`);
+  const props = elementOf(fields["props"], keyPrefix, press);
+  const keyed = typeof props["key"] === "string" ? { ...props, key: `${keyPrefix}${props["key"]}` } : props;
+  return Object.hasOwn(constructors, name) ? constructors[name](keyed) : elementNamed(name, keyed);
+}
+var focusable = new Set(["Button", "Input", "Select"]);
+function drawsFocusable(data, key) {
+  if (typeof data !== "object" || data === null)
+    return false;
+  if (Array.isArray(data))
+    return data.some((each) => drawsFocusable(each, key));
+  const fields = data;
+  const props = fields["props"];
+  if (focusable.has(fields[elementKey]) && props?.["key"] === key)
+    return true;
+  return Object.values(fields).some((each) => drawsFocusable(each, key));
+}
+var claudeCodeKinds = {
+  terminal: ["Box", "Text", "Button", "Input", "Select", "Link", "Code", "Markdown", "Progress", "Client", "Raster", "Image"],
+  desktop: ["Box", "Text", "Button", "Input", "Select", "Svg", "Link", "Code", "Markdown", "Progress", "Client", "Shader", "Image"],
+  mobile: ["Box", "Text", "Button", "Input", "Select", "Svg", "Link", "Code", "Markdown", "Progress", "Shader", "Image"],
+  vscode: ["Box", "Text", "Button", "Input", "Select", "Svg", "Link", "Code", "Markdown", "Progress", "Image"]
+};
+var claudeCodeHotkeys = /^[0-9a-z!-/:-@[-`{-~]$/;
+function forClaudeCode(given, surface, open, facts = {}) {
+  const kinds = claudeCodeKinds[surface];
+  const table = Object.fromEntries(Object.entries(given).filter(([kind]) => kinds.includes(kind)));
+  const { Button: button, Link: link, Image: image, Svg: svg, Raster: raster } = table;
+  const opening = (draw) => (given) => {
+    const { hotkey, ...unkeyed } = given;
+    const props = typeof hotkey === "string" && claudeCodeHotkeys.test(hotkey) ? given : unkeyed;
+    const { href, ...rest } = props;
+    if (typeof href !== "string")
+      return draw(props);
+    const { label, children } = rest;
+    const hasChildren = children !== undefined && !(Array.isArray(children) && children.length === 0);
+    if (surface !== "terminal" && href.startsWith("https:") && link !== undefined)
+      return link({ href, ...typeof label === "string" ? { label } : {}, ...hasChildren ? { children } : {} });
+    return draw({ ...rest, onPress: (press) => open(href, press) });
+  };
+  const named = (draw) => ({ label, ...rest }) => draw({ alt: label, ...rest });
+  const resolved = {
+    ...table,
+    ...button === undefined ? {} : { Button: opening(button) },
+    ...image === undefined ? {} : { Image: named(image) },
+    ...svg === undefined ? {} : { Svg: named(svg) },
+    ...raster === undefined ? {} : { Raster: ({ label, ...rest }) => raster(rest) }
+  };
+  tableFacts.set(resolved, surface === "terminal" ? { ...plainTerminal, ...facts } : plainTerminal);
+  return resolved;
+}
+var Box = element("Box");
+var Text = element("Text");
+var Button = element("Button");
+var Link = element("Link");
+var Code = element("Code");
+var Markdown = element("Markdown");
+var Input = element("Input");
+var Select = element("Select");
+var Image = element("Image");
+var Svg = element("Svg");
+var Raster = element("Raster");
+var Client = element("Client");
+var constructors = { Box, Text, Button, Link, Code, Markdown, Input, Select, Image, Svg, Raster };
+
+// node_modules/@cmodjs/core/runtime/buttons.js
+function filledButton({ key, label, hotkey, variant = "secondary", onPress }) {
+  const isPrimary = variant === "primary";
+  return Button({
+    plain: true,
+    key,
+    label,
+    variant,
+    ...hotkey === undefined ? {} : { hotkey },
+    onPress,
+    children: Text({ backgroundColor: isPrimary ? "claude" : "userMessageBackground", color: isPrimary ? "inverseText" : "text", bold: isPrimary, children: ` ${label} ` })
+  });
+}
+
+// node_modules/@cmodjs/core/ui/areas.js
+var Working = "working";
+var TurnEnd = "turnEnd";
+
+// node_modules/@cmodjs/core/ui/resources.js
+function resourceHost(uri) {
+  return /^ui:\/\/([^/]+)\//.exec(uri)?.[1];
+}
+
+// node_modules/@cmodjs/core/ui/panes.js
+var partId = /^[A-Za-z0-9_-]{1,64}$/;
+var sizeKeys = ["columns", "rows"];
+function checkPart(name, kind, id, title, takenBy) {
+  if (!partId.test(id))
+    throw new Error(`${name}: "${id}" is not a ${kind} id. Use 1 to 64 letters, digits, "_", or "-".`);
+  if (title.trim() === "")
+    throw new Error(`${name}: the ${kind} "${id}" needs a title, the label its tab shows.`);
+  if (takenBy !== undefined)
+    throw new Error(`${name}: the ${takenBy} "${id}" is already added. Give the ${kind} another id.`);
+}
+function checkPane(name, pane, takenBy) {
+  checkPart(name, "pane", pane.id, pane.title, takenBy);
+  for (const key of sizeKeys) {
+    const size = pane[key];
+    if (typeof size !== "function" && size !== undefined && (!Number.isInteger(size) || size <= 0))
+      throw new Error(`${name}: the pane "${pane.id}" has ${key} ${size}. Use a whole number above 0, or leave it out.`);
+  }
+}
+
+// node_modules/@cmodjs/core/ui/styles.js
+var ToolGroup = "toolGroup";
+var ToolProgress = "toolProgress";
+var CommandOutput = "commandOutput";
+var AskUserQuestion = "askUserQuestion";
+var components = {
+  prompt: "UserMessage",
+  reply: "AssistantMessage",
+  toolCall: "ToolUse",
+  toolResult: "ToolResult",
+  notice: "InfoNotice",
+  [ToolGroup]: "ToolGroup",
+  [ToolProgress]: "ToolProgress",
+  [CommandOutput]: "CommandOutput",
+  [AskUserQuestion]: "AskUserQuestion",
+  [Working]: "Spinner",
+  [TurnEnd]: "TurnDuration"
+};
+var modComponents = ["AbovePrompt", "Pane", ...new Set(Object.values(components))];
+function componentOf(kind) {
+  return typeof kind === "string" && Object.hasOwn(components, kind) ? components[kind] : undefined;
+}
+function nameOf2(kind) {
+  return typeof kind === "string" ? `${kind.charAt(0).toUpperCase()}${kind.slice(1)}` : kind.name;
+}
+
+// node_modules/@cmodjs/core/session/context/turn/message/note.js
+var Note = "note";
+var modNoteBlock = new RegExp(`<(${pluginName.source.slice(1, -1)})_mod>\\n([\\s\\S]*?)\\n</\\1_mod>`, "g");
+function modNote(mod, text) {
+  return `<${mod}_mod>
+${text}
+</${mod}_mod>`;
+}
+
+// node_modules/@cmodjs/core/session/context/turn/message/prompt.js
+var Prompt = "prompt";
+
+// node_modules/@cmodjs/core/session/subagent.js
+var Subagent = "task";
+var SubagentStart = "taskStart";
+var SubagentEnd = "taskEnd";
+
+// node_modules/@cmodjs/core/session/context/turn/message/sender.js
+var Person = "person";
+var Mod = "mod";
+var Schedule = "schedule";
+var Channel = "channel";
+var Sdk = "sdk";
+var Engine = "engine";
+var personOrigins = ["human", "composer", "bridge", "slack-ping"];
+var sessionOrigins = ["peer", "peer-send-message", "coordinator", "projects-relay", "observer", "observer-activity"];
+function senderOf(origin, isInTask) {
+  const fields = isObject(origin) ? origin : {};
+  const kind = typeof fields["kind"] === "string" ? fields["kind"] : undefined;
+  if (kind === undefined)
+    return { type: isInTask ? Subagent : Person };
+  if (personOrigins.includes(kind))
+    return { type: Person };
+  if (sessionOrigins.includes(kind))
+    return { type: "session" };
+  if (kind === "auto-continuation")
+    return { type: Engine };
+  if (kind === "plugin" && typeof fields["name"] === "string")
+    return { type: Mod, name: fields["name"], ...fields["asUser"] === true ? { as: Person } : {} };
+  if (kind === "scheduled-trigger")
+    return { type: Schedule };
+  if (kind === "channel" && typeof fields["server"] === "string")
+    return { type: Channel, name: fields["server"] };
+  if (kind === "sdk")
+    return { type: Sdk };
+  if (kind === "task-notification")
+    return { type: Subagent };
+  return { type: isInTask ? Subagent : Person };
+}
+
+// node_modules/@cmodjs/core/session/session.js
+var Session = "session";
+var Mail = "mail";
+var Send = "send";
+var Offer = "offer";
+var sessionEvents = {
+  Message: "message",
+  Prompt: "prompt",
+  Note: "note",
+  Reply: "reply",
+  ToolCall: "toolCall",
+  ToolResult: "toolResult",
+  Skill: "skill",
+  InstructionFile: "instructionFile",
+  AttachedFile: "attachedFile",
+  Notice: "notice",
+  ContextStart: "contextStart",
+  ContextEnd: "contextEnd",
+  TurnStart: "turnStart",
+  TurnEnd: "turnEnd",
+  SubagentStart: "taskStart",
+  SubagentEnd: "taskEnd",
+  UsageChange: "usageChange",
+  Mail: "mail",
+  Send: "send",
+  Offer: "offer"
+};
+var beforeEvents = ["Prompt", "Note", "Skill", "InstructionFile", "AttachedFile", "Reply", "ToolCall", "ToolResult", "Notice", "SubagentStart", "TurnEnd", "ContextEnd", "Mail", "Send", "Offer"];
+var processEvents = {
+  ProjectSetup: { on: "Setup", before: "Setup" },
+  SessionStart: { on: "SessionStart", before: "SessionStart" },
+  SessionEnd: { on: "SessionEnd" },
+  ModelChange: { on: "PostModelSwitch", before: "PreModelSwitch" },
+  CwdChange: { on: "CwdChanged" },
+  DirectoryAdd: { on: "DirectoryAdded" },
+  WorktreeCreate: { on: "WorktreeCreate", before: "WorktreeCreate" },
+  WorktreeRemove: { on: "WorktreeRemove" },
+  Notification: { on: "Notification" },
+  Elicitation: { on: "Elicitation", before: "Elicitation" },
+  ElicitationResponse: { on: "ElicitationResult", before: "ElicitationResult" },
+  PermissionCheck: { on: "tool.check", before: "tool.check" },
+  PermissionRequest: { on: "PermissionRequest", before: "PermissionRequest" },
+  PermissionDenial: { on: "PermissionDenied", before: "PermissionDenied" },
+  ToolBatch: { on: "PostToolBatch", before: "PostToolBatch" },
+  TodoCreate: { on: "TaskCreated", before: "TaskCreated" },
+  TodoComplete: { on: "TaskCompleted", before: "TaskCompleted" },
+  ReplyDisplay: { on: "MessageDisplay", before: "MessageDisplay" }
+};
+
+// node_modules/@cmodjs/core/utils/matcher.js
+function matches(value, matcher) {
+  if (matcher instanceof RegExp)
+    return value !== undefined && value !== null && matcher.test(String(value));
+  if (Array.isArray(matcher))
+    return matcher.some((each) => matches(value, each));
+  if (typeof matcher !== "object" || matcher === null)
+    return value === matcher;
+  if (Array.isArray(value))
+    return value.some((each) => matches(each, matcher));
+  if (typeof value !== "object" || value === null)
+    return false;
+  return Object.entries(matcher).every(([key, wanted]) => wanted === undefined || matches(value[key], wanted));
+}
+function sentMatcher(matcher) {
+  if (matcher instanceof RegExp)
+    return { regexp: matcher.source, flags: matcher.flags };
+  if (Array.isArray(matcher))
+    return matcher.map(sentMatcher);
+  if (typeof matcher !== "object" || matcher === null)
+    return matcher;
+  return Object.fromEntries(Object.entries(matcher).filter(([, value]) => value !== undefined).map(([key, value]) => [key, sentMatcher(value)]));
+}
+
+// node_modules/@cmodjs/core/session/context/context.js
+var ContextStart = "contextStart";
+var ContextEnd = "contextEnd";
+
+// node_modules/@cmodjs/core/session/context/turn/message/tool-call.js
+var ToolCall = "toolCall";
+
+// node_modules/@cmodjs/core/session/context/turn/message/tool-result.js
+var ToolResult = "toolResult";
+
+// node_modules/@cmodjs/core/session/context/turn/message/message.js
+var Message = "message";
+
+// node_modules/@cmodjs/core/session/context/turn/turn.js
+var TurnStart = "turnStart";
+var TurnEnd2 = "turnEnd";
+
+// node_modules/@cmodjs/core/session/conversation.js
+var GoalChange = "goalChange";
+var searchLimit = 50;
+
+// node_modules/@cmodjs/core/runtime/tool-calls.js
+var reservedKeys = ["tool", "tool_use_id", "consent", "agentId"];
+function toolInputOf(envelope) {
+  return Object.fromEntries(Object.entries(envelope).filter(([key]) => !reservedKeys.includes(key)));
+}
+function toolCalls(claude, router) {
+  let mainAgentType;
+  const agentIds = new Map;
+  const noteAgent = (e) => {
+    if (e.agent_id === undefined)
+      mainAgentType = e.agent_type;
+  };
+  router.add("classic.SessionStart", (e, next) => {
+    noteAgent(e);
+    return next(e);
+  });
+  router.add("classic.UserPromptSubmit", (e, next) => {
+    noteAgent(e);
+    return next(e);
+  });
+  router.add("tool.call", async (e, next) => {
+    if (e.agentId === undefined)
+      return next(e);
+    agentIds.set(e.tool_use_id, e.agentId);
+    try {
+      return await next(e);
+    } finally {
+      agentIds.delete(e.tool_use_id);
+    }
+  });
+  return {
+    async agentOf(toolUseId) {
+      const agentId = toolUseId === undefined ? undefined : agentIds.get(toolUseId);
+      const agentType = agentId === undefined ? mainAgentType : (await claude.agent.list()).find((agent) => agent.id === agentId)?.type;
+      return { ...agentId === undefined ? {} : { agentId }, ...agentType === undefined ? {} : { agentType } };
+    }
+  };
+}
+
+// node_modules/@cmodjs/core/runtime/before.js
+import { resolve as resolve4 } from "./cmod-vendor.js";
+function withAnswer(change, answer) {
+  if (change.type === Message && answer.output !== undefined && change.message.type === ToolResult)
+    return { ...change, message: { ...change.message, output: answer.output } };
+  if (change.type === Message && answer.text !== undefined)
+    return { ...change, message: { ...change.message, text: answer.text } };
+  if (change.type === Message && answer.input !== undefined && change.message.type === ToolCall)
+    return { ...change, message: { ...change.message, input: answer.input } };
+  if (change.type === Mail || change.type === Send)
+    return { ...change, mail: { ...change.mail, ...answer.text === undefined ? {} : { text: answer.text }, ...answer.type === undefined ? {} : { type: answer.type }, ...answer.from === undefined ? {} : { from: answer.from } } };
+  if (change.type === SubagentStart) {
+    const { agentType, model } = answer.owner ?? {};
+    return { ...change, task: { ...change.task, ...answer.title === undefined ? {} : { title: answer.title }, ...agentType === undefined ? {} : { agentType }, ...model === undefined ? {} : { model } } };
+  }
+  return change;
+}
+var methodOf = (prefix, event) => `${prefix}${Object.entries(sessionEvents).find(([, each]) => each === event)?.[0] ?? event}`;
+var beforeAnswerKeys = {
+  prompt: ["text", "note", "title", "refuse"],
+  note: ["text"],
+  skill: ["text"],
+  instructionFile: ["text", "refuse"],
+  attachedFile: ["text", "refuse"],
+  reply: ["text"],
+  toolCall: ["input", "result", "refuse", "note"],
+  toolResult: ["output", "isError", "note"],
+  notice: ["text"],
+  taskStart: ["prompt", "title", "owner", "isAsync", "refuse"],
+  turnEnd: ["refuse", "note"],
+  contextEnd: ["refuse", "summary"],
+  mail: ["text", "type", "session", "refuse", "discard"],
+  send: ["text", "type", "from", "refuse"],
+  offer: ["refuse"]
+};
+function foldBefore(event, change, askers, report) {
+  return foldAnswers(methodOf("before", event), beforeAnswerKeys[event], ["refuse", "discard", "result", "session"], change, askers, report, withAnswer);
+}
+function takenAnswer(method, takes, answer) {
+  if (answer === undefined || answer === null || answer === false)
+    return;
+  if (typeof answer !== "object" || Array.isArray(answer))
+    throw new Error(`it answered ${JSON.stringify(answer)}, but ${method} takes an object or nothing: ${takes.map((key) => `{ ${key} }`).join(", ") || "no answer"}.`);
+  const unread = Object.keys(answer).filter((key) => !takes.includes(key));
+  if (unread.length > 0)
+    throw new Error(`it answered ${unread.join(" and ")}, which ${method} does not take. It takes ${takes.map((key) => `{ ${key} }`).join(", ") || "no answer"}.`);
+  return answer;
+}
+async function foldAnswers(method, takes, ends, change, askers, report, applied = (same) => same) {
+  let latest = change;
+  let result;
+  for (const ask of askers) {
+    try {
+      const answer = takenAnswer(method, takes, await ask(latest));
+      if (typeof answer !== "object" || answer === null)
+        continue;
+      const given = answer;
+      const notes = [result?.["note"], given["note"]].filter((note) => typeof note === "string");
+      result = { ...result, ...given, ...notes.length === 0 ? {} : { note: notes.join(`
+
+`) } };
+      if (ends.some((key) => given[key] !== undefined))
+        return result;
+      latest = applied(latest, answer);
+    } catch (error) {
+      report(error);
+    }
+  }
+  return result;
+}
+
+// node_modules/@cmodjs/core/runtime/claude-code-process.js
+function processOf(data) {
+  if (data.process === undefined)
+    return;
+  const { pid, startedAt } = data.process;
+  const jobs = data.process.jobs ?? [];
+  return {
+    id: data.process.id ?? ProcessId.of(pid, startedAt),
+    pid,
+    startedAt,
+    status: data.process.status ?? "starting",
+    ...data.process.statusSince === undefined ? {} : { statusSince: data.process.statusSince },
+    jobs,
+    hasBackgroundWork: jobs.length > 0 || data.process.hasBackgroundWork === true,
+    runner: data.process.runner ?? { kind: "detached" },
+    isOwned: data.process.isOwned === true
+  };
+}
+
+// node_modules/@cmodjs/core/runtime/release-policy.js
+var defaultReleasePolicy = { idleAfterMs: 86400000, holdWhileShownMs: 90000, maxBackgroundHoldMs: 14400000, restingAfterMs: 300000 };
+
 // node_modules/@cmodjs/core/runtime/sessions.js
 var conversationMethods = {
   sessions: "cmod:sessions",
@@ -2334,7 +3047,7 @@ var conversationMethods = {
   harnesses: "cmod:harnesses",
   start: "cmod:start"
 };
-var sessionFields = { id: true, agent: true, branches: true, instance: true, title: true, color: true, project: true, cwd: true, model: true, parent: true, isHeadless: true, metadata: true, startedAt: true, lastAt: true, forkedFrom: true, isRunning: true, agentType: true, repository: true, repositoryUrl: true, root: true, effort: true, contextPercent: true, visitedAt: true, device: true, waitingFor: true, lastTurn: true, openCall: true, restore: true, task: true };
+var sessionFields = { id: true, agent: true, branches: true, instance: true, title: true, color: true, project: true, cwd: true, model: true, parent: true, isHeadless: true, metadata: true, startedAt: true, lastAt: true, forkedFrom: true, isRunning: true, pinned: true, resting: true, agentType: true, repository: true, repositoryUrl: true, root: true, effort: true, contextPercent: true, visitedAt: true, device: true, waitingFor: true, lastTurn: true, openCall: true, restore: true, task: true };
 async function usageOf(claude) {
   const [model, usage] = await Promise.all([claude.session.model(), claude.session.usage()]);
   const { tokens, window, percent } = usage.context;
@@ -2373,7 +3086,7 @@ function taskOfChange(change) {
     return change.message.task;
   if (change.type === SubagentStart || change.type === SubagentEnd)
     return change.task.id === "" ? change.task.parent : change.task.id;
-  if (change.type === TurnStart || change.type === TurnEnd)
+  if (change.type === TurnStart || change.type === TurnEnd2)
     return change.turn.prompt.task;
   if (change.type === ContextStart || change.type === ContextEnd)
     return change.context.task;
@@ -2391,7 +3104,7 @@ function ownerOfChange(change) {
 function contextOfChange(change) {
   if (change.type === Message)
     return change.message.context;
-  if (change.type === TurnStart || change.type === TurnEnd)
+  if (change.type === TurnStart || change.type === TurnEnd2)
     return change.turn.context;
   if (change.type === ContextStart || change.type === ContextEnd)
     return change.context.number;
@@ -2413,7 +3126,7 @@ function isInScope(scope, session, change, isUnder) {
     return true;
   if (change.type === Message)
     return change.message.turn === scope.turn;
-  return (change.type === TurnStart || change.type === TurnEnd) && change.turn.prompt.id === scope.turn;
+  return (change.type === TurnStart || change.type === TurnEnd2) && change.turn.prompt.id === scope.turn;
 }
 function withoutPermissionCheck(name, hearer) {
   return `${name}: ${hearer} hears Claude Code's permission check, so hooks/register.ts must call registerPermissionCheck(addHook) after registerMod.`;
@@ -2720,7 +3433,7 @@ function createSessionsClient({ name, claude, report, hearChanges, hookOn, route
       ...Object.fromEntries(Object.keys(sessionFields).map((key) => [key, field(() => read()[key])])),
       native: field(() => nativeOf(read().harness, read().id)),
       process: field(() => processOf(read())),
-      releasePolicy: field(() => withRelease(defaultReleasePolicy, read().release))
+      releasePolicy: field(() => read().release ?? defaultReleasePolicy)
     });
     const session = Object.assign(data, {
       search: (text, matcher) => recordPart(scope()).search(text, matcher),
@@ -2753,7 +3466,7 @@ function createSessionsClient({ name, claude, report, hearChanges, hookOn, route
           throw new Error(`${name}: ${messageOf(error)}`);
         }
         const told = await act(id(), "update", changes, owned);
-        if (changes.release !== undefined)
+        if (changes.pinned !== undefined || changes.resting !== undefined)
           listed(await call(conversationMethods.session, { session: id() }));
         if (told === null)
           return;
@@ -3349,6 +4062,9 @@ function createProviders({ name, call, changed, after, report, held }) {
   };
 }
 
+// node_modules/@cmodjs/core/runtime/held.js
+var heldLock = "Lock file is already being held";
+
 // node_modules/@cmodjs/core/runtime/state.js
 var lifetimes = ["memory", "session", "project", "global"];
 var keptProjects = 20;
@@ -3435,6 +4151,7 @@ function createState({ name, initial, session, root, claude, report, changed: re
     });
   };
   const transcriptsKey = `${name}.$transcripts.`;
+  let recordedSession;
   const forgetEndedSessions = async (current) => {
     const stored = await claude.store.keys();
     const ended = async (recorded) => {
@@ -3442,13 +4159,14 @@ function createState({ name, initial, session, root, claude, report, changed: re
       return typeof transcript !== "string" || !await claude.fs.exists(transcript);
     };
     const owners = stored.filter((key) => key.startsWith(transcriptsKey) && key !== `${transcriptsKey}${current}`);
-    await Promise.all(owners.map(async (recorded) => {
+    for (const recorded of owners) {
       if (!await ended(recorded))
-        return;
+        continue;
       const owner = recorded.slice(transcriptsKey.length);
-      await Promise.all(stored.filter((key) => key.startsWith(`${name}.`) && key.endsWith(`.sessions.${owner}`)).map((value) => claude.store.delete(value)));
+      for (const value of stored.filter((key) => key.startsWith(`${name}.`) && key.endsWith(`.sessions.${owner}`)))
+        await claude.store.delete(value);
       await claude.store.delete(recorded);
-    }));
+    }
   };
   const loadGroups = async (only, next) => {
     const loaded = [];
@@ -3509,8 +4227,9 @@ function createState({ name, initial, session, root, claude, report, changed: re
     }),
     moveTo: (nextRoot) => inTurn(async () => nextRoot === projectRoot ? undefined : loadGroups(["project"], { root: nextRoot, session: sessionId })),
     switchSession: (nextSession, source, transcript) => inTurn(async () => {
-      if (Object.keys(declared.session).length > 0) {
+      if (Object.keys(declared.session).length > 0 && nextSession !== recordedSession) {
         await claude.store.set(`${transcriptsKey}${nextSession}`, transcript);
+        recordedSession = nextSession;
         forgetEndedSessions(nextSession).catch((error) => report({ id: "state:sessions", message: "Could not forget the session values of ended sessions", error }));
       }
       if (nextSession === sessionId)
@@ -3562,787 +4281,6 @@ function isPlainObject(value) {
   return prototype === Object.prototype || prototype === null;
 }
 
-// node_modules/@cmodjs/core/runtime/conversations.js
-var relayKinds = new Set(["act", "goal", "taskEnd"]);
-var forkKeys = new Set(["fork", "isBackground", "at", "source"]);
-
-// node_modules/@cmodjs/core/runtime/announce.js
-var announcementMs = 1e4;
-async function announcementOf(claude, plugin, added, openSettings) {
-  const manifest = jsonOf(await claude.fs.read(`${plugin.root}/.claude-plugin/plugin.json`).catch(ifMissing(undefined)));
-  const { program, hotkeys } = plugin.steps;
-  const rules = (await claude.fs.list(`${plugin.root}/rules`).catch(ifMissing([]))).filter((entry) => entry.kind === "file" && entry.name.endsWith(".md")).map((entry) => entry.name.slice(0, -".md".length)).toSorted();
-  const lines = [
-    isObject(manifest) && typeof manifest["description"] === "string" ? manifest["description"] : undefined,
-    added.length > 0 ? `Adds ${listed(added)}.` : undefined,
-    rules.length > 0 ? `Adds ${rules.length} ${rules.length === 1 ? "rule" : "rules"}: ${listed(rules)}.` : undefined,
-    program === undefined ? undefined : `Installed the ${program} program.`,
-    ...Object.values(hotkeys ?? {}).flatMap(({ title, default: combo }) => combo === undefined ? [] : [`Binds ${combo} to ${title}.`])
-  ].filter((line) => line !== undefined);
-  return { message: "Installed", ...lines.length === 0 ? {} : { description: lines.join(`
-`) }, action: { label: "Settings", onClick: () => openSettings() } };
-}
-function jsonOf(text) {
-  try {
-    return text === undefined ? undefined : JSON.parse(text);
-  } catch (error) {
-    if (error instanceof SyntaxError)
-      return;
-    throw error;
-  }
-}
-
-// node_modules/@cmodjs/core/runtime/bound.js
-var current;
-var chains;
-function bind(imports) {
-  current = imports;
-  chains?.enter(imports);
-}
-function bound() {
-  const imports = chains?.get() ?? current;
-  if (imports === undefined)
-    throw new Error("A mod's imports work once its setup runs. Call them from setup or from a hook, never at the top of a module.");
-  return imports;
-}
-
-// node_modules/@cmodjs/core/runtime/engine.js
-var engines = new WeakMap;
-function keepEngine(mod, engine) {
-  engines.set(mod, engine);
-}
-function engineOf(mod) {
-  const engine = engines.get(mod);
-  if (engine === undefined)
-    throw new Error("This mod has not started, so it reaches no Claude Code calls yet.");
-  return engine;
-}
-
-// node_modules/@cmodjs/core/runtime/programs.js
-function lastLineOf(text) {
-  const trimmed = text.trim();
-  return trimmed === "" ? undefined : trimmed.slice(trimmed.lastIndexOf(`
-`) + 1).trim();
-}
-function cmodError(stderr, command) {
-  const line = lastLineOf(stderr) ?? "";
-  const prefix = `cmod ${command}: `;
-  return line.startsWith(prefix) ? line.slice(prefix.length) : line;
-}
-async function readLines(stream, onLine) {
-  let pending = "";
-  let lastError = "";
-  let piece = await stream.next();
-  while (piece.done !== true) {
-    if (piece.value.stream === "stderr") {
-      lastError = lastLineOf(piece.value.text) ?? lastError;
-    } else {
-      const lines = `${pending}${piece.value.text}`.split(`
-`);
-      pending = lines.pop() ?? "";
-      for (const text of lines)
-        onLine(text);
-    }
-    piece = await stream.next();
-  }
-  if (pending !== "")
-    onLine(pending);
-  return { code: piece.value.code, signal: piece.value.signal, lastError };
-}
-var stopSignals = ["SIGTERM", "SIGHUP", "SIGINT"];
-function stoppedBy(signal) {
-  return `was stopped by ${signal}.`;
-}
-function isStoppedFromOutside(error) {
-  const message = messageOf(error);
-  return stopSignals.some((signal) => message.endsWith(stoppedBy(signal)));
-}
-function spawnCmod(claude, args, session, env = {}) {
-  return claude.process.spawn({ argv: ["cmod", ...args], env: { ...env, CLAUDE_CODE_SESSION_ID: session } });
-}
-async function isHeld(claude, lock, staleMs) {
-  const now = await claude.clock.now();
-  const holders = await claude.fs.list(lock).catch(ifMissing([]));
-  const touched = await Promise.all(holders.map(async ({ name }) => (await claude.fs.stat(`${lock}/${name}`).catch(ifMissing(undefined)))?.mtimeMs ?? 0));
-  return touched.some((at) => now - at < staleMs);
-}
-async function cmodStore(claude) {
-  return storeFolder({ HOME: await claude.env.home(), XDG_DATA_HOME: await claude.env.dataHome() });
-}
-async function newestCmodVersion(claude) {
-  const store = await cmodStore(claude);
-  return readCmodVersion({
-    list: async (folder) => (await claude.fs.list(folder).catch(ifMissing([]))).map((entry) => entry.name),
-    exists: async (path) => await claude.fs.stat(path).catch(ifMissing(undefined)) !== undefined
-  }, store);
-}
-async function runCmod(claude, args, session) {
-  const lines = [];
-  const { code, signal, lastError } = await readLines(spawnCmod(claude, args, session), (line) => void lines.push(line));
-  const command = `cmod ${args.slice(0, 2).join(" ")}`;
-  if (signal !== null)
-    throw new Error(`${command} ${stoppedBy(signal)}`);
-  if (code !== 0)
-    throw new Error(cmodError(lastError, args[0]) || `${command} ${formatExit(code, "")}.`);
-  return lines.join(`
-`);
-}
-function spawnedAfter(ready, spawn) {
-  let resolve = () => {
-    return;
-  };
-  let reject = () => {
-    return;
-  };
-  const result = new Promise((resolved, rejected) => {
-    resolve = resolved;
-    reject = rejected;
-  });
-  result.catch(() => {
-    return;
-  });
-  const stream = async function* () {
-    try {
-      await ready;
-      const ended = yield* spawn();
-      resolve(ended);
-      return ended;
-    } finally {
-      reject(new Error("cmod: the stream closed before the program ended."));
-    }
-  }();
-  return Object.assign(stream, { result });
-}
-function locatingPrograms(claude) {
-  let folder;
-  let names = new Set;
-  let downloading;
-  const located = (argv) => {
-    const [name, ...rest] = argv;
-    return folder !== undefined && name !== undefined && (name === "cmod" || names.has(name)) ? [`${folder}/${name}`, ...rest] : argv;
-  };
-  const waiting = (argv) => argv[0] === "cmod" ? downloading : undefined;
-  return {
-    claude: {
-      ...claude,
-      process: {
-        run: (argv, init) => {
-          const ready = waiting(argv);
-          return ready === undefined ? claude.process.run(located(argv), init) : ready.then(() => claude.process.run(located(argv), init));
-        },
-        spawn: (request) => {
-          const ready = waiting(request.argv);
-          const spawn = () => claude.process.spawn({ ...request, argv: located(request.argv) });
-          return ready === undefined ? spawn() : spawnedAfter(ready, spawn);
-        },
-        hookEnv: () => claude.process.hookEnv()
-      }
-    },
-    waitFor(download) {
-      const current = download.then(() => {
-        if (downloading === current)
-          downloading = undefined;
-      });
-      current.catch(() => {
-        return;
-      });
-      downloading = current;
-    },
-    async refresh() {
-      const programs = `${await cmodStore(claude)}/programs`;
-      names = new Set((await claude.fs.list(programs).catch(ifMissing([]))).map((entry) => entry.name));
-      folder = programs;
-    }
-  };
-}
-
-// node_modules/@cmodjs/core/runtime/listing.js
-var watchedKinds = ["agents"];
-var globOf = { agents: "**/*.md", skills: "*/SKILL.md" };
-var nameOf = (kind, { path, name }) => {
-  if (name !== undefined)
-    return name;
-  const parts = path.split("/");
-  return kind === "agents" ? (parts.at(-1) ?? "").replace(/\.md$/, "") : parts.at(-2) ?? "";
-};
-function createListing({ claude, files, places, watches, run, report }) {
-  const listeners = { tools: new Set, agents: new Set, skills: new Set };
-  const watching = {};
-  const watchQueue = {};
-  const pending = new Set;
-  const developedRoots = async () => {
-    const listed = await claude.fs.read(developmentPath(await cmodStore(claude), await claude.session.id())).catch(ifMissing(undefined));
-    const { pluginDirs } = listed === undefined ? {} : JSON.parse(listed);
-    const folders = Array.isArray(pluginDirs) ? pluginDirs.filter((folder) => typeof folder === "string") : [];
-    return Promise.all(folders.map(async (folder) => [JSON.parse(await claude.fs.read(`${folder}/.claude-plugin/plugin.json`)).name, folder]));
-  };
-  const pluginRoots = async () => {
-    const roots = new Map([[claude.plugin.name, claude.plugin.root], ...await developedRoots()]);
-    if (places.configRoot === undefined)
-      return roots;
-    const text = await claude.fs.read(`${places.configRoot}/plugins/installed_plugins.json`).catch(ifMissing(""));
-    const installed = text === "" ? {} : JSON.parse(text);
-    for (const [id, copies] of Object.entries(installed.plugins ?? {})) {
-      const name = id.replace(/@[^@]*$/, "");
-      const copy = copies[0];
-      if (!roots.has(name) && copy !== undefined)
-        roots.set(name, copy.installPath);
-    }
-    return roots;
-  };
-  const foldersOf = async (kind) => [
-    ...places.configRoot === undefined ? [] : [{ source: "userSettings", folder: `${places.configRoot}/${kind}` }],
-    { source: "projectSettings", folder: `${places.projectRoot()}/.claude/${kind}` },
-    ...[...await pluginRoots()].map(([plugin, root]) => ({ source: "plugin", plugin, folder: `${root}/${kind}` }))
-  ];
-  const defined = async (kind) => {
-    const folders = await foldersOf(kind);
-    const found = await files.find(folders.map(({ folder }) => `${folder}/${globOf[kind]}`));
-    return (source, plugin, name) => {
-      const scope = folders.find((each) => each.source === source && each.plugin === plugin);
-      return scope === undefined ? undefined : found.find((match) => match.path.startsWith(`${scope.folder}/`) && nameOf(kind, match) === name);
-    };
-  };
-  const usage = async () => (await claude.session.usage({ breakdown: "summary" })).context.breakdown;
-  const notify = (kind) => {
-    if (pending.has(kind))
-      return;
-    pending.add(kind);
-    claude.clock.after(0, () => {
-      pending.delete(kind);
-      for (const listener of listeners[kind]) {
-        Promise.resolve().then(() => run(listener)).catch((error) => report({ id: `${kind}:onChange`, message: `The ${kind}.onChange listener failed`, error }));
-      }
-    });
-  };
-  const watchFolders = (kind) => {
-    watchQueue[kind] = (watchQueue[kind] ?? Promise.resolve()).then(async () => {
-      watching[kind]?.remove();
-      watching[kind] = undefined;
-      if (listeners[kind].size === 0)
-        return;
-      const folders = await foldersOf(kind);
-      if (listeners[kind].size > 0)
-        watching[kind] = watches.add(folders.map(({ folder }) => `${folder}/${globOf[kind]}`), () => notify(kind));
-    }).catch((error) => report({ id: `${kind}:onChange`, message: `Could not watch the ${kind} files`, error }));
-  };
-  const subscribe = (kind, listener) => {
-    listeners[kind].add(listener);
-    if (kind === "agents" && listeners[kind].size === 1)
-      watchFolders(kind);
-    return {
-      remove() {
-        listeners[kind].delete(listener);
-        if (kind === "agents" && listeners[kind].size === 0)
-          watchFolders(kind);
-      }
-    };
-  };
-  return {
-    tools: {
-      list: async () => (await claude.tool.list()).map(({ name, description, inputSchema }) => ({ name, description, ...inputSchema === undefined ? {} : { inputSchema } })),
-      onChange: (listener) => subscribe("tools", listener)
-    },
-    agents: {
-      async list() {
-        const [breakdown, find] = await Promise.all([usage(), defined("agents")]);
-        return (breakdown?.agents ?? []).map(({ agentType, source }) => {
-          const colon = source === "plugin" ? agentType.indexOf(":") : -1;
-          const match = find(source, colon === -1 ? undefined : agentType.slice(0, colon), colon === -1 ? agentType : agentType.slice(colon + 1));
-          return {
-            name: agentType,
-            description: match?.description ?? "",
-            ...match === undefined ? {} : { path: match.path },
-            metadata: match?.metadata ?? {},
-            ...match?.error === undefined ? {} : { error: match.error }
-          };
-        });
-      },
-      onChange: (listener) => subscribe("agents", listener)
-    },
-    skills: {
-      async list() {
-        const [breakdown, find] = await Promise.all([usage(), defined("skills")]);
-        return (breakdown?.skills?.skillFrontmatter ?? []).flatMap(({ name, source, pluginName }) => {
-          const match = find(source, pluginName, pluginName !== undefined && name.startsWith(`${pluginName}:`) ? name.slice(pluginName.length + 1) : name);
-          if (match === undefined)
-            return [];
-          return [{ name, description: match.description ?? "", path: match.path, metadata: match.metadata, ...match.error === undefined ? {} : { error: match.error } }];
-        });
-      },
-      onChange: (listener) => subscribe("skills", listener)
-    },
-    changed() {
-      for (const kind of watchedKinds)
-        if (listeners[kind].size > 0)
-          watchFolders(kind);
-      for (const kind of Object.keys(listeners))
-        if (listeners[kind].size > 0)
-          notify(kind);
-    }
-  };
-}
-
-// node_modules/@cmodjs/core/runtime/board.js
-function createModBoard({ served, session, isPersonActing }) {
-  const writer = async () => isPersonActing() ? null : await session();
-  const proof = ({ epoch, token }) => ({ epoch, token });
-  return {
-    upload: async ({ data, name, type }) => served().upload(await session(), { data: base64Of(data), name, ...type === undefined ? {} : { type } }),
-    download: async (id) => {
-      const { data, ...file } = await served().download(await session(), id);
-      return { ...file, data: bytesOf2(data) };
-    },
-    post: async (channel, input) => served().post(await writer(), channel, input),
-    reply: async (id, input) => served().reply(await writer(), id, input),
-    edit: async (id, text, options) => served().edit(await writer(), id, text, options),
-    label: async (id, change) => served().label(await writer(), id, change),
-    react: async (id, emoji, options) => served().react(await writer(), id, emoji, options),
-    schedule: async (target, input) => served().schedule(await session(), target, input),
-    schedules: async (query) => served().schedules(await session(), query),
-    cancelSchedule: async (id) => served().cancelSchedule(await session(), id),
-    pauseSchedule: async (id) => served().pauseSchedule(await session(), id),
-    resumeSchedule: async (id) => served().resumeSchedule(await session(), id),
-    thread: async (id, range) => served().thread(await session(), id, range),
-    threads: async (query) => served().threads(await session(), query),
-    tasks: {
-      create: async (target, input) => served().tasksCreate(await session(), target, input),
-      list: async (query) => served().tasksList(await session(), query),
-      claim: async (target, options) => served().tasksClaim(await session(), target, options),
-      renew: async (claim, lease) => served().tasksRenew(await session(), claim.task.id, proof(claim), lease),
-      complete: async (claim, result) => served().tasksComplete(await session(), claim.task.id, proof(claim), result),
-      fail: async (claim, reason) => served().tasksFail(await session(), claim.task.id, proof(claim), reason),
-      block: async (target, reason, options) => typeof target === "string" ? served().tasksBlock(await session(), target, reason, options) : served().tasksBlock(await session(), target.task.id, reason, { ...options, proof: proof(target) }),
-      unblock: async (id) => served().tasksUnblock(await session(), id),
-      cancel: async (id, reason) => served().tasksCancel(await session(), id, reason),
-      assign: async (id, actor) => served().tasksAssign(await session(), id, actor)
-    },
-    inbox: {
-      items: async (query) => served().inboxItems(await session(), query),
-      mark: async (id, options) => served().inboxMark(await session(), id, options),
-      snooze: async (id, until) => served().inboxSnooze(await session(), id, until),
-      follow: async (target) => served().inboxFollow(await session(), target)
-    },
-    poll: async (query) => served().poll(await session(), query),
-    onEvent: (...args) => served().onEvent(...args),
-    beforePost: (...args) => {
-      const hasMatcher = typeof args[1] === "function";
-      const listener = hasMatcher ? args[1] : args[0];
-      const own = async (write, signal) => write.session === await session() ? listener(write, signal) : undefined;
-      return served().beforePost(...hasMatcher ? [args[0], own, args[2]] : [own, args[1]]);
-    }
-  };
-}
-function base64Of(bytes) {
-  let text = "";
-  for (let at = 0;at < bytes.length; at += 32768)
-    text += String.fromCharCode(...bytes.subarray(at, at + 32768));
-  return btoa(text);
-}
-function bytesOf2(base64) {
-  const text = atob(base64);
-  return Uint8Array.from(text, (character) => character.charCodeAt(0));
-}
-
-// node_modules/@cmodjs/core/runtime/metadata.js
-import { resolve as resolve5 } from "./cmod-vendor.js";
-var updateTries = 5;
-function resolvedPath(path, places) {
-  const configured = /^~\/\.claude(?=\/|$)/.exec(path);
-  if (configured !== null && places.configRoot !== undefined)
-    return resolve5(`${places.configRoot}${path.slice(configured[0].length)}`);
-  const prefix = homePrefix.exec(path)?.[0];
-  if (prefix !== undefined) {
-    if (places.home === undefined)
-      throw new Error(`${path} starts with ${prefix}, and HOME is not set. Start Claude Code with HOME set.`);
-    return resolve5(expandHome(path, places.home, places.configRoot));
-  }
-  return path.startsWith("/") ? resolve5(path) : resolve5(places.projectRoot(), path);
-}
-function createModFiles({ name, served, places, report }) {
-  const logged = new Set;
-  const ownOf = (metadata) => {
-    const own = metadata[name];
-    return isEntries(own) ? own : {};
-  };
-  return {
-    async find(glob) {
-      const patterns = (typeof glob === "string" ? [glob] : glob).map((pattern) => resolvedPath(pattern, places));
-      const found = await served().find([...patterns]);
-      return found.map(({ path, name: declared, description, body, metadata, data, error, errorLine }) => {
-        if (error !== undefined && errorLine !== undefined && !logged.has(error))
-          report({ id: `metadata:${path}`, message: `Skips the metadata of ${path}`, description: error });
-        if (error !== undefined)
-          logged.add(error);
-        return {
-          path,
-          ...declared === undefined ? {} : { name: declared },
-          ...description === undefined ? {} : { description },
-          ...body === undefined ? {} : { body },
-          metadata: ownOf(metadata),
-          data,
-          ...error === undefined ? {} : { error }
-        };
-      });
-    },
-    async read(path) {
-      const { metadata } = await served().read(resolvedPath(path, places)).catch((error) => {
-        throw new Error(`${name}: ${messageOf(error)}`, { cause: error });
-      });
-      return ownOf(metadata);
-    },
-    async update(path, change) {
-      const given = resolvedPath(path, places);
-      for (let tries = 1;tries <= updateTries; tries += 1) {
-        const { metadata, signature } = await served().read(given).catch((error) => {
-          throw new Error(`${name}: ${messageOf(error)}`, { cause: error });
-        });
-        const kept = metadata[name];
-        const next = change(kept === undefined ? undefined : structuredClone(kept));
-        if (JSON.stringify(next) === JSON.stringify(kept))
-          return;
-        const { isWritten } = await served().write(given, name, next === undefined ? null : JSON.parse(JSON.stringify(next)), signature);
-        if (isWritten)
-          return;
-      }
-      throw new Error(`${name}: ${given} changed ${updateTries} times while ${name} updated its metadata, so ${name} left it as it was.`);
-    }
-  };
-}
-function isEntries(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-// node_modules/@cmodjs/core/options.js
-var option = {
-  text: (field) => ({ ...field, type: "text" }),
-  secret: (field) => ({ ...field, type: "secret" }),
-  number: (field) => ({ ...field, type: "number" }),
-  toggle: (field) => ({ ...field, type: "toggle", default: field.default ?? false }),
-  choice: (choices, field) => ({ ...field, type: "choice", choices }),
-  folder: (field) => ({ ...field, type: "folder" }),
-  file: (field) => ({ ...field, type: "file" }),
-  list: (field) => ({ ...field, type: "list" })
-};
-var optionKey = /^[A-Za-z_]\w*$/;
-function checkOptions(name, options) {
-  for (const [key, declared] of Object.entries(options)) {
-    const at = `${name}: options.${key}`;
-    if (!optionKey.test(key))
-      throw new Error(`${at} is not an option name. Use letters, digits, and _, starting with a letter, as Claude Code passes each option on as CLAUDE_PLUGIN_OPTION_${key.toUpperCase()}.`);
-    if (declared.title.trim() === "")
-      throw new Error(`${at} needs a title, the label /config shows.`);
-    if (declared.type === "choice" && (declared.choices ?? []).length === 0)
-      throw new Error(`${at} is a choice with no choices. Give option.choice(['a', 'b'], { ... }).`);
-    if (declared.type === "choice" && declared.default !== undefined && !(declared.choices ?? []).includes(declared.default))
-      throw new Error(`${at} defaults to ${String(declared.default)}, which is not one of its choices: ${(declared.choices ?? []).join(", ")}.`);
-  }
-  return options;
-}
-function projectOptionsOf(name, declared, text) {
-  let file;
-  try {
-    file = JSON.parse(text);
-  } catch (error) {
-    return { values: {}, ignored: [`is not JSON (${messageOf(error)}). Fix the file; ${name} uses its other options until then.`] };
-  }
-  if (!isObject(file))
-    return { values: {}, ignored: ['is not a JSON object. Write one, such as { "branch": "main" }.'] };
-  const values = {};
-  const ignored = [];
-  for (const [key, value] of Object.entries(file)) {
-    const option = declared[key];
-    if (option === undefined)
-      ignored.push(`sets ${key}, which ${name} does not declare. ${Object.keys(declared).length === 0 ? "Remove it." : `Remove it, or use one of: ${Object.keys(declared).join(", ")}.`}`);
-    else if (option.type === "secret")
-      ignored.push(`sets ${key}, a secret, and a project file is committed for everyone to read. Remove it. ${secretFix}`);
-    else {
-      const misfit = fitsOption(option, value);
-      if (misfit === undefined)
-        values[key] = value;
-      else
-        ignored.push(`sets ${key} to ${JSON.stringify(value)}, and ${option.title} ${misfit}.`);
-    }
-  }
-  return { values, ignored };
-}
-function isUnset(value) {
-  return value === undefined || value === "" || Array.isArray(value) && value.length === 0;
-}
-function fitsOption(declared, value) {
-  const type = declared.type;
-  if (type === "toggle")
-    return typeof value === "boolean" ? undefined : "takes true or false";
-  if (type === "number") {
-    if (typeof value !== "number" || !Number.isFinite(value))
-      return "takes a number";
-    if (declared.min !== undefined && value < declared.min)
-      return `takes ${declared.min} or more`;
-    if (declared.max !== undefined && value > declared.max)
-      return `takes ${declared.max} or less`;
-    return;
-  }
-  if (type === "list")
-    return Array.isArray(value) && value.every((item) => typeof item === "string") ? undefined : "takes a list of text";
-  if (typeof value !== "string")
-    return "takes text";
-  if (type === "choice" && !(declared.choices ?? []).includes(value))
-    return `takes one of: ${(declared.choices ?? []).join(", ")}`;
-  return;
-}
-
-// node_modules/@cmodjs/core/ui/elements.js
-var tableFacts = new WeakMap;
-var plainTerminal = { hasNerdFont: false, theme: "dark" };
-var keyedDrawnIn;
-function drawnIn() {
-  return drawing?.drawnIn ?? keyedDrawnIn ?? plainTerminal;
-}
-var unbuilt = Symbol("an element built outside a render");
-var drawing;
-var lowerings = new Map;
-function hostComponent(name, canonical, lower) {
-  lowerings.set(name, lower);
-  return (props) => elementNamed(name, canonical(props));
-}
-function elementNamed(name, props) {
-  return drawing === undefined ? { [unbuilt]: { name, props } } : build(drawing, name, props);
-}
-function drawWith(table, draw, markdown) {
-  const outer = drawing;
-  const current = { table, markdown, drawnIn: tableFacts.get(table) ?? plainTerminal };
-  drawing = current;
-  try {
-    const drawn = built(current, draw());
-    return drawn === dropped ? build(current, "Box", {}) : drawn;
-  } finally {
-    drawing = outer;
-  }
-}
-function element(name) {
-  return (props) => elementNamed(name, props);
-}
-var dropped = Symbol("an element its app does not draw");
-function build(current, name, props) {
-  const lower = lowerings.get(name);
-  if (lower !== undefined)
-    return lower(props);
-  const { fallback, ...rest } = props;
-  const draw = current.table[name];
-  const isMarkdown = name === "Markdown" && current.markdown !== undefined;
-  if (draw === undefined && !isMarkdown)
-    return fallback === undefined || fallback === "drop" ? dropped : built(current, fallback);
-  const children = "children" in rest ? built(current, rest.children) : undefined;
-  const ready = "children" in rest ? { ...rest, children: children === dropped ? [] : children } : rest;
-  if (isMarkdown)
-    return current.markdown(ready);
-  return draw(ready);
-}
-function built(current, value) {
-  if (Array.isArray(value))
-    return value.map((child) => built(current, child)).filter((child) => child !== dropped);
-  if (typeof value !== "object" || value === null || !(unbuilt in value))
-    return value;
-  const { name, props } = value[unbuilt];
-  return build(current, name, props);
-}
-function drawnAs(facts, draw) {
-  const outerDrawnIn = keyedDrawnIn;
-  keyedDrawnIn = facts;
-  try {
-    return draw();
-  } finally {
-    keyedDrawnIn = outerDrawnIn;
-  }
-}
-function drawKeyed(keyPrefix, draw) {
-  const outer = drawing;
-  const outerDrawnIn = keyedDrawnIn;
-  keyedDrawnIn = outer?.drawnIn ?? keyedDrawnIn;
-  drawing = undefined;
-  try {
-    return keyed(draw(), keyPrefix);
-  } finally {
-    drawing = outer;
-    keyedDrawnIn = outerDrawnIn;
-  }
-}
-function keyed(value, keyPrefix) {
-  if (Array.isArray(value))
-    return value.map((each) => keyed(each, keyPrefix));
-  if (typeof value !== "object" || value === null || !(unbuilt in value))
-    return value;
-  const { name, props } = value[unbuilt];
-  const prefixed = Object.fromEntries(Object.entries(props).map(([field, each]) => [field, field === "key" && typeof each === "string" ? `${keyPrefix}${each}` : keyed(each, keyPrefix)]));
-  return { [unbuilt]: { name, props: prefixed } };
-}
-var elementKey = "$cmodElement";
-var handlerKey = "$cmodHandler";
-function elementData(value, numberOf) {
-  if (typeof value === "function")
-    return { [handlerKey]: numberOf(value) };
-  if (Array.isArray(value))
-    return value.map((each) => elementData(each, numberOf));
-  if (typeof value !== "object" || value === null)
-    return value;
-  if (unbuilt in value) {
-    const { name, props } = value[unbuilt];
-    if (name === "Client")
-      throw new Error("Client draws only in panes and styles.");
-    return { [elementKey]: name, props: elementData(props, numberOf) };
-  }
-  if (Object.getPrototypeOf(value) !== Object.prototype)
-    throw new Error("a widget draws only the elements of ui/elements.js and ui/components.js, text, numbers, and plain objects.");
-  return Object.fromEntries(Object.entries(value).map(([key, each]) => [key, elementData(each, numberOf)]));
-}
-function elementOf(data, keyPrefix, press) {
-  if (Array.isArray(data))
-    return data.map((each) => elementOf(each, keyPrefix, press));
-  if (typeof data !== "object" || data === null)
-    return data;
-  const fields = data;
-  if (typeof fields[handlerKey] === "number") {
-    const handler = fields[handlerKey];
-    return (...args) => press(handler, JSON.parse(JSON.stringify(args)));
-  }
-  const name = fields[elementKey];
-  if (name === undefined)
-    return Object.fromEntries(Object.entries(fields).map(([key, each]) => [key, elementOf(each, keyPrefix, press)]));
-  if (typeof name !== "string" || !(Object.hasOwn(constructors, name) || lowerings.has(name)))
-    throw new Error(`a widget drew ${String(name)}, which is not an element of ui/elements.js or ui/components.js.`);
-  const props = elementOf(fields["props"], keyPrefix, press);
-  const keyed = typeof props["key"] === "string" ? { ...props, key: `${keyPrefix}${props["key"]}` } : props;
-  return Object.hasOwn(constructors, name) ? constructors[name](keyed) : elementNamed(name, keyed);
-}
-var focusable = new Set(["Button", "Input", "Select"]);
-function drawsFocusable(data, key) {
-  if (typeof data !== "object" || data === null)
-    return false;
-  if (Array.isArray(data))
-    return data.some((each) => drawsFocusable(each, key));
-  const fields = data;
-  const props = fields["props"];
-  if (focusable.has(fields[elementKey]) && props?.["key"] === key)
-    return true;
-  return Object.values(fields).some((each) => drawsFocusable(each, key));
-}
-var claudeCodeKinds = {
-  terminal: ["Box", "Text", "Button", "Input", "Select", "Link", "Code", "Markdown", "Progress", "Client", "Raster", "Image"],
-  desktop: ["Box", "Text", "Button", "Input", "Select", "Svg", "Link", "Code", "Markdown", "Progress", "Client", "Shader", "Image"],
-  mobile: ["Box", "Text", "Button", "Input", "Select", "Svg", "Link", "Code", "Markdown", "Progress", "Shader", "Image"],
-  vscode: ["Box", "Text", "Button", "Input", "Select", "Svg", "Link", "Code", "Markdown", "Progress", "Image"]
-};
-var claudeCodeHotkeys = /^[0-9a-z!-/:-@[-`{-~]$/;
-function forClaudeCode(given, surface, open, facts = {}) {
-  const kinds = claudeCodeKinds[surface];
-  const table = Object.fromEntries(Object.entries(given).filter(([kind]) => kinds.includes(kind)));
-  const { Button: button, Link: link, Image: image, Svg: svg, Raster: raster } = table;
-  const opening = (draw) => (given) => {
-    const { hotkey, ...unkeyed } = given;
-    const props = typeof hotkey === "string" && claudeCodeHotkeys.test(hotkey) ? given : unkeyed;
-    const { href, ...rest } = props;
-    if (typeof href !== "string")
-      return draw(props);
-    const { label, children } = rest;
-    const hasChildren = children !== undefined && !(Array.isArray(children) && children.length === 0);
-    if (surface !== "terminal" && href.startsWith("https:") && link !== undefined)
-      return link({ href, ...typeof label === "string" ? { label } : {}, ...hasChildren ? { children } : {} });
-    return draw({ ...rest, onPress: (press) => open(href, press) });
-  };
-  const named = (draw) => ({ label, ...rest }) => draw({ alt: label, ...rest });
-  const resolved = {
-    ...table,
-    ...button === undefined ? {} : { Button: opening(button) },
-    ...image === undefined ? {} : { Image: named(image) },
-    ...svg === undefined ? {} : { Svg: named(svg) },
-    ...raster === undefined ? {} : { Raster: ({ label, ...rest }) => raster(rest) }
-  };
-  tableFacts.set(resolved, surface === "terminal" ? { ...plainTerminal, ...facts } : plainTerminal);
-  return resolved;
-}
-var Box = element("Box");
-var Text = element("Text");
-var Button = element("Button");
-var Link = element("Link");
-var Code = element("Code");
-var Markdown = element("Markdown");
-var Input = element("Input");
-var Select = element("Select");
-var Image = element("Image");
-var Svg = element("Svg");
-var Raster = element("Raster");
-var Client = element("Client");
-var constructors = { Box, Text, Button, Link, Code, Markdown, Input, Select, Image, Svg, Raster };
-
-// node_modules/@cmodjs/core/runtime/buttons.js
-function filledButton({ key, label, hotkey, variant = "secondary", onPress }) {
-  const isPrimary = variant === "primary";
-  return Button({
-    plain: true,
-    key,
-    label,
-    variant,
-    ...hotkey === undefined ? {} : { hotkey },
-    onPress,
-    children: Text({ backgroundColor: isPrimary ? "claude" : "userMessageBackground", color: isPrimary ? "inverseText" : "text", bold: isPrimary, children: ` ${label} ` })
-  });
-}
-
-// node_modules/@cmodjs/core/ui/areas.js
-var Working = "working";
-var TurnEnd2 = "turnEnd";
-
-// node_modules/@cmodjs/core/ui/resources.js
-function resourceHost(uri) {
-  return /^ui:\/\/([^/]+)\//.exec(uri)?.[1];
-}
-
-// node_modules/@cmodjs/core/ui/panes.js
-var partId = /^[A-Za-z0-9_-]{1,64}$/;
-var sizeKeys = ["columns", "rows"];
-function checkPart(name, kind, id, title, takenBy) {
-  if (!partId.test(id))
-    throw new Error(`${name}: "${id}" is not a ${kind} id. Use 1 to 64 letters, digits, "_", or "-".`);
-  if (title.trim() === "")
-    throw new Error(`${name}: the ${kind} "${id}" needs a title, the label its tab shows.`);
-  if (takenBy !== undefined)
-    throw new Error(`${name}: the ${takenBy} "${id}" is already added. Give the ${kind} another id.`);
-}
-function checkPane(name, pane, takenBy) {
-  checkPart(name, "pane", pane.id, pane.title, takenBy);
-  for (const key of sizeKeys) {
-    const size = pane[key];
-    if (typeof size !== "function" && size !== undefined && (!Number.isInteger(size) || size <= 0))
-      throw new Error(`${name}: the pane "${pane.id}" has ${key} ${size}. Use a whole number above 0, or leave it out.`);
-  }
-}
-
-// node_modules/@cmodjs/core/ui/styles.js
-var ToolGroup = "toolGroup";
-var ToolProgress = "toolProgress";
-var CommandOutput = "commandOutput";
-var AskUserQuestion = "askUserQuestion";
-var components = {
-  prompt: "UserMessage",
-  reply: "AssistantMessage",
-  toolCall: "ToolUse",
-  toolResult: "ToolResult",
-  notice: "InfoNotice",
-  [ToolGroup]: "ToolGroup",
-  [ToolProgress]: "ToolProgress",
-  [CommandOutput]: "CommandOutput",
-  [AskUserQuestion]: "AskUserQuestion",
-  [Working]: "Spinner",
-  [TurnEnd2]: "TurnDuration"
-};
-var modComponents = ["AbovePrompt", "Pane", ...new Set(Object.values(components))];
-function componentOf(kind) {
-  return typeof kind === "string" && Object.hasOwn(components, kind) ? components[kind] : undefined;
-}
-function nameOf2(kind) {
-  return typeof kind === "string" ? `${kind.charAt(0).toUpperCase()}${kind.slice(1)}` : kind.name;
-}
-
 // node_modules/@cmodjs/core/runtime/ui.js
 var partMethods = {
   list: "cmod:parts",
@@ -4389,7 +4327,7 @@ function paneSize(pane, state) {
   }
   return size;
 }
-function times(count) {
+function times2(count) {
   return count === 1 ? "1 time" : `${count} times`;
 }
 function pieceProps(props, given, isFirst) {
@@ -4447,7 +4385,7 @@ async function drawComponent(table, draw, drawDefault, markdown, source) {
     return { failure: threw(error) };
   }
   if (used !== pieces.length)
-    return { failure: `used Default ${times(pieces.length)}, then ${times(used)}, so Claude Code draws its own. A render must draw the same for the same props.` };
+    return { failure: `used Default ${times2(pieces.length)}, then ${times2(used)}, so Claude Code draws its own. A render must draw the same for the same props.` };
   return { drawing: second, isClaudesRow: whole >= 0 };
 }
 function drawPieces(pieces, place) {
@@ -5115,7 +5053,7 @@ function createUi({ name, claude, router, report, announce, mod, borrowed, nextD
     const widget = widgets.get(id);
     if (widget === undefined || !widget.areas.includes(given.area))
       return null;
-    const context = given.area === TurnEnd2 && turn !== undefined ? { ...given, turn } : given;
+    const context = given.area === TurnEnd && turn !== undefined ? { ...given, turn } : given;
     return drawPart(`widget:${id}`, `${widget.title} widget`, input, () => widget.render(mod(), context));
   };
   const press = async ({ draw: drawn, handler, args }, caller) => {
@@ -6996,6 +6934,8 @@ ${String(asked.input.session)}`, asked);
     if (event === "cmod.call" && call.to === definition.name && mod !== undefined) {
       if (call.method === pendingStepsMethod)
         return { value: await pendingSteps(mod) };
+      if (call.method === hookTimesMethod)
+        return { value: hookTimes() };
       if (call.method === finishStepsMethod) {
         const active = mod;
         const opened = await installer.collect(() => Promise.race([runSteps(active).catch((error) => void toastFailure({ id: "cmod:steps", message: "Could not finish the setup", error, isCritical: true })), installer.shown()]));
@@ -7700,10 +7640,160 @@ function progressOf({ done, total, label }) {
   return Box({ gap: 2, children: [Progress({ value: total > 0 ? done / total * 100 : 0 }), Text({ dimColor: true, wrap: "truncate-end", children: label })] });
 }
 
-// node_modules/@cmodjs/core/register.js
-var lifecycle;
-var permissionCheck;
-var registered;
+// node_modules/@cmodjs/core/harness.js
+var harnessEvents = {
+  sessionStart: ["session.start", "classic.SessionStart", "classic.Setup"],
+  sessionEnd: ["session.end", "classic.SessionEnd"],
+  compact: ["session.compact", "classic.PreCompact", "classic.PostCompact"],
+  messageAppend: ["session.append"],
+  mail: ["session.receive"],
+  measure: ["session.measure"],
+  prompt: ["prompt.submit", "classic.UserPromptSubmit"],
+  promptContext: ["prompt.context"],
+  promptAttachment: ["prompt.attachment"],
+  promptExpansion: ["classic.UserPromptExpansion", "skill.prompt"],
+  turnStart: ["turn.start"],
+  turnEnd: ["turn.complete", "classic.Stop", "classic.StopFailure"],
+  toolOffer: ["tool.list", "tool.offer"],
+  toolCall: ["tool.call"],
+  toolResult: ["classic.PostToolUse", "classic.PostToolUseFailure", "classic.PostToolBatch"],
+  permission: ["tool.check", "classic.PermissionRequest", "classic.PermissionDenied"],
+  agentOffer: ["agent.offer"],
+  subagentStart: ["agent.spawn", "classic.SubagentStart"],
+  subagentEnd: ["classic.SubagentStop", "classic.TeammateIdle"],
+  todoCreate: ["classic.TaskCreated"],
+  todoComplete: ["classic.TaskCompleted"],
+  command: ["command.describe", "command.run"],
+  modelChange: ["classic.PreModelSwitch", "classic.PostModelSwitch"],
+  configChange: ["classic.ConfigChange"],
+  directoryAdd: ["classic.DirectoryAdded"],
+  instructionsLoad: ["classic.InstructionsLoaded"],
+  worktree: ["classic.WorktreeCreate", "classic.WorktreeRemove"],
+  notification: ["classic.Notification"],
+  elicitation: ["classic.Elicitation", "classic.ElicitationResult"],
+  call: ["cmod.call"]
+};
+function harnessEventOf(variant) {
+  const found = Object.entries(harnessEvents).find(([, variants]) => variants.includes(variant));
+  return found?.[0] ?? "client";
+}
+var withCaller = (input, next) => ({ ...input, caller: next.origin?.plugin ?? "" });
+var withoutCaller = (next) => (passed) => next(Object.fromEntries(Object.entries(passed).filter(([key]) => key !== "caller")));
+function createModRuntime(session, definition, ui, parts = {}) {
+  const modSession = { ...session, ui };
+  const lifecycle = createLifecycle(definition, parts.permissionRoutes ?? (() => {
+    return;
+  }), parts.options ?? {}, true, parts.serve);
+  const hotkeyCommands = new Set(Object.keys(definition.hotkeys ?? {}).map((hotkey) => hotkeyCommand(definition.name, hotkey)));
+  const handle = (variant, input, next) => {
+    const pass = (passed) => next(passed);
+    if (variant === "session.start")
+      return settledAfterAbort(Promise.all([lifecycle.start(modSession, readPlugin), pass(input)]), next.signal).then(([, answer]) => answer);
+    if (variant === "cmod.call")
+      return lifecycle.route(variant, withCaller(input, next), withoutCaller(next), next.signal);
+    if (variant === "command.describe" && hotkeyCommands.has(input.command))
+      return pass(input).then((answer) => ({ ...answer, isHidden: true }));
+    return lifecycle.route(variant, input, pass, next.signal);
+  };
+  const failed = (variant, input, next) => {
+    const pass = (passed) => next(passed);
+    if (variant === "cmod.call")
+      return lifecycle.caught(variant, withCaller(input, next), withoutCaller(next), next);
+    if (variant === "command.describe")
+      return hotkeyCommands.has(input.command) ? pass(input).then((answer) => ({ ...answer, isHidden: true })) : pass(input);
+    return lifecycle.caught(variant, input, pass, next);
+  };
+  const handler = Object.assign(handle, { failed });
+  const names = [...Object.keys(harnessEvents), "client"];
+  return Object.fromEntries(names.map((name) => [name, handler]));
+}
+
+// node_modules/@cmodjs/core/runtime/conversations.js
+import { resolve as resolve5 } from "./cmod-vendor.js";
+
+// node_modules/@cmodjs/core/runtime/device.js
+var cmodAppId = "1fd8a8ee972047c4a89640fd51048522";
+var sha256Block = 64;
+var systems = { Darwin: "darwin", Linux: "linux" };
+var machines = { arm64: "arm64", aarch64: "arm64", x86_64: "x64", amd64: "x64" };
+var platformUuid = /"IOPlatformUUID" = "([0-9A-Fa-f-]{36})"/;
+var machineId = /^[0-9a-f]{32}$/;
+var machineIdFiles = ["/etc/machine-id", "/var/lib/dbus/machine-id"];
+
+class MissingMachineId extends Error {
+}
+async function readDevice(claude, store) {
+  const text = await claude.fs.read(devicePath(store)).catch(ifMissing(undefined));
+  return (text === undefined ? undefined : storedDevice(text)) ?? measureDevice(claude);
+}
+function storedDevice(text) {
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    if (error instanceof SyntaxError)
+      return;
+    throw error;
+  }
+  if (!isObject(value))
+    return;
+  const { id, name, os, arch } = value;
+  const isDevice = typeof id === "string" && machineId.test(id) && typeof name === "string" && Object.values(systems).includes(os) && Object.values(machines).includes(arch);
+  return isDevice ? { id: DeviceId.parse(id), name, os, arch } : undefined;
+}
+async function measureDevice(claude) {
+  const output = async (argv) => {
+    const { exitCode, stdout, stderr } = await claude.process.run(argv);
+    if (exitCode !== 0)
+      throw new Error(`cmod could not read this computer: ${argv.join(" ")} ${formatExit(exitCode, stderr)}`);
+    return stdout.trim();
+  };
+  const [system = "", node = "", machine = ""] = (await output(["uname", "-snm"])).split(/\s+/);
+  const os = systems[system];
+  const arch = machines[machine];
+  if (os === undefined)
+    throw new Error(`cmod reads the device of macOS and Linux, and this computer runs ${system}.`);
+  if (arch === undefined)
+    throw new Error(`cmod reads the device of arm64 and x64 computers, and this one is ${machine}.`);
+  if (os === "linux")
+    return { id: DeviceId.parse(await appSpecific(await linuxMachineId(claude.fs))), name: node, os, arch };
+  const [platform, name] = await Promise.all([output(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]), output(["scutil", "--get", "LocalHostName"])]);
+  const uuid = platformUuid.exec(platform)?.[1];
+  if (uuid === undefined)
+    throw new Error("cmod could not read this computer: ioreg -rd1 -c IOPlatformExpertDevice names no IOPlatformUUID.");
+  return { id: DeviceId.parse(await appSpecific(uuid.replaceAll("-", "").toLowerCase())), name, os, arch };
+}
+async function linuxMachineId(fs) {
+  for (const path of machineIdFiles) {
+    const id = (await fs.read(path).catch(ifMissing(""))).trim();
+    if (machineId.test(id))
+      return id;
+  }
+  throw new MissingMachineId(`cmod could not read this computer: neither ${machineIdFiles.join(" nor ")} holds a machine id.`);
+}
+async function appSpecific(machine) {
+  if (!machineId.test(machine))
+    throw new Error("cmod could not read this computer: its machine id is not 32 hex digits.");
+  const id = (await hmacSha256(bytesOf2(machine), bytesOf2(cmodAppId))).slice(0, 16);
+  id[6] = (id[6] ?? 0) & 15 | 64;
+  id[8] = (id[8] ?? 0) & 63 | 128;
+  return [...id].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+async function hmacSha256(key, message) {
+  const sha256 = async (...parts) => new Uint8Array(await crypto.subtle.digest("SHA-256", Uint8Array.from(parts.flatMap((part) => [...part]))));
+  const padded = new Uint8Array(sha256Block);
+  padded.set(key);
+  return sha256(padded.map((byte) => byte ^ 92), await sha256(padded.map((byte) => byte ^ 54), message));
+}
+function bytesOf2(hex) {
+  return Uint8Array.from(hex.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));
+}
+
+// node_modules/@cmodjs/core/runtime/conversations.js
+var relayKinds = new Set(["act", "goal", "taskEnd"]);
+var forkKeys = new Set(["fork", "isBackground", "at", "source"]);
+
+// node_modules/@cmodjs/core/claude-code/session.js
 var lockedRetryMs = [100, 300, 600];
 var timers2 = globalThis;
 async function whenUnlocked(write) {
@@ -7718,24 +7808,46 @@ async function whenUnlocked(write) {
   }
   return write();
 }
-async function startMod($, eventInput, passOn) {
-  const claude = {
-    plugin: { name: $.plugin.name, root: $.plugin.root },
-    ui: {
-      log: (text, options) => $.ui.log(text, options),
-      warn: (_id, text) => $.ui.log(text, { to: "debug" }),
-      notice: (toolUseId, text) => $.ui.notice(toolUseId, text),
-      toast: (text, options) => $.ui.toast(text, options),
-      invalidate: (event, loop) => loop === undefined ? $.ui.invalidate(event) : $.ui.invalidate(event, loop),
-      ask: (question, options) => $.ui.ask(question, options),
-      open: (pane) => $.ui.open(pane),
-      close: (pane) => $.ui.close(pane),
-      panes: () => $.ui.panes(),
-      scroll: (args) => $.ui.scroll(args),
-      copy: (args) => $.ui.copy(args),
-      focus: (args) => $.ui.focus(args),
-      resolve: (render) => $.ui.resolve(render)
+var nouns = ["plugin", "process", "fs", "http", "settings", "config", "store", "clock", "session", "prompt", "turn", "model", "command", "tool", "agent", "env", "device", "cmod"];
+function forwarded(read) {
+  return new Proxy({}, {
+    get: (_target, key) => {
+      const value = read()[key];
+      return typeof value === "function" ? value.bind(read()) : value;
     },
+    has: (_target, key) => (key in read()),
+    ownKeys: () => Reflect.ownKeys(read()),
+    getOwnPropertyDescriptor: (_target, key) => {
+      const described = Reflect.getOwnPropertyDescriptor(read(), key);
+      return described === undefined ? undefined : { ...described, configurable: true };
+    }
+  });
+}
+function claudeCodeSession() {
+  let current;
+  const table = () => {
+    if (current === undefined)
+      throw new Error("The mod has no Claude Code session until session.start.");
+    return current;
+  };
+  return {
+    session: Object.fromEntries(nouns.map((noun) => [noun, forwarded(() => table().session[noun])])),
+    ui: forwarded(() => table().ui),
+    bind(bound) {
+      current = bound;
+    }
+  };
+}
+
+// node_modules/@cmodjs/core/claude-code/register.js
+var runtime;
+var bound2;
+var permissionCheck;
+var registered;
+var handlerOf = (event) => runtime[harnessEventOf(event)];
+function claudeCodeOf($, isInteractive) {
+  const session = {
+    plugin: { name: $.plugin.name, root: $.plugin.root },
     process: {
       run: (argv, init) => $.process.run(argv, init),
       spawn: (request) => $.process.spawn(request),
@@ -7769,10 +7881,15 @@ async function startMod($, eventInput, passOn) {
       model: () => $.session.model(),
       usage: (args) => $.session.usage(args),
       surfaces: () => $.session.surfaces(),
-      isInteractive: async () => eventInput.isInteractive,
+      isInteractive: async () => isInteractive ?? true,
       version: async () => (await $.session.version()).version,
       info: () => $.session.info(),
-      messages: (args) => args === undefined ? $.session.messages() : $.session.messages(args),
+      messages: async (args) => {
+        const read = args === undefined ? await $.session.messages() : await $.session.messages(args);
+        if (!Array.isArray(read))
+          throw new Error(`Claude Code did not give the session's messages: ${String(read.deny)}`);
+        return read;
+      },
       append: (args) => $.session.append(args),
       send: (args) => $.session.send(args)
     },
@@ -7797,28 +7914,44 @@ async function startMod($, eventInput, passOn) {
       waylandDisplay: () => $.env.get("WAYLAND_DISPLAY"),
       terminal: async () => ({ program: await $.env.get("TERM_PROGRAM"), ghostty: await $.env.get("GHOSTTY_RESOURCES_DIR"), wezterm: await $.env.get("WEZTERM_EXECUTABLE"), kitty: await $.env.get("KITTY_WINDOW_ID") })
     },
-    device: { read: async () => readDevice(claude, await cmodStore(claude)) },
+    device: { read: async () => readDevice(session, await cmodStore({ ...session, ui })) },
     cmod: { call: (input) => $.cmod.call(input) }
   };
-  const [, answer] = await settledAfterAbort(Promise.all([lifecycle.start(claude, readPlugin), passOn(eventInput)]), passOn.signal);
-  return answer;
+  const ui = {
+    log: (text, options) => $.ui.log(text, options),
+    warn: (_id, text) => $.ui.log(text, { to: "debug" }),
+    notice: (toolUseId, text) => $.ui.notice(toolUseId, text),
+    toast: (text, options) => $.ui.toast(text, options),
+    invalidate: (event, loop) => loop === undefined ? $.ui.invalidate(event) : $.ui.invalidate(event, loop),
+    ask: (question, options) => $.ui.ask(question, options),
+    open: (pane) => $.ui.open(pane),
+    close: (pane) => $.ui.close(pane),
+    panes: () => $.ui.panes(),
+    scroll: (args) => $.ui.scroll(args),
+    copy: (args) => $.ui.copy(args),
+    focus: (args) => $.ui.focus(args),
+    resolve: (render) => $.ui.resolve(render)
+  };
+  return { session, ui };
+}
+function startMod($, eventInput, passOn) {
+  bound2.bind(claudeCodeOf($, eventInput.isInteractive));
+  return handlerOf("session.start")("session.start", eventInput, passOn);
 }
 function routeToMod(_$, eventInput, passOn) {
-  return lifecycle.route(passOn.event, eventInput, (passed) => passOn(passed), passOn.signal);
+  return recordHook(passOn.event, () => performance.now(), (timed) => handlerOf(passOn.event)(passOn.event, eventInput, timed(passOn)));
 }
 function routeFailure(_$, eventInput, passOn) {
-  return lifecycle.caught(passOn.event, eventInput, (passed) => passOn(passed), passOn);
-}
-var withCaller = (eventInput, next) => ({ ...eventInput, caller: next.origin.plugin });
-var withoutCaller = (next) => (passed) => next(Object.fromEntries(Object.entries(passed).filter(([key]) => key !== "caller")));
-async function hideHotkey(_$, eventInput, passOn) {
-  return { ...await passOn(eventInput), isHidden: true };
+  return handlerOf(passOn.event).failed(passOn.event, eventInput, passOn);
 }
 function routeCallToMod(_$, eventInput, passOn) {
-  return lifecycle.route("cmod.call", withCaller(eventInput, passOn), withoutCaller(passOn), passOn.signal);
+  return handlerOf(passOn.event)(passOn.event, eventInput, passOn);
 }
 function routeCallFailure(_$, eventInput, passOn) {
-  return lifecycle.caught("cmod.call", withCaller(eventInput, passOn), withoutCaller(passOn), passOn);
+  return handlerOf(passOn.event).failed(passOn.event, eventInput, passOn);
+}
+function hideHotkey(_$, eventInput, passOn) {
+  return handlerOf("command.describe")("command.describe", eventInput, passOn);
 }
 function registerMod(addHook, definition, options) {
   registerHooks(addHook, definition, options);
@@ -7827,7 +7960,8 @@ function registerMod(addHook, definition, options) {
 function registerHooks(addHook, definition, options, serve) {
   permissionCheck = undefined;
   registered = definition;
-  lifecycle = createLifecycle(definition, () => permissionCheck, options, true, serve);
+  bound2 = claudeCodeSession();
+  runtime = createModRuntime(bound2.session, definition, bound2.ui, { options, permissionRoutes: () => permissionCheck, ...serve === undefined ? {} : { serve } });
   addHook("session.start", startMod);
   addHook("classic.Setup", routeToMod).catch(routeFailure);
   addHook("classic.SessionStart", routeToMod).catch(routeFailure);
@@ -7875,7 +8009,6 @@ function registerHooks(addHook, definition, options, serve) {
     addHook("command.describe", { command: hotkeyCommands }, hideHotkey).catch(hideHotkey);
   }
 }
-
 // node_modules/@cmodjs/core/installer.js
 var stepId = /^[A-Za-z0-9_-]{1,64}$/;
 function checkSteps(name, steps) {
@@ -8424,7 +8557,7 @@ function resultOf2(value) {
   return JSON.stringify(value);
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-I4zf3Q/release/src/program.ts
+// ../../../../../tmp/cmod-publish-anyhost-658t4l/release/src/program.ts
 var READY_MS = 1e4;
 var FOLLOW_MS = 1000;
 var programs = new WeakMap;
@@ -8464,7 +8597,7 @@ async function askProgram(mod, path, body) {
   return read;
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-I4zf3Q/release/src/agents.ts
+// ../../../../../tmp/cmod-publish-anyhost-658t4l/release/src/agents.ts
 var AGENT = { type: "string", description: "The agent id, or its first 8 characters." };
 var WAKES = "An idle agent takes the message at once, works, and rests again on its own.";
 var STARTS_TURN = new Set(["", "idle"]);
@@ -8725,7 +8858,7 @@ function agentTools(mod) {
   ];
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-I4zf3Q/release/src/connect.tsx
+// ../../../../../tmp/cmod-publish-anyhost-658t4l/release/src/connect.tsx
 var CONNECT_WAIT_MS = 15000;
 var pause = (mod, ms) => new Promise((resolve) => void mod.after(ms, resolve));
 function follow(mod) {
@@ -8875,12 +9008,12 @@ function ConnectingView({ mod, connecting }) {
   }, connecting.error));
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-I4zf3Q/release/src/state.ts
+// ../../../../../tmp/cmod-publish-anyhost-658t4l/release/src/state.ts
 var initialState = {
   memory: { connecting: null, isFollowing: false, joined: null, joining: null, relayState: null, machines: null, isAdding: false, removing: null, problem: null }
 };
 
-// ../../../../../tmp/cmod-publish-anyhost-I4zf3Q/release/src/views/machines.tsx
+// ../../../../../tmp/cmod-publish-anyhost-658t4l/release/src/views/machines.tsx
 function momentOf(iso) {
   const at = new Date(iso);
   const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -9014,7 +9147,7 @@ function MachineList({ mod, machines, removing }) {
   }, "[Cancel]"))))));
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-I4zf3Q/release/src/mod.ts
+// ../../../../../tmp/cmod-publish-anyhost-658t4l/release/src/mod.ts
 var MACHINES_EVERY_MS = 1e4;
 var MOVING = new Set(["waiting", "uploading", "moving"]);
 var anyhost = defineMod({
@@ -9171,7 +9304,7 @@ var anyhost = defineMod({
   }
 });
 
-// ../../../../../tmp/cmod-publish-anyhost-I4zf3Q/release/hooks/register.ts
+// ../../../../../tmp/cmod-publish-anyhost-658t4l/release/hooks/register.ts
 function register(addHook, options) {
   registerMod(addHook, anyhost, options);
 }

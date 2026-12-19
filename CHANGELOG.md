@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.24.1] - 2026-12-19
+
+### Changed
+- anyhost runs on cmod's core 24.2.0, so cmod sessions read hooks shows how long anyhost's own hooks take in a session.
+
 ## [0.24.0] - 2026-12-19
 
 ### Changed
