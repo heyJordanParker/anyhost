@@ -128,7 +128,8 @@ export const LEFT_SCREEN_MS = Number(process.env['ANYHOST_LEFT_SCREEN_MS'] ?? 5 
 const iso = (ms: number): string => new Date(ms).toISOString()
 
 export function stateOf(shared: Shared, agent: AgentFacts, now = Date.now()): Placed {
-  const { archived, settled, snoozed, deleted } = { archived: shared.archived[agent.agent], settled: shared.settled[agent.agent], snoozed: shared.snoozed[agent.agent], deleted: shared.deleted[agent.agent] }
+  const markOf = <T extends { readonly at: string }>(marks: Readonly<Record<string, T>>): T | undefined => [marks[agent.agent], marks[agent.id]].reduce<T | undefined>((most, each) => (each === undefined || (most !== undefined && most.at >= each.at) ? most : each), undefined)
+  const { archived, settled, snoozed, deleted } = { archived: markOf(shared.archived), settled: markOf(shared.settled), snoozed: markOf(shared.snoozed), deleted: markOf(shared.deleted) }
   const purgedAt = shared.purged[agent.id] ?? shared.purgeAsked[agent.id]
   if (purgedAt !== undefined) return { state: 'purged', since: purgedAt, isAsking: false, changesAt: '' }
   if (deleted?.deleted === true) return { state: 'deleted', since: deleted.at, isAsking: false, changesAt: '' }

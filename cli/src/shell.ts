@@ -47,7 +47,8 @@ export type Shell = { readonly rows: readonly ShellRow[]; readonly olderSettled:
 const holderOf = (agent: Agent): string => agent.parent || (agent.instance ?? '')
 const isTop = (agent: Agent): boolean => holderOf(agent) === ''
 const isSettledTop = (agent: Agent): boolean => isTop(agent) && agent.state === 'settled'
-const isLiveChild = (agent: Agent): boolean => agent.state === 'working' || agent.state === 'inbox' || agent.status === 'working' || agent.status === 'waiting' || agent.background
+const isBranch = (agent: Agent): boolean => (agent.instance ?? '') !== '' && agent.instance !== agent.id
+const isLiveChild = (agent: Agent): boolean => agent.state === 'working' || agent.status === 'working' || agent.status === 'waiting' || agent.background
 const isGone = (agent: Agent): boolean => agent.state === 'archived' || agent.state === 'purged'
 const isCounted = (agent: Agent): boolean => agent.state !== 'purged' && agent.state !== 'deleted'
 
@@ -74,7 +75,7 @@ export function shellOf(agents: readonly Agent[], held: ReadonlySet<string>): Sh
   const counts = new Map<string, number>()
   for (const agent of agents) {
     if (kept.has(agent.id)) continue
-    if (!isTop(agent) && isCounted(agent)) resting.set(holderOf(agent), (resting.get(holderOf(agent)) ?? 0) + 1)
+    if (!isTop(agent) && !isBranch(agent) && isCounted(agent)) resting.set(holderOf(agent), (resting.get(holderOf(agent)) ?? 0) + 1)
     if (isOlder(agent)) counts.set(agent.repo, (counts.get(agent.repo) ?? 0) + 1)
   }
   return {

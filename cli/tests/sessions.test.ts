@@ -157,6 +157,16 @@ test("an agent's archive, settle, snooze and delete reach every branch cmod runs
   expect(byId('state')).toEqual(['archived', 'archived', 'settled', 'settled', 'snoozed', 'snoozed', 'deleted', 'deleted'])
 })
 
+test("an archive of one branch, as anyhost archive of a mail branch, archives that branch alone and leaves its agent where it was", async () => {
+  const marked = { at: hoursAgo(1) }
+  const agents = [recent, { ...recent, instance: idOf(1) }, { ...recent, instance: idOf(1) }]
+  const { byId } = await listedWith(agents.map((agent) => ({ ...agent, lastActivity: hoursAgo(2) })), {
+    archived: { [idOf(2)]: { archived: true, ...marked } },
+  })
+
+  expect(byId('state')).toEqual(['inbox', 'archived', 'inbox'])
+})
+
 test('a pin clears a settle and a snooze, and a settle clears a pin and a snooze', async () => {
   const relay = await memoryRelay()
   const { capture } = captureOn(mac, relay)

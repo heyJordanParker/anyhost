@@ -2,6 +2,13 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.24.5] - 2026-12-19
+
+### Fixed
+- Your inbox lists only sessions you started. A subagent or mail branch an agent started folds into that agent's row once it finishes, and shows there only while it works or asks you something.
+- The count under an agent names only its subagents, as cmod sessions list does, and no longer every mail branch it ever ran.
+- Archiving one mail branch, as anyhost archive <branch>, archives that branch. It used to exit without changing anything.
+
 ## [0.24.4] - 2026-12-19
 
 ### Fixed
