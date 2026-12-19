@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.23.6] - 2026-12-19
+
+### Changed
+- cmod alone decides when a session sleeps. anyhost no longer writes a release policy for any session, and a session shows asleep exactly when its Claude Code process has ended, as before 0.23.5. A deleted session's Claude Code still ends.
+
 ## [0.23.5] - 2026-12-19
 
 ### Fixed
