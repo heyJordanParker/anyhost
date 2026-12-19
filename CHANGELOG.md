@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.24.6] - 2026-12-19
+
+### Fixed
+- A session's backup in R2 keeps only the code a resume restores: its last code snapshot and the parts that snapshot names. A session that worked in many folders kept one snapshot per folder, so its old changes piled up in R2 for good. Every session's backup is rewritten once under this rule, and the bytes it no longer needs leave R2 a day later.
+
 ## [0.24.5] - 2026-12-19
 
 ### Fixed
