@@ -330,7 +330,7 @@ export const journalPrefix = (session: string): string => `journals/${session}/`
 const sealedKey = (session: string, start: number, end: number): string => `${journalPrefix(session)}sealed/${position(start)}-${position(end)}.zst`
 const rewrittenName = (start: number, end: number, written: number): string => `${position(start)}-${position(end)}-${position(written)}.zst`
 const isCompacted = (frame: Frame): boolean => frame.key.includes('/compacted/')
-const REWRITE_RULES = 4
+const REWRITE_RULES = 5
 
 const C = zlib.constants
 const ZSTD_CHUNK_BYTES = 2 ** 20
@@ -1623,15 +1623,15 @@ async function stagedBytes(handle: FileHandle, records: readonly Staged[]): Prom
 
 async function droppedOf(handle: FileHandle, records: readonly Staged[], writers: Writers, count: number): Promise<Set<number>> {
   const dropped = new Set(records.flatMap(({ header }, index) => (isTemporary(fileKeyOf(writers, header), EVERY_WRITER) ? [index] : [])))
-  const laterCode = new Set<string>()
+  let isCodeLater = false
   const laterWhole = new Map<string, Set<string>>()
   for (let index = records.length - 1; index >= 0; index -= 1) {
     const header = records[index]?.header
     if (header === undefined) continue
     const writer = `${header.device}\0${header.checkout ?? ''}\0${header.path}`
     if (header.path.endsWith('/')) {
-      if (laterCode.has(writer)) dropped.add(index)
-      laterCode.add(writer)
+      if (isCodeLater) dropped.add(index)
+      isCodeLater = true
     } else if (header.after !== null && index < count) {
       const whole = laterWhole.get(basename(header.path)) ?? new Set<string>()
       if (whole.has(writer)) dropped.add(index)
