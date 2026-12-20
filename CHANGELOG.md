@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.25.0] - 2026-12-20
+
+### Added
+- Each machine copies cmod's replicated databases from every other machine cmod reaches, as CouchDB's replicator does, and keeps copying each change as it lands. A machine that was off catches up from where it stopped. This needs cmod 29.0.0, whose databases it copies.
+
 ## [0.24.10] - 2026-12-20
 
 ### Fixed

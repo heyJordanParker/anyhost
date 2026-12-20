@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { provide, providers, type BoardTasks, type BoardThread, type BoardThreads, type Usage } from '@cmodjs/core/mod.js'
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
+import { DeviceId } from '@cmodjs/core/ids.js'
 import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './activity.ts'
 import { KEY_VALUE_PREFIX, keyValueStore } from './keyvalue.ts'
 import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordInstance, recordParent, recordPlace, unkeyedSessions, recordSource, type Repository, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Problems } from './capture.ts'
@@ -22,6 +23,7 @@ import { placeBoard, readSession } from './resume.ts'
 import { HOOK_EVENTS, MAX_KEYS, type Device as Machine, type DeviceRef, type Mail, type Mailed, type Routed } from '../../relay/protocol.ts'
 import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listSessions, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
 import { serveShell } from './shell.ts'
+import { startSync, type Sync } from './sync.ts'
 import { profiled, PROFILE_MOST_SECONDS } from './profile.ts'
 import { hasCopyHere, markOldDeletesOnce, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
 import { anyhostEntryOf, archive, askPurge, markDeleted, tagsOf, taggedMetadata, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
@@ -2074,11 +2076,28 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       )
       isHearingCmod = true
       followRunning()
+      let databaseSync: Sync | undefined
+      const syncFailed = readFailed('the databases of other devices')
+      const refreshSync = (): void => void databaseSync?.refresh().catch(syncFailed)
       connection.listen('cmod/Providers', 'Change', (told) => {
         const change = told as CmodInterfaces['cmod/Providers']['events']['Change']
         if (change.interface === 'cmod/Terminal' && change.device.id === device.id) listenToTerminals()
+        if (change.interface === 'cmod/Database' && change.device.id !== device.id) refreshSync()
       })
       listenToTerminals()
+      void providers('cmod/Database').then((databases) => {
+        const here = databases.find((each) => each.device.id === device.id)
+        if (here === undefined) return console.error(`${new Date().toISOString()} anyhost syncs no database, as cmod serve on ${device.name} provides no cmod/Database.`)
+        const to = { id: DeviceId.parse(device.id), name: device.name, os: device.os === 'linux' ? 'linux' : 'darwin', arch: device.arch === 'x64' ? 'x64' : 'arm64' } as const
+        databaseSync = startSync({
+          here,
+          to,
+          listDatabases: () => providers('cmod/Database'),
+          copied: (database, from, documents) => console.error(`${new Date().toISOString()} anyhost copied ${documents} documents of ${database} from ${from.name}.`),
+          failed: (database, from, error) => console.error(`${new Date().toISOString()} anyhost could not copy ${database} from ${from.name}: ${error instanceof Error ? error.message : String(error)}`),
+        })
+        refreshSync()
+      }, syncFailed)
     },
     (error: unknown) => {
       lookup = async () => null

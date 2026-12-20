@@ -8,6 +8,7 @@ export const NO_REPO_MS = 0
 export const WAIT_HOLD_MS = 2000
 export const TOLD_LANDS_MS = 2000
 export const JOIN_MS = 20_000
+export const SYNC_RETRY_MS = 50
 
 export const TIMES: Record<string, string> = {
   ANYHOST_LIVE_MS: String(LIVE_MS),
@@ -19,6 +20,7 @@ export const TIMES: Record<string, string> = {
   ANYHOST_NO_REPO_MS: String(NO_REPO_MS),
   ANYHOST_WAIT_HOLD_MS: String(WAIT_HOLD_MS),
   ANYHOST_TOLD_LANDS_MS: String(TOLD_LANDS_MS),
+  ANYHOST_SYNC_RETRY_MS: String(SYNC_RETRY_MS),
 }
 
 Object.assign(process.env, TIMES)
