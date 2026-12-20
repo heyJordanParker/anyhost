@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.26.0] - 2026-12-20
+
+### Added
+- Machines of the same Tailscale user link directly over the tailnet, so cmod reaches your other machines, and their sessions and databases, while the relay is down. anyhost listens on port 47320 of each machine's tailnet address, accepts only machines Tailscale names as yours, and sends through the relay only to a machine it has no direct link to.
+
 ## [0.25.0] - 2026-12-20
 
 ### Added
