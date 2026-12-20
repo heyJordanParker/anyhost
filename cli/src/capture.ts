@@ -1288,7 +1288,8 @@ async function finishUpload(capture: Capture, upload: Upload, puts: readonly Put
   }
   if (waiting !== undefined && !code.isDone) left.add(`${waiting.folder}/`)
   if (code.isDone) capture.codeWaiting.delete(session)
-  if (capture.readsCode && (changes.length > 0 || capture.codeStale.has(session))) startCode(capture, session, tool, problems)
+  const isWorking = Date.now() - Date.parse(lastActivity) < RECENT_MS
+  if (capture.readsCode && isWorking && (changes.length > 0 || capture.codeStale.has(session))) startCode(capture, session, tool, problems)
   return left
 }
 

@@ -1,10 +1,10 @@
 import { expect, setSystemTime } from 'bun:test'
 import { test } from './test.ts'
-import { appendFileSync, chmodSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { journalOf, openCapture, openDatabase, uploadSessions } from '../src/capture.ts'
 import { failTest, memoryRelay, noCode, until, welcomed } from './memory.ts'
-import { decoder, HOST, isUploaded, isWatcherProblem, machineFor, PASS_MS, problemsOn, roots, serveOn, SESSION } from './program.ts'
+import { decoder, HOST, isUploaded, isWatcherProblem, machineFor, OTHER_SESSION, PASS_MS, problemsOn, ranAnHourAgo, roots, serveOn, SESSION, whenUploaded } from './program.ts'
 
 test.serial("the program's start stats every captured file, and uploads a line a quiet session gained while the program did not run", async () => {
   const relay = await memoryRelay()
@@ -30,6 +30,33 @@ test.serial("the program's start stats every captured file, and uploads a line a
   expect((await relay.hot(SESSION)).map(({ start }) => start)).toContain(end)
   expect(decoder.decode(await relay.hotBytes(SESSION))).toEndWith(line('Book the train'))
 }, 20_000)
+
+test.serial('the program backs up every transcript on the machine, also one written before its last run that it never captured', async () => {
+  const relay = await memoryRelay()
+  const host = await machineFor(relay, HOST)
+  const home = host.env['HOME'] ?? ''
+  const transcriptOf = (session: string): string => join(home, '.claude', 'projects', '-work', `${session}.jsonl`)
+  const line = (session: string, text: string): string => `{"type":"user","message":{"role":"user","content":"${text}"},"sessionId":"${session}"}\n`
+  mkdirSync(dirname(transcriptOf(SESSION)), { recursive: true })
+  writeFileSync(transcriptOf(SESSION), line(SESSION, 'Plan the trip'))
+  const db = openDatabase(join(host.env['XDG_STATE_HOME'] ?? '', 'anyhost'))
+  const capture = openCapture(relay.connect(HOST, roots(home)), HOST, roots(home), { db, code: noCode })
+  await welcomed(capture.relay)
+  await Promise.all(uploadSessions(capture, [{ session: SESSION, tool: 'claude', paths: new Set([transcriptOf(SESSION)]) }], failTest).map(([, left]) => left))
+  capture.relay.close()
+  db.close()
+  const old = join(dirname(transcriptOf(SESSION)), OTHER_SESSION, 'subagents', 'agent-a1.jsonl')
+  mkdirSync(dirname(old), { recursive: true })
+  writeFileSync(transcriptOf(OTHER_SESSION), line(OTHER_SESSION, 'Pack the bags'))
+  writeFileSync(old, line(OTHER_SESSION, 'Find the hotel'))
+  const monthAgo = new Date(Date.now() - 30 * 86_400_000)
+  for (const path of [transcriptOf(OTHER_SESSION), old]) utimesSync(path, monthAgo, monthAgo)
+  ranAnHourAgo(host)
+
+  const uploaded = whenUploaded(relay, () => isUploaded(relay, OTHER_SESSION, 'Pack the bags') && isUploaded(relay, OTHER_SESSION, 'Find the hotel'))
+  await serveOn(host.env)
+  await uploaded
+}, 30_000)
 
 test('a watched folder the watcher cannot watch at its start, as one removed after the program found it, costs only that folder: the watcher gets ready and hears a new session, and the next backup pass lists that folder and uploads a session written there', async () => {
   const relay = await memoryRelay()

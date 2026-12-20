@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { expect, spyOn } from 'bun:test'
 import { test } from './test.ts'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { MAX_MESSAGE_BYTES } from '../../relay/protocol.ts'
 import {
@@ -100,6 +100,26 @@ test('a code part of 1 MiB or more goes up as chunks under each session that hol
     const replayed = await downloadJournal(capture.relay, session, temporaryFolder(), ({ path }) => path)
     expect(Buffer.from(readFileSync(replayed.files.get(partOf(session))?.staged ?? '')).equals(Buffer.from(bytes))).toBe(true)
   }
+})
+
+test('a session whose files last changed over a day ago, as one a machine backs up late, keeps no code, and keeps it again once it works', async () => {
+  const relay = await memoryRelay()
+  const captured: string[] = []
+  const { transcript, capture, upload } = machine(deviceA, relay, temporaryFolder(), {
+    captureCode: async (_folder, session) => (captured.push(session), undefined),
+    restoreCode: async (_header, _readPart, at) => at,
+  })
+  mkdirSync(TRIP, { recursive: true })
+  writeFileSync(transcript, lines[1] ?? '')
+  const monthAgo = new Date(Date.now() - 30 * 86_400_000)
+  utimesSync(transcript, monthAgo, monthAgo)
+  await upload(transcript)
+  expect([captured, [...capture.codeRuns.keys()]]).toEqual([[], []])
+
+  appendFileSync(transcript, lines[2] ?? '')
+  await upload(transcript)
+  await capture.codeRuns.get(SESSION)
+  expect(captured).toEqual([SESSION])
 })
 
 test('a line still being written waits for its end', async () => {

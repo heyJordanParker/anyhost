@@ -26,7 +26,7 @@ import { profiled, PROFILE_MOST_SECONDS } from './profile.ts'
 import { hasCopyHere, markOldDeletesOnce, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
 import { anyhostEntryOf, archive, askPurge, markDeleted, tagsOf, taggedMetadata, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
 import { copyT3Marks } from './t3.ts'
-import { codexSessionOf, codexState, filesUnder, isCodexRun, transcriptOf, watchedFolders, type Tool } from './transcript.ts'
+import { codexSessionOf, codexState, filesUnder, isCodexRun, ownerOf, transcriptOf, watchedFolders, type Tool } from './transcript.ts'
 
 const BACKUP_MS = Number(process.env['ANYHOST_BACKUP_MS'] ?? 60_000)
 const SWEEP_ALL_MS = 60 * 60_000
@@ -1071,6 +1071,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     }
     if (isNew) await startWatcher()
   }
+  const isUncaptured = (path: string): boolean => ownerOf(path, roots, capture.dataFolders) !== undefined && capture.db.query<{ found: number }, [string]>('select 1 as found from files where path = ? limit 1').get(path) === null
   const listOnce = async (): Promise<void> => {
     const [started, listing] = [Date.now(), new Map(unheard)]
     unheard.clear()
@@ -1078,7 +1079,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       const since = listing.get(folder)
       if (since === undefined || !watched.has(folder)) continue
       listedAt.set(folder, started)
-      for (const { path, mtimeMs } of await filesUnder(folder, depth)) if (mtimeMs >= since) heard(path)
+      for (const { path, mtimeMs } of await filesUnder(folder, depth)) if (mtimeMs >= since || isUncaptured(path)) heard(path)
     }
     const isHeard = (folder: string): boolean => (ready?.at ?? Infinity) <= started && hears(folder)
     unheardFrom(started, watchable.map(({ folder }) => folder).filter((folder) => !isHeard(folder)))
