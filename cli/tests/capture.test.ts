@@ -130,14 +130,13 @@ test('a line still being written waits for its end', async () => {
   expect([relay.puts, relay.requests]).toEqual([[], []])
 })
 
-test("a session's subagents, tool results, plan, pasted text and history lines enter its journal", async () => {
+test("a session's tool results, plan, pasted text and history lines enter its journal, and its built-in subagents stay out", async () => {
   const relay = await memoryRelay()
   const { roots, transcript, upload } = machine(deviceA, relay)
   const claude = join(roots.home, '.claude')
   const plan = join(claude, 'plans', 'trip-plan.md')
+  const subagents = [join(dirname(transcript), SESSION, 'subagents', 'agent-a1.jsonl'), join(dirname(transcript), SESSION, 'subagents', 'agent-a1.meta.json')]
   const files = {
-    subagent: join(dirname(transcript), SESSION, 'subagents', 'agent-a1.jsonl'),
-    meta: join(dirname(transcript), SESSION, 'subagents', 'agent-a1.meta.json'),
     toolResult: join(dirname(transcript), SESSION, 'tool-results', 'b1.txt'),
     checkpoint: join(claude, 'file-history', SESSION, 'abc@v1'),
     task: join(claude, 'tasks', SESSION, '1.json'),
@@ -145,7 +144,7 @@ test("a session's subagents, tool results, plan, pasted text and history lines e
     paste: join(claude, 'paste-cache', '2d31b27c874ade1a.txt'),
     plan,
   }
-  for (const [name, path] of Object.entries(files)) {
+  for (const [name, path] of [...Object.entries(files), ...subagents.map((path) => ['subagent', path] as const)]) {
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, `${name}\n`)
   }
@@ -159,7 +158,7 @@ test("a session's subagents, tool results, plan, pasted text and history lines e
   const records = recordsOf(await relay.hotBytes(SESSION))
   for (const [name, path] of Object.entries(files)) expect(records.find(({ header }) => header.path === path)?.text).toBe(`${name}\n`)
   expect(records.find(({ header }) => header.path === join(claude, 'history.jsonl'))?.text).toBe(mine)
-  expect(records.some(({ header }) => header.path === atomicWrite)).toBe(false)
+  expect(records.filter(({ header }) => [atomicWrite, ...subagents].includes(header.path))).toEqual([])
 })
 
 test('a frame over 1 MiB goes up by HTTP beside the request, and the journal reads it back byte for byte', async () => {

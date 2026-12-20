@@ -53,9 +53,32 @@ test.serial('the program backs up every transcript on the machine, also one writ
   for (const path of [transcriptOf(OTHER_SESSION), old]) utimesSync(path, monthAgo, monthAgo)
   ranAnHourAgo(host)
 
-  const uploaded = whenUploaded(relay, () => isUploaded(relay, OTHER_SESSION, 'Pack the bags') && isUploaded(relay, OTHER_SESSION, 'Find the hotel'))
+  const uploaded = whenUploaded(relay, () => isUploaded(relay, OTHER_SESSION, 'Pack the bags'))
   await serveOn(host.env)
   await uploaded
+  expect(isUploaded(relay, OTHER_SESSION, 'Find the hotel')).toBe(false)
+}, 30_000)
+
+test.serial('the program never backs up a built-in subagent transcript, also one written while it runs', async () => {
+  const relay = await memoryRelay()
+  const host = await machineFor(relay, HOST)
+  const home = host.env['HOME'] ?? ''
+  const transcript = join(home, '.claude', 'projects', '-work', `${SESSION}.jsonl`)
+  const subagent = join(dirname(transcript), SESSION, 'subagents', 'agent-a1.jsonl')
+  const line = (text: string): string => `{"type":"user","message":{"role":"user","content":"${text}"},"sessionId":"${SESSION}"}\n`
+  mkdirSync(dirname(subagent), { recursive: true })
+  writeFileSync(transcript, line('Plan the trip'))
+  writeFileSync(subagent, line('Find the hotel'))
+  const first = whenUploaded(relay, () => isUploaded(relay, SESSION, 'Plan the trip'))
+  await serveOn(host.env)
+  await first
+
+  const second = whenUploaded(relay, () => isUploaded(relay, SESSION, 'Book the train'))
+  appendFileSync(subagent, line('Find the train'))
+  appendFileSync(transcript, line('Book the train'))
+  await second
+
+  expect([isUploaded(relay, SESSION, 'Find the hotel'), isUploaded(relay, SESSION, 'Find the train')]).toEqual([false, false])
 }, 30_000)
 
 test('a watched folder the watcher cannot watch at its start, as one removed after the program found it, costs only that folder: the watcher gets ready and hears a new session, and the next backup pass lists that folder and uploads a session written there', async () => {

@@ -275,9 +275,7 @@ async function compactor(relay: MemoryRelay, options: { readonly pieceBytes?: nu
   return capture
 }
 
-function journalWriter(capture: Capture, relay: MemoryRelay, session: string) {
-  const log = join(capture.roots.home, 'log.jsonl')
-  const state = join(capture.roots.home, 'state.json')
+function journalWriter(capture: Capture, relay: MemoryRelay, session: string, [log, state] = [join(capture.roots.home, 'log.jsonl'), join(capture.roots.home, 'state.json')]) {
   const texts = new Map([[log, ''], [state, '']])
   const position = (at: number): string => String(at).padStart(16, '0')
   let end = 0
@@ -326,6 +324,20 @@ test('a rewrite compacts a journal longer than a piece in passes that follow eac
   expect(compactionOf(capture, PARENT)).toMatchObject({ done: 1, failure: '' })
   expect(compactionOf(capture, PARENT)?.compacted_end).toBe(compactionOf(capture, PARENT)?.sealed)
   expect(await replayedOf(relay, PARENT)).toEqual(journal.texts)
+}, 60_000)
+
+test('a rewrite drops built-in subagent transcripts and replays every other path byte-identical', async () => {
+  const relay = await memoryRelay()
+  const capture = await compactor(relay)
+  const transcript = join(capture.roots.claudeHome, 'projects', '-work', `${PARENT}.jsonl`)
+  const subagent = join(capture.roots.claudeHome, 'projects', '-work', PARENT, 'subagents', 'agent-a1.jsonl')
+  const journal = journalWriter(capture, relay, PARENT, [transcript, subagent])
+  await journal.seal(3, 100)
+
+  expect(await rewriteNext(capture, failTest)).toBe(PARENT)
+
+  expect(compactionOf(capture, PARENT)).toMatchObject({ done: 1, failure: '' })
+  expect(await replayedOf(relay, PARENT)).toEqual(new Map([[transcript, journal.texts.get(transcript) ?? '']]))
 }, 60_000)
 
 test('a rewrite of a journal whose compacted head is larger than a piece compacts its whole tail in one piece', async () => {

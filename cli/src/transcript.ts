@@ -75,6 +75,13 @@ const isUnder = (path: string, folder: string): boolean => folder !== '' && (pat
 export const isTemporary = (path: string, roots: Pick<MachineRoots, 'home' | 'claudeTmp'>): boolean =>
   [roots.claudeTmp, roots.claudeTmp.replace(/^\/private\//, '/')].some((folder) => isUnder(path, folder)) || TEMP_FOLDERS.some((folder) => isUnder(path, folder) && !isUnder(roots.home, folder))
 
+const isSubagentTranscript = (path: string, roots: Pick<MachineRoots, 'claudeHome'>): boolean => {
+  const projects = join(roots.claudeHome, 'projects') + sep
+  return path.startsWith(projects) && path.slice(projects.length).split(sep)[2] === 'subagents'
+}
+
+export const isUnkept = (path: string, roots: Pick<MachineRoots, 'home' | 'claudeHome' | 'claudeTmp'>): boolean => isTemporary(path, roots) || isSubagentTranscript(path, roots)
+
 const isTransient = (path: string): boolean => basename(path).startsWith('.') || /\.tmp\.[0-9a-f]+$/.test(path)
 
 export const historyOf = (mod: string, device: string): string => `${mod}@${device}`
@@ -86,7 +93,7 @@ export function ownerOf(path: string, roots: MachineRoots, folders: readonly Dat
   if (ID.test(owned) && inSession.length > 0) return { session: owned, tool: 'claude', isTranscript: false }
   const lines = linesFiles(roots).get(path)
   if (lines !== undefined) return lines
-  if (isTransient(path)) return undefined
+  if (isTransient(path) || isSubagentTranscript(path, roots)) return undefined
   const under = (folder: string): string[] => (path.startsWith(folder + sep) ? path.slice(folder.length + 1).split(sep) : [])
   const project = under(claudeFolder(roots, 'projects'))
   if (project.length === 2 && project[1]?.endsWith('.jsonl') === true) {
@@ -177,7 +184,7 @@ export async function filesOf(session: string, tool: Tool, roots: MachineRoots):
     ...projects.map(async (project) => [...((await Bun.file(join(project, `${session}.jsonl`)).exists()) ? [join(project, `${session}.jsonl`)] : []), ...(await sessionFilesUnder(join(project, session)))]),
     ...[claudeFolder(roots, 'file-history', session), claudeFolder(roots, 'tasks', session), claudeFolder(roots, 'tasks', `session-${short}`), claudeFolder(roots, 'session-env', session), join(sessionFolders(), session)].map(sessionFilesUnder),
   ])
-  return [...found.flat(), ...lines]
+  return [...found.flat().filter((path) => !isSubagentTranscript(path, roots)), ...lines]
 }
 
 const viewOf = (bytes: Uint8Array | string): Buffer => (typeof bytes === 'string' ? Buffer.from(bytes) : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))

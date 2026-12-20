@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.24.9] - 2026-12-20
+
+### Changed
+- anyhost backs up no built-in subagent transcripts (a session's subagents/ folder), also inside your own sessions. Each journal rewrites once and drops the ones R2 holds. The files on the machine stay.
+
 ## [0.24.8] - 2026-12-20
 
 ### Fixed

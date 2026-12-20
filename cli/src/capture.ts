@@ -13,7 +13,7 @@ import { devicesOf, sessionFolders, stateFolder, type DataFolder, type Device, t
 import type { Call, Read, ReadsKept, Relay } from './relay.ts'
 import { relocate } from './relocate.ts'
 import { Replay } from './sessions.ts'
-import { codexNameOf, codexState, cutsOf, filesOf, filesUnder, firstUuidIn, forkedTranscript, forkIn, forkStartsIn, historyOf, isTemporary, linesFiles, NAMED_RANK, namedIn, namesFork, oneLine, ownerOf, parentOf, piecesFrom, RENAMED_RANK, summarize, SUMMARY_RULES, transcriptOf, transcriptsOn, uuidsIn, factsOf, type Facts, type Fork, type Summary, type Tool } from './transcript.ts'
+import { codexNameOf, codexState, cutsOf, filesOf, filesUnder, firstUuidIn, forkedTranscript, forkIn, forkStartsIn, historyOf, isTemporary, isUnkept, linesFiles, NAMED_RANK, namedIn, namesFork, oneLine, ownerOf, parentOf, piecesFrom, RENAMED_RANK, summarize, SUMMARY_RULES, transcriptOf, transcriptsOn, uuidsIn, factsOf, type Facts, type Fork, type Summary, type Tool } from './transcript.ts'
 
 export const FRAME_BYTES = 64 * 2 ** 20
 const SCAN_READ_BYTES = 2 ** 20
@@ -344,7 +344,7 @@ export const journalPrefix = (session: string): string => `journals/${session}/`
 const sealedKey = (session: string, start: number, end: number): string => `${journalPrefix(session)}sealed/${position(start)}-${position(end)}.zst`
 const rewrittenName = (start: number, end: number, written: number): string => `${position(start)}-${position(end)}-${position(written)}.zst`
 const isCompacted = (frame: Frame): boolean => frame.key.includes('/compacted/')
-const REWRITE_RULES = 5
+const REWRITE_RULES = 6
 
 const C = zlib.constants
 const ZSTD_CHUNK_BYTES = 2 ** 20
@@ -1656,7 +1656,7 @@ async function stagedBytes(handle: FileHandle, records: readonly Staged[]): Prom
 }
 
 async function droppedOf(handle: FileHandle, records: readonly Staged[], writers: Writers, count: number, isPartial: boolean): Promise<Set<number>> {
-  const dropped = new Set(records.flatMap(({ header }, index) => (isTemporary(fileKeyOf(writers, header), EVERY_WRITER) ? [index] : [])))
+  const dropped = new Set(records.flatMap(({ header }, index) => (isUnkept(fileKeyOf(writers, header), EVERY_WRITER) ? [index] : [])))
   let isCodeLater = false
   const laterWhole = new Map<string, Set<string>>()
   for (let index = records.length - 1; index >= 0; index -= 1) {
@@ -1785,7 +1785,7 @@ async function fileStatesOf(capture: Capture, writers: Writers, folder: string, 
     for await (const piece of Bun.file(staged).stream()) hasher.update(piece)
     return `${Bun.file(staged).size} ${hasher.digest('hex')}`
   }
-  const isKept = (path: string): boolean => !isTemporary(path, EVERY_WRITER)
+  const isKept = (path: string): boolean => !isUnkept(path, EVERY_WRITER)
   for (const [path, { staged, last }] of replay.files) if (!isCodePart(last.path) && isKept(path) && !replay.torn.has(path)) states.set(path, await stateOf(staged))
   for (const [path, { staged }] of replay.removed) if (isKept(path)) states.set(`removed ${path}`, await stateOf(staged))
   for (const path of replay.deleted) if (isKept(path)) states.set(`deleted ${path}`, '')
@@ -1932,7 +1932,7 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
     if (written.length > 0) await Promise.all(relay.run([{ op: 'delete', keys: written.map(({ name }) => `${nextPrefix(session)}${name}`), holder: session }]))
     const isWhole = published.length === written.length
     const left = new Set(records.flatMap(({ header }, index) => (gone.has(index) ? [] : [header.path])))
-    const goneParts = new Set([...gone].flatMap((index) => records[index]?.header.path ?? []).filter((path) => (isCodePart(path) || isTemporary(path, capture.roots)) && !left.has(path)))
+    const goneParts = new Set([...gone].flatMap((index) => records[index]?.header.path ?? []).filter((path) => (isCodePart(path) || isUnkept(path, capture.roots)) && !left.has(path)))
     if (isWhole && goneParts.size > 0) rmSync(join(dirname(db.filename), 'code', session), { recursive: true, force: true })
     db.transaction(() => {
       if (isWhole) for (const path of goneParts) db.query('delete from files where session = ? and path = ?').run(session, path)
