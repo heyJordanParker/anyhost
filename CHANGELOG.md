@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.24.8] - 2026-12-20
+
+### Fixed
+- Every Claude Code session on a machine is backed up to R2, also one anyhost never heard written: a session from before anyhost ran, or a subagent written while its watcher missed it. Each start and each hourly pass lists every session folder and uploads what R2 lacks.
+- A session backed up late, whose files last changed over a day ago, keeps no code snapshot. Its working folder holds today's code, not the session's.
+
 ## [0.24.7] - 2026-12-20
 
 ### Fixed
