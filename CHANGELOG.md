@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.24.7] - 2026-12-20
+
+### Fixed
+- Compacting a long session's backup no longer fills the machine's disk. anyhost compacts it a piece at a time, and waits when a piece would need more than half the free disk.
+
 ## [0.24.6] - 2026-12-19
 
 ### Fixed
