@@ -2099,7 +2099,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       connection.listen('cmod/Providers', 'Change', (told) => {
         const change = told as CmodInterfaces['cmod/Providers']['events']['Change']
         if (change.interface === 'cmod/Terminal' && change.device.id === device.id) listenToTerminals()
-        if (change.interface === 'cmod/Database' && change.device.id !== device.id) refreshSync()
       })
       listenToTerminals()
       void providers('cmod/Database').then((databases) => {
@@ -2114,6 +2113,9 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           failed: (database, from, error) => console.error(`${new Date().toISOString()} anyhost could not copy ${database} from ${from.name}: ${error instanceof Error ? error.message : String(error)}`),
         })
         refreshSync()
+        void providers('cmod/Providers').then(([watch]) => watch?.onChange({ interface: 'cmod/Database' }, ({ device: changed }) => {
+          if (changed.id !== device.id) refreshSync()
+        }), syncFailed)
       }, syncFailed)
     },
     (error: unknown) => {

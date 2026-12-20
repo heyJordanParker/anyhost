@@ -2,6 +2,7 @@ import type * as Protocol from '../../relay/protocol.ts'
 import { run } from './claude.ts'
 import { devicesOf, inviteMachine, type Device } from './device.ts'
 import { forgetMachine, hcPath, machinesReached, reachMachine, runOn, type Reached } from './hc.ts'
+import { tailscale } from './network.ts'
 import type { Relay } from './relay.ts'
 import { sharedOf, updateShared } from './shared.ts'
 
@@ -10,8 +11,6 @@ const RETRY_MS = 3_600_000
 const DEVICE_LINE = 'anyhost-device '
 
 export type Candidate = { readonly target: string; readonly os: string; readonly online: boolean }
-
-const tailscale = (): string | undefined => Bun.which('tailscale', { PATH: `${process.env['PATH'] ?? ''}:/opt/homebrew/bin:/usr/local/bin:/usr/bin` }) ?? undefined
 
 export async function candidatesOf(): Promise<Candidate[]> {
   const program = tailscale()

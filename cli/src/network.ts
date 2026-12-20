@@ -28,7 +28,7 @@ export type Network = {
   readonly stop: () => void
 }
 
-const tailscale = (): string | undefined => Bun.which('tailscale', { PATH: `${process.env['PATH'] ?? ''}:/opt/homebrew/bin:/usr/local/bin:/usr/bin` }) ?? undefined
+export const tailscale = (): string | undefined => Bun.which('tailscale', { PATH: `${process.env['PATH'] ?? ''}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/Applications/Tailscale.app/Contents/MacOS` }) ?? undefined
 const ipv4Of = (addresses: readonly string[] | undefined): string | undefined => addresses?.find((address) => /^\d+\.\d+\.\d+\.\d+(:\d+)?$/.test(address))
 const urlOf = (address: string): string => `ws://${address.includes(':') ? address : `${address}:${NETWORK_PORT}`}${PATH}`
 const hostOf = (address: string): string => address.split(':')[0] ?? address
