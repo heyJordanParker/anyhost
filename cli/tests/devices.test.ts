@@ -1,7 +1,7 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
 import { memoryRelay } from './memory.ts'
-import { cmodServeOf, LAPTOP, machineFor, serveOn, withCmod, WORKER } from './program.ts'
+import { cmodServeOf, freePort, LAPTOP, machineFor, serveOn, tailnetOf, withCmod, WORKER } from './program.ts'
 
 type Machine = { readonly id: string; readonly name: string }
 
@@ -65,4 +65,31 @@ test("cmod/Devices lists each other machine whose relay link is up, carries cmod
   await ownDropped
   expect(await here.devices()).toEqual([])
   await expect(here.send(LAPTOP.id, messages[0])).rejects.toThrow(/^(anyhost-a is still connecting to its relay\.|The relay at http:\/\/127\.0\.0\.1:\d+ .*)$/)
+}, 60_000)
+
+test("cmod/Devices lists a machine of the same tailnet linked directly, and carries cmod serve's messages to it while neither machine reaches the relay", async () => {
+  const relay = await memoryRelay()
+  const [worker, laptop] = [await machineFor(relay, WORKER), await machineFor(relay, LAPTOP)]
+  tailnetOf([
+    { folder: worker.folder, port: freePort() },
+    { folder: laptop.folder, port: freePort() },
+  ])
+  const [here, there] = [devicesOn(worker), devicesOn(laptop)]
+  const [workerServe, laptopServe] = await Promise.all([serveOn(withCmod(worker.env)), serveOn(withCmod(laptop.env))])
+  await Promise.all([here.provides(), there.provides()])
+  await Promise.all([here.listen('Change'), here.listen('Message'), there.listen('Change'), there.listen('Message')])
+  await Promise.all([here.listing([laptopMachine]), there.listing([workerMachine])])
+
+  relay.disconnect(WORKER.id)
+  relay.disconnect(LAPTOP.id)
+  await Promise.all([here.listing([laptopMachine]), there.listing([workerMachine])])
+  expect([workerServe.logged(), laptopServe.logged()].join('')).not.toContain('could not read the tailnet')
+
+  const messages = [
+    { jsonrpc: '2.0', method: '$/link', params: { link: 'worker-link' } },
+    { jsonrpc: '2.0', id: 1, method: 'cmod/Database.changes', params: ['board', { since: 0 }] },
+  ]
+  for (const message of messages) await here.send(LAPTOP.id, message)
+  await there.messages(messages.length)
+  expect(there.heard.filter(({ event }) => event === 'Message')).toEqual(messages.map((message) => ({ event: 'Message', payload: { device: WORKER.id, message } })))
 }, 60_000)

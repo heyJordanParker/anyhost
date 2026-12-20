@@ -24,6 +24,7 @@ import { HOOK_EVENTS, MAX_KEYS, type Device as Machine, type DeviceRef, type Mai
 import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listSessions, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
 import { serveShell } from './shell.ts'
 import { startSync, type Sync } from './sync.ts'
+import { startNetwork, type Network } from './network.ts'
 import { profiled, PROFILE_MOST_SECONDS } from './profile.ts'
 import { hasCopyHere, markOldDeletesOnce, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
 import { anyhostEntryOf, archive, askPurge, markDeleted, tagsOf, taggedMetadata, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
@@ -1749,12 +1750,28 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   void connect().then(
     (connection) => {
+      let network: Network | undefined
       const devices = provide('cmod/Devices', {
-        devices: () => relay.connectedMachines(),
+        devices: () => {
+          const direct = (network?.devices() ?? []).map(({ id, name }) => ({ id, name }))
+          const ids = new Set(direct.map(({ id }) => id))
+          return [...direct, ...relay.connectedMachines().filter(({ id }) => !ids.has(id))]
+        },
         send: (to: string, message: unknown) => {
+          if (network?.send(to, message) === true) return
           if (!relay.send({ t: 'cmod', to, message })) throw new Error('message' in relay.state ? relay.state.message : `${device.name} is still connecting to its relay.`)
         },
       })
+      void startNetwork({
+        here: device,
+        linked: (linked) => devices.tell('Change', { device: linked.id }),
+        dropped: (dropped) => devices.tell('Change', { device: dropped.id }),
+        heard: (from, message) => devices.tell('Message', { device: from.id, message }),
+        failed: (what, error) => readFailed(what)(error),
+      }).then((started) => {
+        network = started
+        if (started === undefined) console.error(`${new Date().toISOString()} anyhost links no machine directly, as Tailscale does not run on ${device.name}.`)
+      }, readFailed('the tailnet'))
       relay.on('presence', (presence) => devices.tell('Change', { device: presence.device.id }))
       const joinedOnly = <T>(work: () => Promise<T>): Promise<T> => {
         const { state } = relay

@@ -318,6 +318,7 @@ export async function machineFor(relay: MemoryRelay, device: Device, person: Rec
   mkdirSync(join(home, '.claude', 'sessions'), { recursive: true })
   mkdirSync(join(home, '.claude', 'projects'), { recursive: true })
   script(join(folder, 'bin', 'hc'), fakeHc(folder))
+  script(join(folder, 'bin', 'tailscale'), "#!/bin/sh\necho 'Tailscale is stopped.' >&2\nexit 1\n")
   const env = {
     PATH: `${join(folder, 'bin')}:${process.env['PATH'] ?? ''}`,
     HOME: home,
@@ -575,6 +576,21 @@ export const metadataOn = (machine: { readonly env: Record<string, string> }): s
 
 type Rpc = { readonly jsonrpc: '2.0'; readonly id?: number | string; readonly method?: string; readonly params?: unknown; readonly result?: unknown; readonly error?: { readonly code: number; readonly message: string } }
 export type Heard = { readonly event: string; readonly payload: unknown }
+
+export function freePort(): number {
+  const probe = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response(null) })
+  const { port } = probe
+  void probe.stop(true)
+  return port ?? 0
+}
+
+export function tailnetOf(machines: readonly { readonly folder: string; readonly port: number; readonly user?: number }[]): void {
+  for (const machine of machines) {
+    const peers = Object.fromEntries(machines.filter((other) => other !== machine).map((other, index) => [`peer-${index}`, { UserID: other.user ?? 1, Online: true, OS: 'linux', TailscaleIPs: [`127.0.0.1:${other.port}`] }]))
+    const status = JSON.stringify({ Self: { UserID: machine.user ?? 1, TailscaleIPs: [`127.0.0.1:${machine.port}`] }, Peer: peers })
+    script(join(machine.folder, 'bin', 'tailscale'), `#!/bin/sh\ncase "$1" in\n  status) printf '%s' '${status}' ;;\n  whois) printf '%s' '{"UserProfile":{"ID":${machine.user ?? 1}}}' ;;\n  *) exit 1 ;;\nesac\n`)
+  }
+}
 
 export const withCmod = (env: Record<string, string>): Record<string, string> => ({ ...env, CMOD_MOD: 'anyhost', CMOD_PROGRAM: 'anyhost' })
 
