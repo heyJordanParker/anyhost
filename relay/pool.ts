@@ -77,6 +77,7 @@ drop table if exists waiting;
 create table if not exists meta (key text primary key, value text not null);
 drop table if exists usage;
 create table if not exists batches (key text primary key, device text not null, written integer not null, frames text not null);
+create table if not exists batch_sessions (session text not null, key text not null, primary key (session, key)) without rowid;
 create table if not exists sealed (session text primary key, end integer not null);
 drop table if exists wakes;
 delete from meta where key = 'board_timer_at';`
@@ -230,6 +231,10 @@ export class Pool extends DurableObject<Env> {
       this.#sql.exec('drop table board_log')
     }
     this.#sql.exec(CHANGES)
+    if (this.#sql.exec("select 1 from meta where key = 'batch_sessions'").toArray().length === 0) {
+      this.#sql.exec("insert or ignore into batch_sessions (session, key) select json_extract(frame.value, '$.session'), batches.key from batches, json_each(batches.frames) as frame")
+      this.#sql.exec("insert into meta (key, value) values ('batch_sessions', '1')")
+    }
     if (this.#sql.exec('select value from meta where key = ?', 'relay').toArray().length > 0) return
     await this.#importBucket()
     this.#sql.exec('insert into meta (key, value) values (?, ?)', 'relay', String(RELAY_VERSION))
@@ -376,14 +381,24 @@ export class Pool extends DurableObject<Env> {
     if (this.#liveDevices().length > 1 && (alarm === null || alarm > Date.now() + this.#liveMs)) await this.ctx.storage.setAlarm(Date.now() + this.#liveMs)
   }
 
+  #batchesOf(session: string): { readonly key: string; readonly written: number; readonly frames: BatchFrame[] }[] {
+    return this.#sql
+      .exec<{ key: string; written: number; frames: string }>('select batches.key, batches.written, batches.frames from batch_sessions join batches on batches.key = batch_sessions.key where batch_sessions.session = ?', session)
+      .toArray()
+      .map(({ key, written, frames }) => ({ key, written, frames: jsonOf(frames) as BatchFrame[] }))
+  }
+
   async #collectBatches(session: string): Promise<void> {
     const sealed = (each: string): number => this.#sql.exec<{ end: number }>('select end from sealed where session = ?', each).toArray()[0]?.end ?? -1
-    const rows = this.#sql.exec<{ key: string; frames: string }>('select key, frames from batches where instr(frames, ?) > 0', `"session":${JSON.stringify(session)}`).toArray()
-    const done = rows.filter(({ frames }) => (jsonOf(frames) as BatchFrame[]).every((frame) => sealed(frame.session) >= frame.end)).map(({ key }) => key)
+    const rows = this.#batchesOf(session)
+    const done = rows.filter(({ frames }) => frames.every((frame) => sealed(frame.session) >= frame.end))
     for (let from = 0; from < done.length; from += MAX_KEYS) {
-      const keys = done.slice(from, from + MAX_KEYS)
-      await this.env.BUCKET.delete(keys)
-      for (const key of keys) this.#sql.exec('delete from batches where key = ?', key)
+      const batches = done.slice(from, from + MAX_KEYS)
+      await this.env.BUCKET.delete(batches.map(({ key }) => key))
+      for (const { key, frames } of batches) {
+        for (const each of new Set(frames.map((frame) => frame.session))) this.#sql.exec('delete from batch_sessions where session = ? and key = ?', each, key)
+        this.#sql.exec('delete from batches where key = ?', key)
+      }
     }
     if (done.length === rows.length) this.#sql.exec('delete from sealed where session = ?', session)
   }
@@ -627,19 +642,16 @@ export class Pool extends DurableObject<Env> {
         }
         const kept = op.frames.filter((frame) => refused[frame.session] === undefined)
         if (kept.length > 0) this.#sql.exec('insert or replace into batches (key, device, written, frames) values (?, ?, ?, ?)', op.key, device.id, Date.now(), JSON.stringify(kept))
+        for (const session of new Set(kept.map((frame) => frame.session))) this.#sql.exec('insert or ignore into batch_sessions (session, key) values (?, ?)', session, op.key)
         for (const done of writes) done()
         return { status: 200, refused }
       }
       case 'hot': {
         if (!isText(op.session)) return invalid('A hot names its session.')
-        const rows = this.#sql.exec<{ key: string; written: number; frames: string }>('select key, written, frames from batches where instr(frames, ?) > 0', `"session":${JSON.stringify(op.session)}`).toArray()
+        const rows = this.#batchesOf(op.session)
         const sealed = this.#sql.exec<{ end: number }>('select end from sealed where session = ?', op.session).toArray()[0]?.end ?? -1
-        const frames = rows.flatMap(({ key, written, frames: each }) => (jsonOf(each) as BatchFrame[]).filter((frame) => frame.session === op.session && frame.end > sealed).map((frame): HotFrame => ({ ...frame, key, written })))
+        const frames = rows.flatMap(({ key, written, frames: each }) => each.filter((frame) => frame.session === op.session && frame.end > sealed).map((frame): HotFrame => ({ ...frame, key, written })))
         return { status: 200, frames }
-      }
-      case 'batched': {
-        const sessions = new Set(this.#sql.exec<{ frames: string }>('select frames from batches').toArray().flatMap(({ frames }) => (jsonOf(frames) as BatchFrame[]).map(({ session }) => session)))
-        return { status: 200, sessions: [...sessions] }
       }
       case 'sealed': {
         if (!isText(op.session) || !isCount(op.end)) return invalid('A sealed names its session and the end it sealed up to.')

@@ -1,4 +1,4 @@
-export const RELAY_VERSION = 25
+export const RELAY_VERSION = 26
 export const PROTOCOL_VERSION = 3
 export const COMPATIBILITY_DATE = '2026-11-01'
 export const COMPATIBILITY_FLAGS = ['nodejs_compat']
@@ -68,7 +68,6 @@ export type Op =
   | { readonly op: 'get'; readonly key: string; readonly if?: { readonly noneMatch: string }; readonly range?: ByteRange }
   | { readonly op: 'commit'; readonly key: string; readonly frames: readonly BatchFrame[] }
   | { readonly op: 'hot'; readonly session: string }
-  | { readonly op: 'batched' }
   | { readonly op: 'sealed'; readonly session: string; readonly end: number }
   | { readonly op: 'put'; readonly key: string; readonly size: number; readonly if?: Condition; readonly holder?: string }
   | { readonly op: 'list'; readonly prefix: string; readonly cursor?: string }
@@ -94,7 +93,6 @@ export type Results = {
   readonly list: { readonly status: 200; readonly objects: readonly Listed[]; readonly cursor?: string }
   readonly commit: { readonly status: 200; readonly refused: Readonly<Record<string, DeviceRef>> }
   readonly hot: { readonly status: 200; readonly frames: readonly HotFrame[] }
-  readonly batched: { readonly status: 200; readonly sessions: readonly string[] }
   readonly sealed: { readonly status: 200 } | { readonly status: 409; readonly holder: DeviceRef }
   readonly delete: { readonly status: 200 } | { readonly status: 409; readonly holder: DeviceRef }
   readonly claim:

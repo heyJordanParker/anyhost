@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.24.10] - 2026-12-20
+
+### Fixed
+- Sealing a journal and reading one read only that session's batches in the relay's database, not every batch of every session. A day of backups stays far under Cloudflare's Free plan of 5,000,000 rows read, which 0.24.8's backup of older sessions used up on 2026-12-20 and refused the relay until 00:00 UTC.
+
 ## [0.24.9] - 2026-12-20
 
 ### Changed

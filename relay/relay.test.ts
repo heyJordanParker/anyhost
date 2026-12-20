@@ -7,6 +7,7 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
 import { bundleRelay } from './build.ts'
 import {
   ANSWER,
+  BATCHES,
   CLOSE_DEVICE_LIVE,
   CLOSE_OLDER_PROGRAM,
   CLOSE_REMOVED,
@@ -40,8 +41,10 @@ const LIVE = 3000
 const startRelay = async ({ objects, setupCode, bindings = {} }: { readonly objects: Readonly<Record<string, string>>; readonly setupCode: string; readonly bindings?: Readonly<Record<string, string>> }) => {
   const folder = mkdtempSync(join(tmpdir(), 'anyhost-relay-'))
   const modules = [{ type: 'ESModule' as const, path: 'relay.js', contents: await bundleRelay() }]
+  const logs: string[] = []
   const options = (code: string) =>
     convertV4MiniflareOptions({
+      handleStructuredLogs: ({ message }) => void logs.push(message),
       modules,
       compatibilityDate: COMPATIBILITY_DATE,
       compatibilityFlags: COMPATIBILITY_FLAGS,
@@ -58,6 +61,7 @@ const startRelay = async ({ objects, setupCode, bindings = {} }: { readonly obje
     url: () => url,
     bucket: BUCKET,
     objects: () => miniflare.getR2Bucket('BUCKET'),
+    logs: () => [...logs],
     async setSetupCode(code: string) {
       await miniflare.dispose()
       miniflare = new Miniflare(options(code))
@@ -442,6 +446,22 @@ describe('the socket', () => {
 })
 
 describe('ops', () => {
+  test("a seal and a journal read reach only the batch rows of their own session, so a day of seals stays under Cloudflare's 5,000,000 rows read", async () => {
+    const sessions = Array.from({ length: 150 }, () => crypto.randomUUID())
+    const commits = sessions.map((session, at): Op => ({ op: 'commit', key: `${BATCHES}${mac.device.id}/${run}-${at}`, frames: [{ session, start: 0, end: 3, position: 0, length: 3 }] }))
+    for (let at = 0; at < commits.length; at += MAX_OPS) await mac.socket.results(...commits.slice(at, at + MAX_OPS))
+    const before = relay.logs().length
+
+    const [hot] = await mac.socket.results({ op: 'hot', session: sessions[0]! })
+    const [sealed] = await mac.socket.results({ op: 'sealed', session: sessions[0]!, end: 3 })
+    const [after] = await mac.socket.results({ op: 'hot', session: sessions[0]! })
+
+    expect((hot!['frames'] as Json[]).map(({ session, key }) => ({ session, key }))).toEqual([{ session: sessions[0], key: `${BATCHES}${mac.device.id}/${run}-0` }])
+    expect(sealed).toEqual({ status: 200 })
+    expect(after!['frames']).toEqual([])
+    expect(relay.logs().slice(before).filter((line) => line.startsWith('The relay read'))).toEqual([])
+  })
+
   test('put stores, and get answers the bytes with etag and size, or 404', async () => {
     const key = `${prefix}ops/a.txt`
     const { answer } = await mac.socket.request([{ op: 'put', key, size: 5 }], [new TextEncoder().encode('hello')])
