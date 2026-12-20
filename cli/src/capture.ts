@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite'
 import type { CmodInterfaces } from 'claude-code'
-import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, type Stats } from 'node:fs'
+import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, type Stats } from 'node:fs'
 import { open, stat, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, join, relative } from 'node:path'
 import { Readable } from 'node:stream'
@@ -30,6 +30,7 @@ const SWEEP_BATCH = 1000
 const REQUESTS_AHEAD = 16
 const TAIL_BYTES = 32
 const COMPACT_LAG_MS = 7 * 24 * 60 * 60_000
+export const PIECE_BYTES = 2 ** 30
 const OLDEST_SCHEMA = 4
 type Migration = readonly [table: string, column: string, type: string] | { readonly droppedTable: string } | { readonly droppedColumn: readonly [table: string, column: string] }
 const MIGRATIONS: readonly (readonly Migration[])[] = [
@@ -101,6 +102,8 @@ export type Capture = Code & {
   readonly codeEveryMs: number
   readonly readsCode: boolean
   readonly compactLagMs: number
+  readonly diskOf: (folder: string) => Disk
+  readonly pieceBytes: number
   readonly codeSkipped: Set<string>
   readonly sealWaits: Map<string, { readonly failures: number; passes: number }>
   readonly missingFolders: Set<string>
@@ -112,6 +115,13 @@ export type Capture = Code & {
   keptIndex?: Promise<readonly IndexedSession[]> | undefined
 }
 export type Problems = { set(key: string, error: unknown): void; clear(key: string): void }
+export type Disk = { readonly free: number; readonly size: number }
+class NoRoom extends Error {}
+
+const diskUnder = (folder: string): Disk => {
+  const { bavail, blocks, bsize } = statfsSync(folder)
+  return { free: bavail * bsize, size: blocks * bsize }
+}
 export type RecordHeader = {
   readonly device: string
   readonly checkout?: string
@@ -274,6 +284,8 @@ export function openCapture(
     codeEveryMs = CODE_EVERY_MS,
     readsCode = true,
     compactLagMs = COMPACT_LAG_MS,
+    diskOf = diskUnder,
+    pieceBytes = PIECE_BYTES,
   }: {
     readonly db?: Database
     readonly code?: Code
@@ -285,13 +297,15 @@ export function openCapture(
     readonly codeEveryMs?: number
     readonly readsCode?: boolean
     readonly compactLagMs?: number
+    readonly diskOf?: Capture['diskOf']
+    readonly pieceBytes?: number
   } = {},
 ): Capture {
   relay.on('welcome', ({ bucket }) => {
     if (useRelay(db, relay.url, bucket)) onOtherRelay(relay.url, bucket)
   })
   const capture: Capture = {
-    ...code, repositoryOf, relay, db, device, roots, hashers: new Map(), codeRuns: new Map(), codeWaiting: new Map(), codeStale: new Set(), codeReadAt: new Map(), codeLater: new Map(), codeEveryMs, readsCode, compactLagMs, codeSkipped: new Set(), sealWaits: new Map(), missingFolders: new Set(), onCode, onReleased,
+    ...code, repositoryOf, relay, db, device, roots, hashers: new Map(), codeRuns: new Map(), codeWaiting: new Map(), codeStale: new Set(), codeReadAt: new Map(), codeLater: new Map(), codeEveryMs, readsCode, compactLagMs, diskOf, pieceBytes, codeSkipped: new Set(), sealWaits: new Map(), missingFolders: new Set(), onCode, onReleased,
     holders: followHolders(relay, db, async (changes) => {
       onPlaced(changes)
       await releaseTaken(capture, changes).catch((error: unknown) => console.error(`${new Date().toISOString()} anyhost could not stop capturing the sessions another machine took: ${String(error)}`))
@@ -1546,7 +1560,8 @@ export async function sealQuiet(capture: Capture, problems: Problems, now = Date
     } catch (error) {
       const failures = (sealWaits.get(session)?.failures ?? 0) + 1
       sealWaits.set(session, { failures, passes: Math.min(2 ** (failures - 1), SEAL_WAIT_PASSES) })
-      problems.set(`seal ${session}`, error)
+      if (error instanceof NoRoom) console.error(`${new Date().toISOString()} ${error.message}`)
+      else problems.set(`seal ${session}`, error)
     }
   }
   return again
@@ -1586,13 +1601,31 @@ async function readAt(handle: FileHandle, at: number, length: number): Promise<U
   return buffer
 }
 
-async function lineAt(handle: FileHandle, at: number, end: number): Promise<Uint8Array> {
+async function lineWithin(handle: FileHandle, at: number, end: number): Promise<Uint8Array | undefined> {
+  if (at >= end) return undefined
   for (let length = Math.min(4096, end - at); ; length = Math.min(2 * length, end - at)) {
     const read = await readAt(handle, at, length)
     const newline = read.indexOf(10)
     if (newline >= 0) return read.subarray(0, newline)
-    if (at + length === end) throw new Error(`The record at byte ${at} of the journal anyhost compacts has no header line.`)
+    if (at + length === end) return undefined
   }
+}
+
+async function lineAt(handle: FileHandle, at: number, end: number): Promise<Uint8Array> {
+  const line = await lineWithin(handle, at, end)
+  if (line === undefined) throw new Error(`The record at byte ${at} of the journal anyhost compacts has no header line.`)
+  return line
+}
+
+async function lastRecordEnd(handle: FileHandle, from: number, size: number): Promise<number> {
+  let at = from
+  for (let line = await lineWithin(handle, at, size); line !== undefined; line = await lineWithin(handle, at, size)) {
+    const { size: body } = JSON.parse(new TextDecoder().decode(line)) as RecordHeader
+    const to = at + line.length + 1 + body
+    if (to > size) break
+    at = to
+  }
+  return at
 }
 
 async function stagedRecordsOf(handle: FileHandle, size: number, session: string): Promise<Staged[]> {
@@ -1621,7 +1654,7 @@ async function stagedBytes(handle: FileHandle, records: readonly Staged[]): Prom
   return Buffer.concat(parts)
 }
 
-async function droppedOf(handle: FileHandle, records: readonly Staged[], writers: Writers, count: number): Promise<Set<number>> {
+async function droppedOf(handle: FileHandle, records: readonly Staged[], writers: Writers, count: number, isPartial: boolean): Promise<Set<number>> {
   const dropped = new Set(records.flatMap(({ header }, index) => (isTemporary(fileKeyOf(writers, header), EVERY_WRITER) ? [index] : [])))
   let isCodeLater = false
   const laterWhole = new Map<string, Set<string>>()
@@ -1640,6 +1673,7 @@ async function droppedOf(handle: FileHandle, records: readonly Staged[], writers
       laterWhole.set(basename(header.path), whole)
     }
   }
+  if (isPartial) return dropped
   const named = new Set<string>()
   for (const [index, { header, body, to }] of records.entries()) {
     if (!header.path.endsWith('/') || dropped.has(index) || body === to) continue
@@ -1651,7 +1685,7 @@ async function droppedOf(handle: FileHandle, records: readonly Staged[], writers
 }
 
 type Replacement = { readonly header: RecordHeader; readonly body: Uint8Array }
-export type Rewritten = { readonly isCurrent: boolean; readonly ops: number }
+export type Rewritten = { readonly isCurrent: boolean; readonly isPartial: boolean; readonly ops: number }
 
 const representedOf = (header: RecordHeader): number => header.chunks?.reduce((total, [, size]) => total + size, 0) ?? 0
 
@@ -1771,6 +1805,14 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
   const journal = row ?? { sealed: 0, compacted_end: 0, compacted_kept: 0, compact_after: 0 }
   dropSealedSpool(db, session, journal.sealed)
   if (capture.codeRuns.has(session) || capture.codeWaiting.has(session)) return undefined
+  const pieceBytes = Math.max(capture.pieceBytes, journal.compacted_kept)
+  const liveBytes = db.query<{ bytes: number }, [string, string]>('select coalesce(sum(local_size), 0) as bytes from files where session = ? and path not like ?').get(session, 'anyhost:code/%')?.bytes ?? 0
+  const footprint = journal.compacted_kept + Math.min(journal.sealed - journal.compacted_end, pieceBytes + FRAME_BYTES) + 2 * liveBytes
+  const disk = capture.diskOf(dirname(db.filename))
+  if (footprint > disk.free / 2) {
+    const gb = (bytes: number): string => `${(bytes / 1e9).toFixed(1)} GB`
+    throw new NoRoom(`Rewriting ${session}'s journal needs ${gb(footprint)} on a disk with ${gb(disk.free)} free, more than half of it, so anyhost does not start it.`)
+  }
   const listed = await relay.list(journalPrefix(session))
   const leftover = listed.flatMap(({ key }) => (key.startsWith(nextPrefix(session)) ? [key] : []))
   if (leftover.length > 0) await Promise.all(relay.run([{ op: 'delete', keys: leftover, holder: session }]))
@@ -1778,9 +1820,12 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
   const chain = frames.filter((frame) => frame.end !== undefined)
   if (lagMs > 0 && chain.some((frame) => frame.uploaded === undefined)) return undefined
   const young = lagMs === 0 ? undefined : chain.find((frame) => !isCompacted(frame) && (frame.uploaded ?? now) > now - lagMs)
-  if (!isForced) db.query('update journals set compact_after = ? where session = ?').run(young === undefined ? 0 : (young.uploaded ?? now) + lagMs, session)
   const old = young === undefined ? chain : chain.slice(0, chain.indexOf(young))
   const oldEnd = old.at(-1)?.end ?? 0
+  const pieceEnd = journal.compacted_end + pieceBytes
+  const isPieced = old.some(({ end = 0 }) => end >= pieceEnd && end < oldEnd)
+  const compactAfter = young === undefined ? 0 : (young.uploaded ?? now) + lagMs
+  if (!isForced && !isPieced) db.query('update journals set compact_after = ? where session = ?').run(compactAfter, session)
   if (!isForced && oldEnd - journal.compacted_end <= journal.compacted_kept) return undefined
   const staging = join(dirname(db.filename), 'compact', session)
   mkdirSync(dirname(staging), { recursive: true })
@@ -1793,11 +1838,19 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
   const checking = `${staging}.check`
   try {
     const spans: Span[] = []
+    let recordEnd = 0
+    let isPartial = false
     for await (const { frame, bytes, end } of chainOf(relay, chain, 0)) {
       const from = spans.at(-1)?.to ?? 0
       for (let at = 0; at < bytes.length; ) at += (await handle.write(bytes, at, bytes.length - at, from + at)).bytesWritten
       spans.push({ start: frame.start, end, from, to: from + bytes.length, written: frame.written ?? 0 })
+      if (!isPieced || end < pieceEnd || end >= oldEnd) continue
+      recordEnd = await lastRecordEnd(handle, recordEnd, from + bytes.length)
+      if (recordEnd !== from + bytes.length) continue
+      isPartial = true
+      break
     }
+    const pieceOldEnd = isPartial ? (spans.at(-1)?.end ?? oldEnd) : oldEnd
     const records = await stagedRecordsOf(handle, spans.at(-1)?.to ?? 0, session)
     const writers = await devicesOf(relay)
     const ends = new Set([0, ...records.map(({ to }) => to)])
@@ -1807,7 +1860,7 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
     const prefixEnd = oldSpans[reach - 1]?.to ?? 0
     const inPrefix = records.findIndex(({ to }) => to > prefixEnd)
     const count = inPrefix < 0 ? records.length : inPrefix
-    const dropped = await droppedOf(handle, records, writers, count)
+    const dropped = await droppedOf(handle, records, writers, count, isPartial)
     const { replaced, folded } = await foldsOf(capture, session, handle, records, dropped, count, read)
     const gone = new Set([...[...dropped].filter((index) => index < count), ...folded])
     const keptOf = (index: number): number => {
@@ -1882,18 +1935,20 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
     if (isWhole && goneParts.size > 0) rmSync(join(dirname(db.filename), 'code', session), { recursive: true, force: true })
     db.transaction(() => {
       if (isWhole) for (const path of goneParts) db.query('delete from files where session = ? and path = ?').run(session, path)
-      if (isWhole) db.query('update journals set compacted_end = ?, compacted_kept = ? where session = ?').run(oldEnd, kept, session)
+      if (isWhole) db.query('update journals set compacted_end = ?, compacted_kept = ? where session = ?').run(pieceOldEnd, kept, session)
+      if (isWhole && !isForced && !isPartial) db.query('update journals set compact_after = ? where session = ?').run(compactAfter, session)
       db.query('update journals set replaced = max(replaced, ?) where session = ?').run(Number(published.length > 0 || stale.length > 0), session)
     })()
     const picked = new Set(framesOf(session, await relay.list(journalPrefix(session))).frames.map(({ key }) => key))
     const stored = (db.query<{ count: number }, []>('select count(*) as count from stored_chunks').get()?.count ?? 0) - chunksBefore
     const isCurrent =
       isWhole &&
+      !isPartial &&
       published.every((key) => picked.has(key)) &&
       count === records.length &&
       !records.some((record, index) => record.header.base !== undefined && !gone.has(index) && !replaced.has(index))
     const swept = isCurrent ? await sweepChunks(capture, session, live, now) : 0
-    return { isCurrent, ops: swept + 2 + chain.length + reads + stored + 3 * written.length + written.reduce((total, { changed }) => total + changed.reduce((sum, { header }) => sum + (header.chunks?.length ?? 0), 0), 0) }
+    return { isCurrent, isPartial: isWhole && isPartial, ops: swept + 2 + chain.length + reads + stored + 3 * written.length + written.reduce((total, { changed }) => total + changed.reduce((sum, { header }) => sum + (header.chunks?.length ?? 0), 0), 0) }
   } finally {
     await handle.close()
     rmSync(staging, { force: true })
@@ -1936,7 +1991,7 @@ export async function rewriteNext(capture: Capture, problems: Problems, now = Da
     .query<{ session: string; tool: Tool }, [number, number]>(`select session, tool from journals where ${HELD} and end = sealed and session in (select session from doomed_chunks where at <= ?1) and session not in (select session from rewrites where done = 0 and at > ?2) limit 1`)
     .get(now - DOOM_MS, now - DAY_MS)
   const held = db
-    .query<{ session: string; tool: Tool }, [number, number]>(`select session, tool from journals where ${HELD} and end = sealed and session not in (select session from rewrites where (done = 1 and rules = ?1) or at > ?2) order by written_at limit 1`)
+    .query<{ session: string; tool: Tool }, [number, number]>(`select session, tool from journals where ${HELD} and end = sealed and session not in (select session from rewrites where (done = 1 and rules = ?1) or (at > ?2 and failure != '')) order by written_at limit 1`)
     .get(REWRITE_RULES, now - DAY_MS)
   const next = sweep ?? held
   if (next === null) return undefined
@@ -1951,13 +2006,14 @@ export async function rewriteNext(capture: Capture, problems: Problems, now = Da
       return undefined
     }
     await deleteReplaced(relay, session)
-    const failure = rewritten.isCurrent ? '' : `A record of ${session}'s journal still names a base whose file does not replay to its record's sha256, so anyhost keeps it as it is.`
+    const failure = rewritten.isCurrent || rewritten.isPartial ? '' : `A record of ${session}'s journal still names a base whose file does not replay to its record's sha256, so anyhost keeps it as it is.`
     record(rewritten.isCurrent, rewritten.ops + 1, failure)
     if (failure === '') problems.clear(`rewrite ${session}`)
     else problems.set(`rewrite ${session}`, failure)
   } catch (error) {
     record(false, 1, error instanceof Error ? error.message : String(error))
-    problems.set(`rewrite ${session}`, error)
+    if (error instanceof NoRoom) console.error(`${new Date().toISOString()} ${error.message}`)
+    else problems.set(`rewrite ${session}`, error)
   }
   return session
 }

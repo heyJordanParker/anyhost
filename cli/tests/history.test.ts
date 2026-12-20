@@ -4,13 +4,13 @@ import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from '
 import { dirname, join } from 'node:path'
 import zlib from 'node:zlib'
 import { NOTHING_SHOWN } from '../src/activity.ts'
-import { chunkKey, decompress, openCapture, openDatabase, piecesOf, QUIET_MS, rewriteNext, sealQuiet, sha256, writeIndex, type Capture, type RecordHeader } from '../src/capture.ts'
+import { chunkKey, compressHot, continueJournal, decompress, encodeRecord, openCapture, openDatabase, piecesOf, QUIET_MS, rewriteNext, sealQuiet, sha256, writeIndex, type Capture, type RecordHeader } from '../src/capture.ts'
 import type { Device } from '../src/device.ts'
 import { forkAgent, type MoveHere } from '../src/move.ts'
 import { restore } from '../src/resume.ts'
 import { agentsOf, downloadJournal } from '../src/sessions.ts'
 import { forkedTranscript, piecesFrom } from '../src/transcript.ts'
-import { eventLoopDuring, failTest, memoryRelay, noCode, until, type MemoryRelay } from './memory.ts'
+import { eventLoopDuring, failTest, memoryRelay, noCode, until, welcomed, type MemoryRelay } from './memory.ts'
 import { anyhostOn, captureOn, HOST, isUploaded, machineFor, metadataLine, serveOn, SESSION, temporaryFolder, uploadFiles } from './program.ts'
 
 const mac: Device = { id: 'device-mac', name: 'mac', os: 'darwin', arch: 'arm64' }
@@ -264,6 +264,111 @@ test('a rewrite the program stopped in the middle of waits a day as a failed one
 
   expect(passes).toEqual([undefined, PARENT])
   expect((await replayedOf(relay, PARENT)).get(parent)).toBe(history)
+}, 60_000)
+
+const OTHER = 'b0b0b0b0-0000-4000-8000-000000000000'
+
+async function compactor(relay: MemoryRelay, options: { readonly pieceBytes?: number; readonly diskOf?: Capture['diskOf'] } = {}, folder = temporaryFolder()): Promise<Capture> {
+  const roots = { home: join(folder, 'home'), claudeHome: join(folder, 'home', '.claude'), claudeTmp: join(folder, 'tmp'), codexHome: join(folder, 'home', '.codex') }
+  const capture = openCapture(relay.connect(mac, roots), mac, roots, { db: openDatabase(join(folder, 'state')), code: noCode, codeEveryMs: 0, ...options })
+  await welcomed(capture.relay)
+  return capture
+}
+
+function journalWriter(capture: Capture, relay: MemoryRelay, session: string) {
+  const log = join(capture.roots.home, 'log.jsonl')
+  const state = join(capture.roots.home, 'state.json')
+  const texts = new Map([[log, ''], [state, '']])
+  const position = (at: number): string => String(at).padStart(16, '0')
+  let end = 0
+  let step = 0
+  let largest = 0
+  const recordOf = (path: string, at: number, text: string): Uint8Array[] => {
+    const after = `${at === 0 ? '' : (texts.get(path) ?? '')}${text}`
+    texts.set(path, after)
+    return encodeRecord({ device: mac.id, path, at, size: Buffer.byteLength(text), after: { size: Buffer.byteLength(after), sha256: sha256(new TextEncoder().encode(after)) } }, new TextEncoder().encode(text))
+  }
+  return {
+    texts,
+    largest: () => largest,
+    seal: async (frames: number, pad: number): Promise<void> => {
+      for (let index = 0; index < frames; index += 1, step += 1) {
+        const frame = Buffer.concat([...recordOf(log, Buffer.byteLength(texts.get(log) ?? ''), `{"step":${step}}\n`), ...recordOf(state, 0, `{"step":${step},"pad":"${'x'.repeat(pad)}"}`)])
+        await relay.objects.put(`journals/${session}/sealed/${position(end)}-${position(end + frame.length)}.zst`, await compressHot(frame))
+        end += frame.length
+        largest = Math.max(largest, frame.length)
+      }
+      continueJournal(capture.db, { session, tool: 'claude', end, sealed: end }, [])
+    },
+  }
+}
+
+const compactionOf = (capture: Capture, session: string) =>
+  capture.db.query<{ sealed: number; compacted_end: number; compacted_kept: number; done: number | null; failure: string | null }, [string]>('select sealed, compacted_end, compacted_kept, done, failure from journals left join rewrites using (session) where session = ?').get(session)
+
+test('a rewrite compacts a journal longer than a piece in passes that follow each other, each staging at most the head, one piece and one frame, and the journal replays as it was', async () => {
+  const relay = await memoryRelay()
+  const capture = await compactor(relay, { pieceBytes: 3_000 })
+  const journal = journalWriter(capture, relay, PARENT)
+  await journal.seal(12, 1_000)
+  const now = Date.now()
+  const steps: { readonly end: number; readonly limit: number }[] = []
+
+  for (let pass = 0; pass < 20 && compactionOf(capture, PARENT)?.done !== 1; pass += 1) {
+    const before = compactionOf(capture, PARENT)
+    expect(await rewriteNext(capture, failTest, now)).toBe(PARENT)
+    const after = compactionOf(capture, PARENT)
+    steps.push({ end: (after?.compacted_end ?? 0) - (before?.compacted_end ?? 0), limit: Math.max(3_000, before?.compacted_kept ?? 0) + journal.largest() })
+  }
+
+  expect(steps.length).toBeGreaterThan(2)
+  expect(steps.filter(({ end, limit }) => end <= 0 || end > limit)).toEqual([])
+  expect(compactionOf(capture, PARENT)).toMatchObject({ done: 1, failure: '' })
+  expect(compactionOf(capture, PARENT)?.compacted_end).toBe(compactionOf(capture, PARENT)?.sealed)
+  expect(await replayedOf(relay, PARENT)).toEqual(journal.texts)
+}, 60_000)
+
+test('a rewrite of a journal whose compacted head is larger than a piece compacts its whole tail in one piece', async () => {
+  const relay = await memoryRelay()
+  const folder = temporaryFolder()
+  const first = await compactor(relay, {}, folder)
+  const journal = journalWriter(first, relay, PARENT)
+  await journal.seal(12, 1_000)
+  expect(await rewriteNext(first, failTest)).toBe(PARENT)
+  const head = compactionOf(first, PARENT)?.compacted_kept ?? 0
+  await journal.seal(1, 300)
+  writtenByOlderAnyhost(first, PARENT)
+  const small = await compactor(relay, { pieceBytes: 500 }, folder)
+  const tail = (compactionOf(small, PARENT)?.sealed ?? 0) - (compactionOf(small, PARENT)?.compacted_end ?? 0)
+
+  expect(await rewriteNext(small, failTest)).toBe(PARENT)
+
+  expect([tail > 500, tail <= head]).toEqual([true, true])
+  expect(compactionOf(small, PARENT)).toMatchObject({ done: 1, failure: '' })
+  expect(compactionOf(small, PARENT)?.compacted_end).toBe(compactionOf(small, PARENT)?.sealed)
+  expect(await replayedOf(relay, PARENT)).toEqual(journal.texts)
+}, 60_000)
+
+test('a rewrite that needs more than half the free disk stages nothing and raises no problem, and the next session still rewrites', async () => {
+  const relay = await memoryRelay()
+  const capture = await compactor(relay, { diskOf: () => ({ free: 2_000, size: 100_000 }) })
+  const large = journalWriter(capture, relay, PARENT)
+  await large.seal(10, 1_000)
+  const small = journalWriter(capture, relay, OTHER)
+  await small.seal(1, 10)
+  const logged = spyOn(console, 'error').mockImplementation(() => undefined)
+  whenTestEnds(() => logged.mockRestore())
+  const before = relay.requests.length
+
+  const rewritten = [await rewriteNext(capture, failTest), await rewriteNext(capture, failTest)]
+
+  expect(rewritten.sort()).toEqual([OTHER, PARENT].sort())
+  expect(relay.requests.slice(before).flat().filter((op) => 'key' in op && String(op.key).startsWith(`journals/${PARENT}/`))).toEqual([])
+  expect(compactionOf(capture, PARENT)).toMatchObject({ compacted_end: 0, done: 0 })
+  expect(compactionOf(capture, PARENT)?.failure).toContain('more than half')
+  expect(logged).toHaveBeenCalledWith(expect.stringContaining('more than half'))
+  expect(compactionOf(capture, OTHER)).toMatchObject({ done: 1, failure: '' })
+  expect(await replayedOf(relay, OTHER)).toEqual(small.texts)
 }, 60_000)
 
 test('a fork of version 1 derives exactly these bytes from this source, so every fork record keeps restoring as later versions come', async () => {
