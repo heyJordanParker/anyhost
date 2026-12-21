@@ -65,12 +65,13 @@ export async function cmod(args: readonly string[], { stdin, env = process.env, 
 
 type Listed = ReturnType<CmodInterfaces['cmod/Sessions']['methods']['sessions']>[number]
 type SessionProcess = Awaited<ReturnType<CmodInterfaces['cmod/Sessions']['methods']['open']>>
-type Listing = Pick<Listed, 'id' | 'release' | 'device' | 'parent' | 'repository' | 'repositoryUrl' | 'root'> & { readonly instance?: string; readonly branches?: readonly string[]; readonly process?: SessionProcess }
-export type Running = Pick<Listing, 'id' | 'release' | 'parent' | 'instance' | 'branches'> & { readonly process: SessionProcess }
+type Listing = Pick<Listed, 'id' | 'release' | 'device' | 'parent' | 'repository' | 'repositoryUrl' | 'root' | 'activity'> & { readonly instance?: string; readonly branches?: readonly string[]; readonly process?: SessionProcess }
+export type Running = Pick<Listing, 'id' | 'release' | 'parent' | 'instance' | 'branches' | 'activity'> & { readonly process: SessionProcess }
 type WaitCondition = SessionProcess['status'] | 'ended'
 
 export type SessionRead = (session: string) => Promise<Listing | undefined>
-export type SessionChange = CmodInterfaces['cmod/Sessions']['events']['Change']
+type CmodChange = CmodInterfaces['cmod/Sessions']['events']['Change']
+export type SessionChange = Omit<CmodChange, 'status'> & { readonly status?: NonNullable<CmodChange['status']> & Pick<Listed, 'activity'> }
 export type RunningReader = {
   readonly all: () => Promise<readonly Running[]>
   readonly one: (session: string) => Promise<readonly Running[]>
@@ -120,7 +121,7 @@ export function runningReader(device: string, sessionRead: () => SessionRead | u
     const { session, part, data, status } = change
     const process = status?.process
     if (part === 'running' && data !== undefined) return inTurn(async () => (known = [...known.filter(({ id }) => id !== session), ...runsOn(device)(data)].sort(byId)))
-    if (part === 'status' && process !== undefined && known.some(({ id }) => id === session)) return inTurn(async () => (known = known.map((each) => (each.id === session ? ({ ...each, process } as Running) : each))))
+    if (part === 'status' && process !== undefined && known.some(({ id }) => id === session)) return inTurn(async () => (known = known.map((each) => (each.id === session ? ({ ...each, process, activity: status?.activity } as Running) : each))))
     return one(session)
   }
   const synced = (sessions: ReadonlySet<string>): Promise<readonly Running[]> => inTurn(async () => (known = known.filter(({ id }) => sessions.has(id))))

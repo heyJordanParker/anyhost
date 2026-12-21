@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.27.0] - 2026-12-21
+
+### Added
+- Each working agent in anyhost's list carries what it is doing now, the one line Claude Code shows for its current step, from this machine and from every other machine, so Herdr's sidebar can show it.
+
 ## [0.26.1] - 2026-12-20
 
 ### Fixed

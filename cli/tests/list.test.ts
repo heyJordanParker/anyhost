@@ -270,3 +270,23 @@ test('a session a /clear started lists the session it continues from as its sour
   expect(await sourceOf()).toBe(OTHER_SESSION)
 }, 60_000)
 
+
+test("a working session's activity lists on this machine and on another machine, and an idle one lists none", async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay)
+  const worker = await workerOn(relay)
+  type Listed = { agents: { id: string; status: string; activity: string }[] }
+  const agentOn = async (env: Record<string, string>) => (JSON.parse((await anyhostOn(env, ['list', '--json', '--brief'])).out) as Listed).agents.find(({ id }) => id === SESSION)
+  await laptop.status('busy', Date.now(), 'Printing a word')
+
+  await until(async () => (await agentOn(worker.env))?.activity === 'Printing a word', "the laptop's activity reaching the worker")
+  const here = await agentOn(laptop.env)
+  await laptop.status('idle')
+  await until(async () => (await agentOn(worker.env))?.status === 'idle', "the laptop's idle status reaching the worker")
+  const idleThere = await agentOn(worker.env)
+  const idleHere = await agentOn(laptop.env)
+
+  expect(here?.activity).toBe('Printing a word')
+  expect(idleThere?.activity).toBe('')
+  expect(idleHere?.activity).toBe('')
+}, 60_000)

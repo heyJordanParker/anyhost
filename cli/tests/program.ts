@@ -493,9 +493,10 @@ export async function runningOn(relay: MemoryRelay, device = LAPTOP, person: Rec
   writeFileSync(transcript, `{"type":"user","cwd":"${cwd}","sessionId":"${SESSION}","message":{"role":"user","content":"Plan the trip"}}\n`)
   const claude = spawnForTest(argv)
   const HOOKS: Readonly<Record<string, string>> = { busy: 'turnStart', waiting: 'asked', idle: 'turnEnd', shell: 'turnEnd' }
-  const record = (value: string, at = Date.now()): void => writeFileSync(join(home, '.claude', 'sessions', `${claude.pid}.json`), JSON.stringify({ pid: claude.pid, sessionId: SESSION, kind: 'interactive', cwd, status: value, statusUpdatedAt: at }))
-  const status = async (value: string, at = Date.now()): Promise<void> => {
-    record(value, at)
+  const record = (value: string, at = Date.now(), activity?: string): void =>
+    writeFileSync(join(home, '.claude', 'sessions', `${claude.pid}.json`), JSON.stringify({ pid: claude.pid, sessionId: SESSION, kind: 'interactive', cwd, status: value, statusUpdatedAt: at, ...(activity === undefined ? {} : { activity }) }))
+  const status = async (value: string, at = Date.now(), activity?: string): Promise<void> => {
+    record(value, at, activity)
     await hookOn(laptop.socket, HOOKS[value] ?? 'turnEnd', cwd)
   }
   record('idle')

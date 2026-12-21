@@ -87,6 +87,7 @@ export type Agent = ListedSession & {
   readonly terminal: string
   readonly runner: string
   readonly status: Protocol.AgentStatus | ''
+  readonly activity: string
   readonly statusSince: string
   readonly background: boolean
   readonly state: AgentState
@@ -254,6 +255,7 @@ export async function agentsOf(
       terminal: terminals.tabs.get(session.id) ?? '',
       runner: terminals.runners.get(session.id) ?? '',
       status,
+      activity: shown.activity[session.id] ?? '',
       statusSince: sinceOf(session.id),
       background: background.has(session.id),
       deleted: placed.state === 'deleted',
@@ -273,7 +275,7 @@ export async function agentsOf(
     return { agent, inputs: inputsOf(session), changesAt: placed.changesAt }
   }
   const inputsOf = (session: ListedSession): readonly unknown[] => [
-    base.get(session.id), session.parent, parentOf(session.id), statusOf(session.id), shown.since[session.id], terminals.tabs.get(session.id), terminals.runners.get(session.id), background.has(session.id), shownAt.get(session.id),
+    base.get(session.id), session.parent, parentOf(session.id), statusOf(session.id), shown.activity[session.id], shown.since[session.id], terminals.tabs.get(session.id), terminals.runners.get(session.id), background.has(session.id), shownAt.get(session.id),
   ]
   const isEveryStale = store.shared !== shared || now - store.syncedAt >= RESYNC_MS
   const stale = new Set<string>()

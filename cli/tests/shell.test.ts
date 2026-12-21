@@ -30,6 +30,7 @@ const agent = (id: string, fields: Partial<Agent> = {}): Agent =>
     terminal: '',
     runner: '',
     status: '',
+    activity: '',
     statusSince: '',
     background: false,
     state: 'inbox',
@@ -193,3 +194,12 @@ test('a search the sidebar asks over its stream answers the matching sessions', 
   expect(answer['id']).toBe(7)
   expect((answer['rows'] as Row[]).map(({ id, title }) => ({ id, title }))).toEqual([{ id: SESSION, title: 'Plan the trip' }])
 }, 60_000)
+
+test("a working agent's row carries its activity, so Herdr draws its current step", () => {
+  const { rows } = shellOf([agent('working', { status: 'working', activity: 'Printing a word' }), agent('idle')], new Set())
+
+  expect(rows.map(({ id, activity }) => ({ id, activity })).sort((a, b) => a.id.localeCompare(b.id))).toEqual([
+    { id: 'idle', activity: '' },
+    { id: 'working', activity: 'Printing a word' },
+  ])
+})

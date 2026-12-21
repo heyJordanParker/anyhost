@@ -123,9 +123,9 @@ export type Routed =
   | { readonly t: 'forked'; readonly id: string; readonly to: string; readonly session: string }
   | { readonly t: 'forked'; readonly id: string; readonly to: string; readonly error: string }
   | { readonly t: 'list'; readonly id: string; readonly to: string }
-  | { readonly t: 'listed'; readonly id: string; readonly to: string; readonly statuses: Readonly<Record<string, AgentStatus>>; readonly since?: Readonly<Record<string, number>>; readonly background?: readonly string[]; readonly parents?: Readonly<Record<string, string>> }
+  | { readonly t: 'listed'; readonly id: string; readonly to: string; readonly statuses: Readonly<Record<string, AgentStatus>>; readonly since?: Readonly<Record<string, number>>; readonly background?: readonly string[]; readonly parents?: Readonly<Record<string, string>>; readonly activity?: Readonly<Record<string, string>> }
   | { readonly t: 'stored'; readonly to: string; readonly key: string; readonly etag: string }
-  | { readonly t: 'statuses'; readonly to: string; readonly statuses: Readonly<Record<string, AgentStatus>>; readonly since?: Readonly<Record<string, number>>; readonly background?: readonly string[]; readonly parents?: Readonly<Record<string, string>> }
+  | { readonly t: 'statuses'; readonly to: string; readonly statuses: Readonly<Record<string, AgentStatus>>; readonly since?: Readonly<Record<string, number>>; readonly background?: readonly string[]; readonly parents?: Readonly<Record<string, string>>; readonly activity?: Readonly<Record<string, string>> }
   | { readonly t: 'cmod'; readonly to: string; readonly message: unknown }
 export type AgentStatus = 'working' | 'idle' | 'waiting'
 export type Mail = { readonly type: 'prompt' | 'note'; readonly as?: 'person'; readonly from?: { readonly session: string; readonly title: string }; readonly replyTo?: number }

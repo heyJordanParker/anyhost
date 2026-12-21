@@ -5,7 +5,7 @@ export const OLDER_SETTLED_PAGE = 25
 export const SEARCH_MOST = 200
 const LAST_SAID_LENGTH = 160
 
-export const shellRowOf = ({ id, tool, title, cwd, repo, repoFolder, machine, holder, entrypoint, lastSaid, lastActivity, lastPromptAt, status, statusSince, background, terminal, runner, state, stateSince, isAsking, snoozedUntil, visitedAt, deleted, parent, instance, isHeadless, metadata, rule, source, pinned, tags, stage }: Agent) => ({
+export const shellRowOf = ({ id, tool, title, cwd, repo, repoFolder, machine, holder, entrypoint, lastSaid, lastActivity, lastPromptAt, status, activity, statusSince, background, terminal, runner, state, stateSince, isAsking, snoozedUntil, visitedAt, deleted, parent, instance, isHeadless, metadata, rule, source, pinned, tags, stage }: Agent) => ({
   id,
   tool,
   title,
@@ -21,6 +21,7 @@ export const shellRowOf = ({ id, tool, title, cwd, repo, repoFolder, machine, ho
   lastActivity,
   lastPromptAt: lastPromptAt ?? '',
   status,
+  activity,
   statusSince,
   background,
   state,

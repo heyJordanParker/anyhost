@@ -671,9 +671,9 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     stopping: new Map(),
     onStatusElsewhere: (machine, session, status) => {
       const kept = othersStatuses.get(machine)?.shown ?? NOTHING_SHOWN
-      const { statuses, since, background } = kept
+      const { statuses, since, background, activity } = kept
       if (statuses[session] === status || (status === 'working' && background.includes(session))) return
-      othersStatuses.set(machine, { shown: { ...kept, statuses: { ...statuses, [session]: status }, since: Object.fromEntries(Object.entries(since).filter(([id]) => id !== session)), background: background.filter((id) => id !== session) }, at: Date.now() })
+      othersStatuses.set(machine, { shown: { ...kept, statuses: { ...statuses, [session]: status }, since: Object.fromEntries(Object.entries(since).filter(([id]) => id !== session)), background: background.filter((id) => id !== session), activity: Object.fromEntries(Object.entries(activity).filter(([id]) => id !== session)) }, at: Date.now() })
       sessionsChanged()
     },
     runnerNow: async (session, waitMs = 0) => {

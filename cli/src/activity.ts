@@ -8,17 +8,19 @@ export type Shown = {
   readonly since: Readonly<Record<string, number>>
   readonly background: readonly string[]
   readonly parents: Readonly<Record<string, string>>
+  readonly activity: Readonly<Record<string, string>>
 }
 
-export const NOTHING_SHOWN: Shown = { statuses: {}, since: {}, background: [], parents: {} }
+export const NOTHING_SHOWN: Shown = { statuses: {}, since: {}, background: [], parents: {}, activity: {} }
 
-export const shownFrom = ({ statuses, since = {}, background = [], parents = {} }: Pick<Shown, 'statuses'> & Partial<Shown>): Shown => ({ statuses: { ...statuses }, since: { ...since }, background: [...background], parents: { ...parents } })
+export const shownFrom = ({ statuses, since = {}, background = [], parents = {}, activity = {} }: Pick<Shown, 'statuses'> & Partial<Shown>): Shown => ({ statuses: { ...statuses }, since: { ...since }, background: [...background], parents: { ...parents }, activity: { ...activity } })
 
 export const shownTogether = (all: readonly Shown[]): Shown => ({
   statuses: Object.assign({}, ...all.map(({ statuses }) => statuses)) as Shown['statuses'],
   since: Object.assign({}, ...all.map(({ since }) => since)) as Shown['since'],
   background: all.flatMap(({ background }) => background),
   parents: Object.assign({}, ...all.map(({ parents }) => parents)) as Shown['parents'],
+  activity: Object.assign({}, ...all.map(({ activity }) => activity)) as Shown['activity'],
 })
 
 const sinceOf = ({ process }: Running): number => Date.parse(process.statusSince ?? process.startedAt)
@@ -38,5 +40,6 @@ export function shownOf(running: readonly Running[], before: Shown = NOTHING_SHO
     since: Object.fromEntries(running.map((each) => [each.id, before.statuses[each.id] === statuses[each.id] ? (before.since[each.id] ?? sinceOf(each)) : sinceOf(each)])),
     background: running.filter(isBackground).map(({ id }) => id),
     parents: Object.fromEntries(running.flatMap(({ id, parent }) => (parent === undefined || parent === '' ? [] : [[id, parent]]))),
+    activity: Object.fromEntries(running.flatMap(({ id, activity }) => (activity === undefined || activity === '' || statuses[id] !== 'working' ? [] : [[id, activity]]))),
   }
 }

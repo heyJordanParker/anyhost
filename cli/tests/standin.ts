@@ -13,7 +13,7 @@ const isAlive = (pid: number): boolean => {
     return false
   }
 }
-const recordOf = (path: string): { readonly sessionId?: string; readonly status?: string; readonly statusUpdatedAt?: number; readonly parkedJobId?: string } | undefined => {
+const recordOf = (path: string): { readonly sessionId?: string; readonly status?: string; readonly statusUpdatedAt?: number; readonly parkedJobId?: string; readonly activity?: string } | undefined => {
   try {
     return JSON.parse(readFileSync(path, 'utf8'))
   } catch {
@@ -49,6 +49,7 @@ function running(faked: string): Listed[] {
         device: { id: process.env['ANYHOST_DEVICE_ID'] },
         ...(parent === undefined ? {} : { parent }),
         ...(branches.length === 0 ? {} : { branches }),
+        ...(record.activity === undefined ? {} : { activity: record.activity }),
         release: { idleAfterMs: 86400000 },
         process: {
           id: `process-${pid}`,
