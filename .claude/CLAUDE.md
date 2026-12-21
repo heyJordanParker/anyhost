@@ -17,15 +17,17 @@ anyhost keeps every Claude Code session of every machine the Architect works on 
 
 ## Commands
 
-- CI runs these on Linux, as devbox runs, and CI on the land branch is the gate that counts:
-  - `bun run --cwd cli check` type-checks the program.
-  - `bun run --cwd relay check` type-checks the Worker against Cloudflare's types.
-  - `bun run --cwd cli test` runs `cli/tests/`.
-  - `cmod check .` type-checks, lints with oxlint and runs the mod's and the relay's tests.
-- The program's checks and tests first build `relay/dist/relay.js`, which the program embeds, and need `bun install --cwd relay` for Miniflare.
+- The program's tests need `relay/dist/relay.js`, which `bun run --cwd cli check` builds, and `bun install --cwd relay` for Miniflare.
 - `main` is the development branch and `release` the production branch, which only `cmod publish` in CI moves. `main`'s ruleset refuses a commit without green `mod` and `program` checks, so a change lands by pushing `land/<thread id>` and, once its CI run is green, pushing that commit to `main`. The release job alone bypasses the ruleset, with the deploy key `RELEASE_DEPLOY_KEY`, because GitHub lets no app bypass a ruleset on a personal account.
 - A release raises only `.claude-plugin/plugin.json`'s `version`. A push to `main` publishes `v<version>` once CI passes, as `docs/releasing.md` says.
 - Unreleased repository code never runs against the live relay: a version it does not know locks the installed anyhost out.
+
+### Run only the checks of the part you changed, once, then push to the land branch
+CI on the land branch is the gate. It runs every check on Linux, as devbox runs.
+- `cli/`: `bun run --cwd cli check` type-checks the program, and `bun test --cwd cli ./tests/<name>.test.ts` runs one test file. Run the files that cover the change.
+- `relay/`: `bun run --cwd relay check` type-checks the Worker against Cloudflare's types, and `bun test ./relay/relay.test.ts` runs its tests.
+- `src/`, `hooks/`, `setup/`, `types/` and `tests/`: `cmod check .` type-checks, lints with oxlint and runs the mod's and the relay's tests.
+- A step in `MIGRATIONS` or a change to `relay/protocol.ts`: `bun run --cwd cli test` also runs all of `cli/tests/`.
 
 ## Code
 

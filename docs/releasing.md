@@ -6,19 +6,7 @@
 
 1. Raise `version` in `.claude-plugin/plugin.json`, in the release commit alone, which is pushed right away, as `npm version` and `cargo release` raise it. The relay refuses an anyhost older than the newest one a machine connected with, so a linked checkout that ran an unreleased version leaves the machine refused once it is unlinked. The `anyhost` program prints the same version, because it reads that file when it is built. On a machine whose anyhost is `cmod link`ed to this checkout, run `cmod setup .` right after: cmod's link watch installs the program at the new version, while its setup record stays at the old one until setup runs, and the relay refuses the older program anyhost last connected with (4426), so the service restarts in a loop until then.
 2. Add a `## [<version>] - <date>` section to `CHANGELOG.md` with what changed for the people who use anyhost. `cmod publish` refuses a version without one.
-3. Run, in this order, then commit:
-
-   ```bash
-   bun install
-   bun install --cwd cli
-   bun install --cwd relay
-   bun run --cwd cli check
-   bun run --cwd relay check
-   bun test ./cli/tests
-   cmod check .
-   ```
-
-   `bun run --cwd cli check` writes `relay/dist/relay.js`, the relay the program carries, which the program's tests need, and they run the relay with Miniflare from `relay/node_modules`. `cmod check .` runs the mod's and the relay's tests.
+3. Run `bun install`, `bun install --cwd cli` and `bun install --cwd relay`, then the checks `.claude/CLAUDE.md` names for the parts the release changes, and commit.
 4. Land the commit through its own branch, named for its Board thread:
 
    ```bash
