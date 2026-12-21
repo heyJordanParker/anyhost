@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.28.0] - 2026-12-21
+
+### Removed
+- anyhost no longer lists, backs up, moves or resumes Codex sessions. Each machine forgets the Codex sessions it kept, and they leave Herdr's sidebar. The Codex copies already in R2 stay.
+
 ## [0.27.0] - 2026-12-21
 
 ### Added

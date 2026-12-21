@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, openSync, readdirSync, readFileSync, statSync, watch, writeSync } from 'node:fs'
+import { appendFileSync, existsSync, readdirSync, readFileSync, statSync, watch } from 'node:fs'
 import { join } from 'node:path'
 
 const STATUS_OF: Readonly<Record<string, string>> = { busy: 'running', idle: 'ready', shell: 'ready', waiting: 'waiting' }
@@ -107,7 +107,6 @@ function wait(faked: string, session: string, options: readonly string[]): Promi
 
 const entryOf = (type: string, session: string, text: string, cwd: string): object => {
   const timestamp = new Date().toISOString()
-  if (type === 'codex') return { timestamp, type: 'event_msg', payload: { type: 'user_message', message: text } }
   if (type === 'enqueue') return { type: 'queue-operation', operation: 'enqueue', timestamp, sessionId: session, content: text }
   return { type: 'user', isSidechain: false, sessionId: session, ...(cwd === '' ? {} : { cwd }), timestamp, message: { role: 'user', content: text } }
 }
@@ -123,10 +122,7 @@ if (verb === 'list') console.log(JSON.stringify(running(rest[0] ?? '')))
 else if (verb === 'wait') process.exitCode = await wait(rest[0] ?? '', rest[1] ?? '', rest.slice(2))
 else if (verb === 'entry') console.log(JSON.stringify(entryOf(rest[0] ?? '', rest[1] ?? '', rest[2] ?? '', rest[3] ?? '')))
 else if (verb === 'metadata') console.log(JSON.stringify(metadataOf(rest[0] ?? 'null')))
-else if (verb === 'hold') {
-  writeSync(openSync(rest[0] ?? '', 'a'), '{}\n')
-  setInterval(() => undefined, 600_000)
-} else {
+else {
   appendFileSync('/dev/stderr', `standin: ${verb} is not a verb.\n`)
   process.exitCode = 2
 }

@@ -29,7 +29,7 @@ import { profiled, PROFILE_MOST_SECONDS } from './profile.ts'
 import { hasCopyHere, markOldDeletesOnce, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
 import { anyhostEntryOf, archive, askPurge, markDeleted, tagsOf, taggedMetadata, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
 import { copyT3Marks } from './t3.ts'
-import { codexSessionOf, codexState, filesUnder, isCodexRun, ownerOf, transcriptOf, watchedFolders, type Tool } from './transcript.ts'
+import { filesUnder, ownerOf, transcriptOf, watchedFolders, type Tool } from './transcript.ts'
 
 const BACKUP_MS = Number(process.env['ANYHOST_BACKUP_MS'] ?? 60_000)
 const SWEEP_ALL_MS = 60 * 60_000
@@ -792,9 +792,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     })
   }
   const runnerTerminals = async (): Promise<Map<string, string>> => {
-    const runners = new Map((await runsOf()).map(([address, session]) => [session, address]))
-    for (const [session, address] of sessionTerminals()) if (!runners.has(session) && journalOf(capture.db, session)?.tool === 'codex') runners.set(session, address)
-    return runners
+    return new Map((await runsOf()).map(([address, session]) => [session, address]))
   }
   const asleepSessions = async (): Promise<string[]> => {
     const runs = new Set(runningNow.map(({ id }) => id))
@@ -811,9 +809,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     for (const [address, terminal] of terminals) {
       const attached = terminal.labels[CMOD_SESSION_LABEL] ?? ''
       if (isHere(address) && terminal.state === 'live' && attached !== '' && terminal.labels[SPACE_LABEL] !== undefined) tabs.push([address, attached, terminal.pid ?? undefined])
-      if (!isHere(address) || terminal.state !== 'live' || terminal.foreground === null || sessionIn(address) !== '' || !isCodexRun(terminal.foreground.argv)) continue
-      const codex = codexSessionOf(terminal.foreground.pid)
-      if (codex !== undefined) tabs.push([address, codex, terminal.foreground.pid])
     }
     for (const [address, session, pid] of tabs) {
       if (mover.stopping.has(session)) continue
@@ -847,7 +842,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         await closeTab(address)
         continue
       }
-      await sendTo(address, journal?.tool === 'codex' ? `exec codex resume ${session}` : `exec '${await cmodPath()}' sessions attach ${session}`)
+      await sendTo(address, `exec '${await cmodPath()}' sessions attach ${session}`)
     }
   }
   const attachNow = (): void => void settle('attached', attachInPlace)
@@ -941,7 +936,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     for (const wake of [...runnerWaits]) wake()
     if (change === undefined) refreshRunning()
     if (change === undefined || change.type === 'created' || change.type === 'removed') closeEndedNow()
-    if (change === undefined || change.type === 'created' || change.type === 'restarted' || (change.type === 'foreground' && isCodexRun(now.get(change.address)?.foreground?.argv ?? []))) labelNow()
+    if (change === undefined || change.type === 'created' || change.type === 'restarted') labelNow()
     if (change === undefined || change.type === 'foreground' || change.type === 'lost') attachNow()
     if (change !== undefined) archiveClosed(change)
     if (change?.type === 'turn' && labelledShown.has(change.address) && sessionIn(change.address) !== '') unvisited.add(sessionIn(change.address))
@@ -961,8 +956,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   const watchable: readonly { readonly folder: string; readonly depth: number }[] = [...watchedFolders(roots), ...[dataRoot(), boardFolder(), sessionFolders()].map((folder) => ({ folder, depth: Infinity }))]
   const heard = (path: string): void => {
     if (watchable.some(({ folder }) => folder === path)) void watchFolders()
-    if (path.startsWith(`${join(roots.codexHome, 'sessions')}/`) && [...terminals].some(([address, terminal]) => isHere(address) && sessionIn(address) === '' && isCodexRun(terminal.foreground?.argv ?? []))) labelNow()
-    const changed = path.startsWith(codexState(roots)) ? codexState(roots) : path
+    const changed = path
     void sessionsOf(capture, path).then(
       (owners) => {
         for (const { session, tool } of owners) {
@@ -1617,11 +1611,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           const resolved = await Promise.all(changes.map(async (change) => ('session' in change ? { ...change, session: await sessionOf(capture, change.session) } : change)))
         const { agents } = await agentsOf(capture)
         const metadata = new Map(agents.map(({ id, metadata: each }) => [id, each]))
-        const toolOf = (session: string): string => agents.find(({ id }) => id === session)?.tool ?? 'claude'
         const dropped = resolved.flatMap((change) => (change.op === 'dropTag' ? [change.id] : []))
         const untagged = dropped.flatMap((tag) => agents.filter((agent) => tagsOf(agent.metadata).includes(tag)).map(({ id }): Organize => ({ op: 'tagSession', session: id, tags: { [tag]: false } })))
         const asked = [...resolved, ...untagged]
-        const isCmodTag = (change: Organize): change is Extract<Organize, { op: 'tagSession' }> => change.op === 'tagSession' && toolOf(change.session) !== 'codex'
+        const isCmodTag = (change: Organize): change is Extract<Organize, { op: 'tagSession' }> => change.op === 'tagSession'
         await organize(relay, device.id, asked.filter((change) => !isCmodTag(change)))
         for (const { session: tagged, tags } of asked.filter(isCmodTag)) {
           const next = taggedMetadata(metadata.get(tagged) ?? {}, tags)
@@ -1862,7 +1855,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         title: agent.title,
         project: agent.cwd,
         cwd: agent.cwd,
-        harness: agent.tool === 'codex' ? 'codex' : 'claude-code',
+        harness: 'claude-code',
         ...(agent.parent === '' ? {} : { parent: agent.parent }),
         isHeadless: agent.isHeadless,
         metadata: { ...agent.metadata },

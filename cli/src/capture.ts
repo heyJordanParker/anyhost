@@ -13,7 +13,7 @@ import { devicesOf, sessionFolders, stateFolder, type DataFolder, type Device, t
 import type { Call, Read, ReadsKept, Relay } from './relay.ts'
 import { relocate } from './relocate.ts'
 import { Replay } from './sessions.ts'
-import { codexNameOf, codexState, cutsOf, filesOf, filesUnder, firstUuidIn, forkedTranscript, forkIn, forkStartsIn, historyOf, isTemporary, isUnkept, linesFiles, NAMED_RANK, namedIn, namesFork, oneLine, ownerOf, parentOf, piecesFrom, RENAMED_RANK, summarize, SUMMARY_RULES, transcriptOf, transcriptsOn, uuidsIn, factsOf, type Facts, type Fork, type Summary, type Tool } from './transcript.ts'
+import { cutsOf, filesOf, filesUnder, firstUuidIn, forkedTranscript, forkIn, forkStartsIn, historyOf, isTemporary, isUnkept, linesFiles, NAMED_RANK, namedIn, namesFork, oneLine, ownerOf, parentOf, piecesFrom, RENAMED_RANK, summarize, SUMMARY_RULES, transcriptOf, transcriptsOn, uuidsIn, factsOf, type Facts, type Fork, type Summary, type Tool } from './transcript.ts'
 
 export const FRAME_BYTES = 64 * 2 ** 20
 const SCAN_READ_BYTES = 2 ** 20
@@ -32,7 +32,7 @@ const TAIL_BYTES = 32
 const COMPACT_LAG_MS = 7 * 24 * 60 * 60_000
 export const PIECE_BYTES = 2 ** 30
 const OLDEST_SCHEMA = 4
-type Migration = readonly [table: string, column: string, type: string] | { readonly droppedTable: string } | { readonly droppedColumn: readonly [table: string, column: string] }
+type Migration = readonly [table: string, column: string, type: string] | { readonly droppedTable: string } | { readonly droppedColumn: readonly [table: string, column: string] } | { readonly forgottenTool: string }
 const MIGRATIONS: readonly (readonly Migration[])[] = [
   [
     ['journals', 'compacted_end', 'integer not null default 0'],
@@ -62,7 +62,9 @@ const MIGRATIONS: readonly (readonly Migration[])[] = [
   [{ droppedColumn: ['bucket', 'shared_chunks'] }, { droppedTable: 'borrowed_claims' }],
   [['sessions', 'repo_url', "text not null default ''"]],
   [['sessions', 'instance', "text not null default ''"]],
+  [{ forgottenTool: 'codex' }],
 ]
+const SESSION_TABLES = ['files', 'stored_chunks', 'doomed_chunks', 'rewrites', 'holders', 'index_changes', 'journals', 'sessions'] as const
 const SCHEMA = OLDEST_SCHEMA + MIGRATIONS.length
 
 export type IndexedSession = {
@@ -235,6 +237,11 @@ function makeTables(db: Database): void {
     for (const migration of MIGRATIONS.flat()) {
       if ('droppedTable' in migration) {
         db.run(`drop table if exists ${migration.droppedTable}`)
+        continue
+      }
+      if ('forgottenTool' in migration) {
+        const forgotten = "select id from sessions where tool = ?1 union select session from journals where tool = ?1"
+        for (const table of SESSION_TABLES) db.query(`delete from ${table} where ${table === 'sessions' ? 'id' : 'session'} in (${forgotten})`).run(migration.forgottenTool)
         continue
       }
       if ('droppedColumn' in migration) {
@@ -726,10 +733,6 @@ export const journalOf = (db: Database, session: string): Journal | undefined =>
 export const workingFolderOf = (db: Database, session: string): string => db.query<{ cwd: string }, [string]>('select cwd from sessions where id = ?').get(session)?.cwd ?? ''
 
 export async function sessionsOf(capture: Capture, path: string): Promise<{ readonly session: string; readonly tool: Tool }[]> {
-  const state = codexState(capture.roots)
-  if (path.startsWith(state)) {
-    return capture.db.query<{ session: string; tool: Tool }, [string]>("select session, tool from files join journals using (session) where path = ? and mtime = 0 and stopped = ''").all(state)
-  }
   const owner = ownerOf(path, capture.roots, capture.dataFolders)
   if (owner === undefined) return []
   if ('session' in owner) return [owner]
@@ -767,39 +770,12 @@ export const linesOf = (text: string, key: string, session: string): Uint8Array 
       .join(''),
   )
 
-let codexDatabase: { readonly path: string; readonly db: Database } | undefined
-
-async function codexRow(path: string, session: string, codexHome: string): Promise<Uint8Array | undefined> {
-  if (codexDatabase?.path !== path) codexDatabase = { path, db: new Database(path, { readonly: true }) }
-  const reader = codexDatabase.db
-  const read = (): Record<string, unknown> | null => reader.query<Record<string, unknown>, [string]>('select * from threads where id = ?').get(session)
-  let row = read()
-  const name = row !== null && 'name' in row && !row['name'] ? await codexNameOf(session, codexHome) : undefined
-  if (name !== undefined) {
-    const writer = new Database(path)
-    try {
-      writer.run('pragma busy_timeout = 5000')
-      writer.query("update threads set name = ? where id = ? and coalesce(name, '') = ''").run(name, session)
-    } finally {
-      writer.close()
-    }
-    row = read()
-  }
-  return row === null ? undefined : new TextEncoder().encode(JSON.stringify(row))
-}
-
 async function sourceOf(capture: Capture, session: string, path: string): Promise<Source | undefined> {
   const found = await stat(path).catch(() => undefined)
   if (found === undefined || !found.isFile()) return undefined
   const lines = linesFiles(capture.roots).get(path)
-  const view =
-    lines !== undefined
-      ? linesOf(await Bun.file(path).text(), lines.lines, session)
-      : path === codexState(capture.roots)
-        ? await codexRow(path, session, capture.roots.codexHome)
-        : undefined
-  if (lines !== undefined || path === codexState(capture.roots)) {
-    if (view === undefined) return undefined
+  if (lines !== undefined) {
+    const view = linesOf(await Bun.file(path).text(), lines.lines, session)
     return { size: view.length, mtime: found.mtimeMs, read: async (from, to) => view.subarray(from, to) }
   }
   return { size: found.size, mtime: found.mtimeMs, read: async (from, to) => new Uint8Array(await Bun.file(path).slice(from, to).arrayBuffer()) }
@@ -825,7 +801,7 @@ async function lineEndOf(source: Source, from: number): Promise<number> {
   return from
 }
 
-const isAppendedFile = (path: string, roots: MachineRoots): boolean => !linesFiles(roots).has(path) && path !== codexState(roots) && (isLog(path, roots) || isTranscript(path, roots))
+const isAppendedFile = (path: string, roots: MachineRoots): boolean => !linesFiles(roots).has(path) && (isLog(path, roots) || isTranscript(path, roots))
 
 async function streamedChange(
   capture: Capture,
@@ -871,7 +847,7 @@ function writerOf(capture: Capture, session: string): Pick<RecordHeader, 'device
 }
 
 async function deletionOf(capture: Capture, session: string, path: string, row: FileRow | null): Promise<Change | undefined> {
-  if (row === null || row.sha256 === '' || linesFiles(capture.roots).has(path) || path === codexState(capture.roots)) return undefined
+  if (row === null || row.sha256 === '' || linesFiles(capture.roots).has(path)) return undefined
   if ((await stat(path).catch(() => undefined)) !== undefined) return undefined
   return {
     header: { ...writerOf(capture, session), path, at: 0, size: 0, after: null },
@@ -1200,7 +1176,6 @@ async function readUpload(capture: Capture, session: string, tool: Tool, paths: 
     isFirst = true
   }
   if (journal.stopped !== '') return new Set()
-  if (tool === 'codex') work.add(codexState(roots))
   const changes: Change[] = []
   const left = new Set<string>()
   let budget = FRAME_BYTES
@@ -1279,7 +1254,7 @@ async function finishUpload(capture: Capture, upload: Upload, puts: readonly Put
     }
   }
   if (failure !== undefined && 'error' in failure) throw failure.error
-  const own = changes.filter(({ header }) => !linesFiles(roots).has(header.path) && header.path !== codexState(roots))
+  const own = changes.filter(({ header }) => !linesFiles(roots).has(header.path))
   const lastActivity = new Date(own.length === 0 ? Date.now() : Math.max(...own.map((change) => change.state.mtime))).toISOString()
   const isIndexed = tool !== 'mod' && (await recordSummary(capture, session, tool, [], end, lastActivity))
   const followed = await Promise.all([...new Set(transcripts.map(({ header }) => header.path))].map((path) => followSummary(capture, session, tool, path)))
@@ -1423,11 +1398,10 @@ export async function changedFiles(capture: Capture, changedSince = 0, session?:
   const { db, roots } = capture
   const rows = db.query<{ session: string; path: string; local_size: number; mtime: number; sha256: string }, [number, string | null]>(CHANGED_FILES).all(changedSince, session ?? null)
   const lines = linesFiles(roots)
-  const codex = codexState(roots)
   const changed = new Map<string, Set<string>>()
   for (const [index, { session, path, local_size, mtime, sha256 }] of rows.entries()) {
     if (index % SWEEP_BATCH === SWEEP_BATCH - 1) await new Promise((resolve) => setImmediate(resolve))
-    if (lines.has(path) || path === codex || isCodePart(path) || path.endsWith('/')) continue
+    if (lines.has(path) || isCodePart(path) || path.endsWith('/')) continue
     const found = statOf(path)
     const isGone = found === undefined && sha256 !== ''
     if (!isGone && (found === undefined || !found.isFile() || (found.size === local_size && found.mtimeMs === mtime))) continue
@@ -2069,7 +2043,7 @@ async function summarizeRow(capture: Pick<Capture, 'db' | 'roots' | 'repositoryO
   for await (const text of texts) after = summarize(after, text, tool)
   const lastActivity = after.lastActivity || writtenAt
   const placed = await placedIn(capture, id, row, after.cwd)
-  const title = (tool === 'codex' ? await codexNameOf(id, capture.roots.codexHome) : undefined) ?? after.title
+  const title = after.title
   db.query(
     `insert into sessions (id, tool, title, title_rank, first_prompt, cwd, repo, repo_url, repo_folder, entrypoint, last_said, last_activity, last_prompt_at, source, metadata, size) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      on conflict (id) do update set title = excluded.title, title_rank = excluded.title_rank, first_prompt = excluded.first_prompt, cwd = excluded.cwd,
@@ -2267,7 +2241,7 @@ const decodedEntryOf = (entry: IndexEntry): IndexedSession => {
   return decoded
 }
 
-export const indexEntriesOf = (text: string): IndexedSession[] => (JSON.parse(text) as IndexEntry[]).map(decodedEntryOf)
+export const indexEntriesOf = (text: string): IndexedSession[] => (JSON.parse(text) as (IndexEntry | { readonly tool: 'codex' })[]).flatMap((entry) => (entry.tool === 'codex' ? [] : [decodedEntryOf(entry)]))
 
 const decodedOnce = new WeakMap<Read, IndexedSession[]>()
 

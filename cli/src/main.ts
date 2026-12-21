@@ -19,12 +19,12 @@ import { oldDeletes, purgesDue, withOldDeletes } from './purges.ts'
 import { claimsOf } from './claims.ts'
 import { PURGE_AFTER_DAYS, SETTLE_MOST_DAYS, sharedOf } from './shared.ts'
 
-const USAGE = `anyhost ${plugin.version} keeps every Claude Code and Codex session of every machine in your own Cloudflare account.
+const USAGE = `anyhost ${plugin.version} keeps every Claude Code session of every machine in your own Cloudflare account.
 
   anyhost list [--json] [--wait <version>]
                                      list every session of every machine, once the list moved past that version
   anyhost shell                      print the address and token of the WebSocket that streams the sidebar's sessions
-  anyhost resume <session> [--take]  continue a Claude Code or Codex session on this machine, in this terminal
+  anyhost resume <session> [--take]  continue a Claude Code session on this machine, in this terminal
   anyhost resume --data <mod> --from <machine>
                                      place a machine's copy of a mod's data folder into this machine's empty one, which this machine keeps from then on
   anyhost open <session> [--json]    run a session on this machine in a terminal of herdr-core, the one it runs in already when it does,

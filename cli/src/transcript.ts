@@ -1,13 +1,12 @@
 import { existsSync } from 'node:fs'
 import { open, readdir, stat } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { basename, dirname, join, sep } from 'node:path'
 import type { Message } from '../../relay/protocol.ts'
-import { openFilesOf, processes } from './claude.ts'
+import { processes } from './claude.ts'
 import { sessionFolders, type DataFolder, type MachineRoots } from './device.ts'
 import { sessionMetadataFrom, sessionMetadataOf, type Metadata } from '@cmodjs/core/records.js'
 
-export type Tool = 'claude' | 'codex' | 'mod'
+export type Tool = 'claude' | 'mod'
 export type Summary = {
   readonly title: string
   readonly titleRank: number
@@ -31,13 +30,8 @@ export type Owner =
 
 const PROMPT_LENGTH = 300
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
-const ROLLOUT = /^rollout-.*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(\.zst)?$/
 
 const claudeFolder = (roots: MachineRoots, ...parts: string[]): string => join(roots.claudeHome, ...parts)
-
-export const codexState = (roots: MachineRoots): string => join(roots.codexHome, 'state_5.sqlite')
-
-export const isCodexRun = (argv: readonly string[]): boolean => argv.slice(0, 2).some((part) => /^codex(\.js)?$/.test(basename(part)))
 
 export function familyOf(pid: number): number[] {
   const children = new Map<number, number[]>()
@@ -47,26 +41,14 @@ export function familyOf(pid: number): number[] {
   return family
 }
 
-export function codexSessionOf(pid: number): string | undefined {
-  for (const path of familyOf(pid).flatMap(openFilesOf)) {
-    const session = ROLLOUT.exec(basename(path))?.[1]
-    if (session !== undefined) return session
-  }
-  return undefined
-}
-
 export const linesFiles = (roots: MachineRoots): Map<string, { readonly lines: string; readonly tool: Tool }> =>
   new Map([
     [claudeFolder(roots, 'history.jsonl'), { lines: 'sessionId', tool: 'claude' }],
-    [join(roots.codexHome, 'history.jsonl'), { lines: 'session_id', tool: 'codex' }],
-    [join(roots.codexHome, 'session_index.jsonl'), { lines: 'id', tool: 'codex' }],
   ])
 
 export const watchedFolders = (roots: MachineRoots): { readonly folder: string; readonly depth: number }[] => [
   { folder: claudeFolder(roots), depth: 1 },
   ...['projects', 'file-history', 'tasks', 'session-env', 'plans', 'paste-cache'].map((name) => ({ folder: claudeFolder(roots, name), depth: Infinity })),
-  { folder: roots.codexHome, depth: 1 },
-  { folder: join(roots.codexHome, 'sessions'), depth: Infinity },
 ]
 
 const TEMP_FOLDERS = ['/tmp', '/private/tmp', '/var/tmp', '/private/var/tmp', '/var/folders', '/private/var/folders']
@@ -109,8 +91,6 @@ export function ownerOf(path: string, roots: MachineRoots, folders: readonly Dat
     if (name === 'tasks' && prefix !== undefined) return { prefix }
   }
   if (under(claudeFolder(roots, 'plans')).length > 0 || under(claudeFolder(roots, 'paste-cache')).length === 1) return { named: true }
-  const rollout = under(join(roots.codexHome, 'sessions')).length > 0 ? ROLLOUT.exec(basename(path))?.[1] : undefined
-  if (rollout !== undefined) return { session: rollout, tool: 'codex', isTranscript: true }
   return undefined
 }
 
@@ -143,7 +123,7 @@ export async function filesUnder(folder: string, depth = Infinity): Promise<{ re
 
 export async function transcriptsOn(roots: MachineRoots): Promise<Map<string, { readonly tool: Tool; readonly paths: string[] }>> {
   const found = new Map<string, { readonly tool: Tool; readonly paths: string[] }>()
-  const folders = [{ folder: claudeFolder(roots, 'projects'), depth: 2 }, { folder: join(roots.codexHome, 'sessions'), depth: Infinity }]
+  const folders = [{ folder: claudeFolder(roots, 'projects'), depth: 2 }]
   for (const { folder, depth } of folders) {
     for (const { path } of await filesUnder(folder, depth)) {
       const owner = ownerOf(path, roots)
@@ -169,15 +149,6 @@ const foldersIn = async (folder: string): Promise<string[]> => {
 
 export async function filesOf(session: string, tool: Tool, roots: MachineRoots): Promise<string[]> {
   const lines = [...linesFiles(roots)].filter(([, file]) => file.tool === tool).map(([path]) => path)
-  if (tool === 'codex') {
-    const sessions = join(roots.codexHome, 'sessions')
-    const named = await Array.fromAsync(new Bun.Glob(`**/rollout-*${session}.jsonl*`).scan({ cwd: sessions, onlyFiles: true })).catch((error: unknown) => {
-      listingFailed(sessions, error)
-      return []
-    })
-    const rollouts = named.map((path) => join(sessions, path)).filter((path) => ROLLOUT.exec(basename(path))?.[1] === session)
-    return [...rollouts, ...lines, codexState(roots)]
-  }
   const short = session.slice(0, 8)
   const projects = await foldersIn(claudeFolder(roots, 'projects'))
   const found = await Promise.all([
@@ -260,30 +231,18 @@ function promptOf(line: string, tool: Tool): string | undefined {
     }
     return undefined
   }
-  if (!line.includes('"user_message"') && !line.includes('"UserMessage"')) return undefined
-  const { payload } = JSON.parse(line) as { payload?: { type?: string; message?: string; item?: { type?: string; content?: { text?: string }[] } } }
-  if (payload?.type === 'user_message') return payload.message
-  if (payload?.type === 'item_completed' && payload.item?.type === 'UserMessage') return payload.item.content?.map((part) => part.text ?? '').join('')
   return undefined
 }
 
-function cwdOf(line: string, tool: Tool): string | undefined {
+function cwdOf(line: string): string | undefined {
   if (!line.includes('"cwd":"')) return undefined
-  if (tool === 'codex') {
-    const head = line.slice(0, 120)
-    if (!head.includes('"type":"session_meta"') && !head.includes('"type":"turn_context"')) return undefined
-    const found = (JSON.parse(line) as { payload?: { cwd?: unknown } }).payload?.cwd
-    return typeof found === 'string' ? found : undefined
-  }
   if (line.length > CWD_LINE_LENGTH) return undefined
   const found = (JSON.parse(line) as { cwd?: unknown }).cwd
   return typeof found === 'string' ? found : undefined
 }
 
 function entrypointOf(line: string, tool: Tool): string | undefined {
-  if (tool === 'claude') return /"entrypoint":"([^"]*)"/.exec(line.slice(0, CWD_LINE_LENGTH))?.[1]
-  if (!line.slice(0, 120).includes('"type":"session_meta"')) return undefined
-  return (JSON.parse(line) as { payload?: { originator?: string } }).payload?.originator
+  return tool === 'claude' ? /"entrypoint":"([^"]*)"/.exec(line.slice(0, CWD_LINE_LENGTH))?.[1] : undefined
 }
 
 type Block = { type?: string; text?: string; name?: string; input?: Record<string, unknown> }
@@ -331,29 +290,13 @@ function lastSaidOf(line: string, tool: Tool): string | undefined {
     const said = (value.message.content as Block[]).map((block) => (block.type === 'text' && block.text?.trim() ? plainOf(block.text) : block.type === 'tool_use' ? askedIn(block.input ?? {}) : undefined)).filter((each) => each !== undefined && each !== '').at(-1)
     return said === undefined ? undefined : oneLine(said)
   }
-  if (!line.includes('"type":"response_item"')) return undefined
-  const { payload } = JSON.parse(line) as { payload?: { type?: string; role?: string; content?: Block[]; name?: string; arguments?: string } }
-  if (payload?.type === 'message' && payload.role === 'assistant') {
-    const said = plainOf((payload.content ?? []).map((part) => part.text ?? '').join('\n'))
-    return said === '' ? undefined : oneLine(said)
-  }
-  if (payload?.type !== 'function_call' || payload.name === undefined) return undefined
-  const input = ((): Record<string, unknown> => {
-    try {
-      return JSON.parse(payload.arguments ?? '{}') as Record<string, unknown>
-    } catch {
-      return {}
-    }
-  })()
-  const asked = askedIn(input)
-  return asked === undefined ? undefined : oneLine(asked)
+  return undefined
 }
 
 function messageAtOf(line: string, tool: Tool): string | undefined {
-  if (!/"type":"(user|assistant|response_item)"/.test(line)) return undefined
+  if (tool !== 'claude' || !/"type":"(user|assistant)"/.test(line)) return undefined
   const value = JSON.parse(line) as { type?: string; isMeta?: boolean; timestamp?: string }
-  const isMessage = tool === 'claude' ? (value.type === 'user' || value.type === 'assistant') && value.isMeta !== true : value.type === 'response_item'
-  return isMessage ? value.timestamp : undefined
+  return (value.type === 'user' || value.type === 'assistant') && value.isMeta !== true ? value.timestamp : undefined
 }
 
 const FORKED_FROM = '"forkedFrom":{"sessionId":"'
@@ -377,7 +320,7 @@ function metadataOf(line: string): string | undefined {
 
 export type Facts = { readonly parent: string; readonly isHeadless: boolean; readonly metadata: Metadata }
 
-const isHeadlessEntrypoint = (entrypoint: string): boolean => entrypoint.startsWith('sdk-') || entrypoint === 'codex_exec' || entrypoint === 'mcp'
+const isHeadlessEntrypoint = (entrypoint: string): boolean => entrypoint.startsWith('sdk-') || entrypoint === 'mcp'
 
 export function factsOf(metadata: string, entrypoint: string, parent = ''): Facts {
   const found = metadata === '' ? undefined : sessionMetadataFrom(JSON.parse(metadata))
@@ -387,7 +330,6 @@ export function factsOf(metadata: string, entrypoint: string, parent = ''): Fact
 
 const MARKS = {
   claude: { message: marks('"type":"user"', '"type":"assistant"'), prompt: marks('"type":"user"'), entrypoint: marks('"entrypoint":"'), said: marks('"type":"assistant"') },
-  codex: { message: marks('"type":"response_item"'), prompt: marks('"user_message"', '"UserMessage"'), entrypoint: marks('"type":"session_meta"'), said: marks('"type":"response_item"') },
 } as const
 const CWD_MARK = marks('"cwd":"')
 const FORK_MARK = marks(FORKED_FROM)
@@ -408,13 +350,13 @@ function titleOf(view: Buffer, atLeast: number): { readonly title: string; reado
 
 export function summarize(summary: Summary, text: Uint8Array | string, tool: Tool): Summary {
   const view = viewOf(text)
-  const mark = tool === 'mod' ? MARKS.claude : MARKS[tool]
+  const mark = MARKS.claude
   const firstPrompt = summary.firstPrompt || (firstLineOf(view, mark.prompt, (line) => oneLine(promptOf(line, tool) ?? '') || undefined) ?? '')
   const promptAt = (line: string): string | undefined => (promptOf(line, tool) === undefined ? undefined : (JSON.parse(line) as { timestamp?: string }).timestamp)
   return {
     ...(titleOf(view, summary.titleRank) ?? { title: summary.title, titleRank: summary.titleRank }),
     firstPrompt,
-    cwd: lastLineOf(view, CWD_MARK, (line) => cwdOf(line, tool)) ?? summary.cwd,
+    cwd: lastLineOf(view, CWD_MARK, cwdOf) ?? summary.cwd,
     entrypoint: lastLineOf(view, mark.entrypoint, (line) => entrypointOf(line, tool)) ?? summary.entrypoint,
     lastSaid: lastLineOf(view, mark.said, (line) => lastSaidOf(line, tool)) ?? summary.lastSaid,
     lastActivity: lastLineOf(view, mark.message, (line) => messageAtOf(line, tool)) ?? summary.lastActivity,
@@ -802,16 +744,3 @@ export async function messagesOf(path: string, count: number, skip = 0): Promise
     .map(({ role, at, text }) => ({ role, at, text }))
 }
 
-let codexNames = { modifiedAt: -1, names: new Map<string, string>() }
-
-export async function codexNameOf(id: string, codexHome = join(homedir(), '.codex')): Promise<string | undefined> {
-  const file = Bun.file(join(codexHome, 'session_index.jsonl'))
-  const modifiedAt = await file.stat().then((info) => info.mtimeMs, () => undefined)
-  if (modifiedAt === undefined) return undefined
-  if (modifiedAt !== codexNames.modifiedAt) {
-    const lines = (await file.text()).split('\n').filter((line) => line !== '')
-    const names = lines.map((line) => JSON.parse(line) as { id?: string; thread_name?: string })
-    codexNames = { modifiedAt, names: new Map(names.flatMap(({ id: named, thread_name: name }) => (named === undefined || !name ? [] : [[named, oneLine(name)] as const]))) }
-  }
-  return codexNames.names.get(id)
-}

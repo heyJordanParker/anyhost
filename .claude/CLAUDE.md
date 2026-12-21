@@ -1,6 +1,6 @@
 # WHY
 
-anyhost keeps every Claude Code and Codex session of every machine the Architect works on in Cloudflare R2, lists every session on every machine, and resumes a session on any machine from R2 alone, so no dead or busy machine holds his history. cmod-herdr-ui's Herdr pane draws it as his one inbox of agents on all his machines.
+anyhost keeps every Claude Code session of every machine the Architect works on in Cloudflare R2, lists every session on every machine, and resumes a session on any machine from R2 alone, so no dead or busy machine holds his history. cmod-herdr-ui's Herdr pane draws it as his one inbox of agents on all his machines.
 
 @../Precedent.md
 

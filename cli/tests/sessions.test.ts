@@ -1,9 +1,8 @@
 import { Database } from 'bun:sqlite'
-import type { Metadata } from '@cmodjs/core/records.js'
 import { expect } from 'bun:test'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
-import { compressHot, followSummary, FRAME_BYTES, journalOf, QUIET_MS, recordSummary, relistSessions, seal, sealQuiet, uploadSessions, writeIndex, type Capture, type Repository } from '../src/capture.ts'
+import { followSummary, FRAME_BYTES, journalOf, QUIET_MS, recordSummary, relistSessions, seal, sealQuiet, uploadSessions, writeIndex, type Capture, type Repository } from '../src/capture.ts'
 import { NOTHING_SHOWN } from '../src/activity.ts'
 import { HeldElsewhere, takeClaim } from '../src/claims.ts'
 import { devicesOf, type Device, type MachineRoots } from '../src/device.ts'
@@ -37,7 +36,7 @@ function transcriptOf(roots: MachineRoots, session: string, prompt: string): str
 }
 
 
-test("a session the index alone lists, or whose row predates its last reply, is summarized once from its transcript's head and tail, and a Codex journal that never held its rollout stays unlisted", async () => {
+test("a session the index alone lists, or whose row predates its last reply, is summarized once from its transcript's head and tail, and a Codex entry an older anyhost wrote to the index stays unlisted", async () => {
   const relay = await memoryRelay()
   const [home, state] = [join(temporaryFolder(), 'home'), join(temporaryFolder(), 'state')]
   const { roots, capture: before } = captureOn(mac, relay, home, state)
@@ -58,13 +57,9 @@ test("a session the index alone lists, or whose row predates its last reply, is 
   before.db.query("update sessions set last_said = '' where id = ?").run(older)
   const filler = line({ type: 'progress', data: 'x'.repeat(1000) }).repeat(1500)
   appendFileSync(keptTranscript, `${filler}{"type":"assistant","message":{"content":[{"type":"text","text":"cut off\n${filler}${reply(kept, 'Released 1.2.0.', '2026-11-03T11:00:00.000Z')}`)
-  const rollout = join(roots.codexHome, 'sessions', '2026', '10', '29', `rollout-2026-10-29T01-23-06-${codex}.jsonl.zst`)
-  mkdirSync(dirname(rollout), { recursive: true })
-  writeFileSync(rollout, await compressHot(new TextEncoder().encode(line({ type: 'session_meta', payload: { id: codex, cwd: '/work', originator: 'codex_exec' } }))))
   const index = JSON.parse(new TextDecoder().decode(await relay.read(`sessions/${mac.id}/index.json`))) as object[]
   const codexEntry = { id: codex, tool: 'codex', title: '', firstPrompt: '', cwd: '', repo: '', repoFolder: '', entrypoint: '', lastActivity: '2026-11-11T08:00:00.000Z', size: 120, deleted: false }
   await before.relay.runOne({ op: 'put', key: `sessions/${mac.id}/index.json`, bytes: new TextEncoder().encode(JSON.stringify([...index, codexEntry])) })
-  await before.relay.runOne({ op: 'put', key: `journals/${codex}/sealed/0000000000000000-0000000000000003.zst`, bytes: await compressHot(new TextEncoder().encode('{}\n')) })
   const { capture } = captureOn(mac, relay, home, state)
 
   expect(await relistSessions(capture)).toBe(2)
@@ -653,21 +648,6 @@ test('a session follows the first rule that matches it, a rule you define before
 
   expect(Object.fromEntries(agents.map(({ id, rule }) => [id.slice(0, 8), rule.name]))).toEqual({ aaaaaaaa: 'Agents', bbbbbbbb: 'Background', cccccccc: 'Nightly' })
   await expect(organize(capture.relay, mac.id, [{ op: 'defineRules', rules: [{ name: 'Odd', match: {}, list: 'sideways' as 'inbox', open: 'tab', notify: true }] }])).rejects.toThrow('A rule lists a session in inbox, background or hidden, and opens it as a tab or a peek.')
-})
-
-test("a Codex session keeps its metadata in anyhost's own record, which a tag sets and takes off", async () => {
-  const relay = await memoryRelay()
-  const { capture } = captureOn(mac, relay)
-  const codex = { tool: 'codex', title: '', cwd: '/work', repo: '', repoFolder: '', entrypoint: 'codex-tui', size: 10, lastActivity: new Date().toISOString(), firstPrompt: 'Find the osprey', parent: '', isHeadless: false, metadata: {}, id: 'dddddddd-0000-0000-0000-000000000004' }
-  await relay.objects.put(`sessions/${mac.id}/index.json`, new TextEncoder().encode(JSON.stringify([codex])))
-  const listed = async (): Promise<{ readonly tags: readonly string[]; readonly metadata: Metadata } | undefined> => (await agentsOf(capture)).agents.find(({ id }) => id === codex.id)
-
-  await organize(capture.relay, mac.id, [{ op: 'defineTag', id: 'bug', name: 'Bug', color: 'red' }, { op: 'tagSession', session: codex.id, tags: { bug: true, ops: true } }])
-  const tagged = await listed()
-  await organize(capture.relay, mac.id, [{ op: 'tagSession', session: codex.id, tags: { bug: false } }])
-
-  expect(tagged).toMatchObject({ tags: ['bug'], metadata: { anyhost: { tags: ['bug', 'ops'] } } })
-  expect(await listed()).toMatchObject({ tags: [], metadata: { anyhost: { tags: ['ops'] } } })
 })
 
 test('a change of an op the program does not know, as an older pane sends, is refused and leaves shared.json as it was', async () => {

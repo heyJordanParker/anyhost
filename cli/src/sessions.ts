@@ -229,7 +229,7 @@ export async function agentsOf(
   const statusOf = (id: string): Agent['status'] => shown.statuses[id] ?? ''
   const sinceOf = (id: string): string => (shown.since[id] === undefined ? '' : new Date(shown.since[id] ?? now).toISOString())
   const latest = (times: readonly string[]): string => times.reduce((most, each) => (each > most ? each : most), '')
-  const metadataOf = (session: IndexedSession): Metadata => (session.tool === 'codex' ? (shared.codexMetadata[session.id] ?? {}) : session.metadata)
+  const metadataOf = (session: IndexedSession): Metadata => session.metadata
   const built = (session: ListedSession): Built => {
     const status = statusOf(session.id)
     const family = familyOf(session.id)
@@ -270,7 +270,7 @@ export async function agentsOf(
       metadata: metadataOf(session),
       tags: tagsOf(metadataOf(session)).filter((tag) => shared.tags[tag] !== undefined),
       stage: shared.staged[session.id] ?? '',
-      rule: ruleOf(shared, { parent: parentOf(session.id), isHeadless: session.isHeadless, metadata: metadataOf(session), harness: session.tool === 'codex' ? 'codex' : 'claude-code' }),
+      rule: ruleOf(shared, { parent: parentOf(session.id), isHeadless: session.isHeadless, metadata: metadataOf(session), harness: 'claude-code' }),
     }
     return { agent, inputs: inputsOf(session), changesAt: placed.changesAt }
   }

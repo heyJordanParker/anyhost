@@ -13,7 +13,7 @@ import { showTerminal, type Place } from './herdr.ts'
 import type { Relay } from './relay.ts'
 import { cloneMissing, keepConflictedCopy, localFolder, restore, titleOf, writeFork } from './resume.ts'
 import { agentsOf, listSessions } from './sessions.ts'
-import { filesOf, lastFolderOf, lastMessageIn, messagesOf, transcriptOf, transcriptTailOf, type Tool } from './transcript.ts'
+import { lastFolderOf, lastMessageIn, messagesOf, transcriptOf, transcriptTailOf, type Tool } from './transcript.ts'
 
 const RUNNING_MS = 60_000
 const RUNS = ['starting', 'ready', 'running', 'waiting'] as const
@@ -222,7 +222,7 @@ export async function move(capture: Capture, asked: string, machine: string, her
   if (more.length > 0) throw new Error(`${held.length} sessions' ids begin with ${asked}. Give more of it.`)
   const { holder = '', tool = 'claude' } = journalOf(db, session) ?? {}
   if (holder !== '') throw new Error(`This session continues on ${holder}.`)
-  if (tool !== 'claude') throw new Error(`anyhost moves Claude Code sessions, and ${session.slice(0, 8)} is a Codex session.`)
+  if (tool !== 'claude') throw new Error(`anyhost moves Claude Code sessions, and ${session.slice(0, 8)} is a mod history.`)
   const target = await otherMachine(relay, device, machine, 'The session runs here already.')
   const running = here.moves.get(session)
   if (running !== undefined && !isFinal(running)) throw new Error(`This session is moving to ${running.to} already.`)
@@ -496,7 +496,7 @@ async function newestTranscript(capture: Capture, session: string): Promise<stri
 }
 
 async function messagesHere(capture: Capture, session: string, count: number, skip: number): Promise<Message[]> {
-  if ((journalOf(capture.db, session)?.tool ?? 'claude') !== 'claude') throw new Error(`anyhost reads the messages of Claude Code sessions, and ${session.slice(0, 8)} is a Codex session.`)
+  if ((journalOf(capture.db, session)?.tool ?? 'claude') !== 'claude') throw new Error(`anyhost reads the messages of Claude Code sessions, and ${session.slice(0, 8)} is a mod history.`)
   const newest = await newestTranscript(capture, session)
   if (newest === undefined) throw new Error(`${session.slice(0, 8)} has no transcript on ${capture.device.name}.`)
   return await messagesOf(newest, count, skip)
@@ -570,7 +570,7 @@ async function runHere(capture: Capture, session: string, here: MoveHere): Promi
 async function placeHere(capture: Capture, session: string, here: MoveHere, isRunning: boolean): Promise<void> {
   const { db } = capture
   const id = session.slice(0, 8)
-  if ((journalOf(db, session)?.tool ?? 'claude') !== 'claude') throw new Error(`anyhost runs Claude Code sessions in herdr-core, and ${id} is a Codex session.`)
+  if ((journalOf(db, session)?.tool ?? 'claude') !== 'claude') throw new Error(`anyhost runs Claude Code sessions in herdr-core, and ${id} is a mod history.`)
   if (isRunning) {
     await untilIdle(session)
     await stopHere(here, session)
@@ -589,12 +589,11 @@ async function tabHere(capture: Capture, session: string, here: MoveHere): Promi
 
 const squashed = (text: string): string => text.replace(/\s+/g, ' ').trim()
 
-function isToldIn(line: string, said: string, tool: Tool): boolean {
-  if (!line.includes('"user"') && !line.includes('"enqueue"') && !line.includes('"user_message"')) return false
-  const value = JSON.parse(line) as { type?: string; operation?: string; content?: unknown; message?: { content?: unknown }; payload?: { type?: string; message?: unknown } }
+function isToldIn(line: string, said: string): boolean {
+  if (!line.includes('"user"') && !line.includes('"enqueue"')) return false
+  const value = JSON.parse(line) as { type?: string; operation?: string; content?: unknown; message?: { content?: unknown } }
   const holds = (content: unknown): boolean =>
     (typeof content === 'string' ? [content] : Array.isArray(content) ? (content as { text?: unknown }[]).map((block) => (typeof block.text === 'string' ? block.text : '')) : []).some((text) => squashed(text).includes(said))
-  if (tool === 'codex') return value.payload?.type === 'user_message' && holds(value.payload.message)
   return (value.type === 'user' && holds(value.message?.content)) || (value.type === 'queue-operation' && value.operation === 'enqueue' && holds(value.content))
 }
 
@@ -633,8 +632,7 @@ function expectLanded(isLanded: () => Promise<boolean>, here: MoveHere): Promise
 
 async function deliver(capture: Capture, session: string, address: string, text: string, here: MoveHere): Promise<void> {
   const id = session.slice(0, 8)
-  const tool = journalOf(capture.db, session)?.tool ?? 'claude'
-  const recordOf = async (): Promise<string | undefined> => (tool === 'codex' ? await newestOf((await filesOf(session, tool, capture.roots)).filter((path) => path.endsWith('.jsonl'))) : await newestTranscript(capture, session))
+  const recordOf = (): Promise<string | undefined> => newestTranscript(capture, session)
   const before = await recordOf()
   const from = before === undefined ? 0 : Bun.file(before).size
   const said = squashed(text.trim().split('\n')[0] ?? '')
@@ -642,19 +640,16 @@ async function deliver(capture: Capture, session: string, address: string, text:
     const record = await recordOf()
     const after = record === before ? from : 0
     if (record === undefined || Bun.file(record).size <= after) return false
-    return (await Bun.file(record).slice(after).text()).split('\n').some((line) => line.trim() !== '' && isToldIn(line, said, tool))
+    return (await Bun.file(record).slice(after).text()).split('\n').some((line) => line.trim() !== '' && isToldIn(line, said))
   }
-  const program = tool === 'codex' ? 'Codex' : 'Claude Code'
   await sendTo(address, text)
   if (await expectLanded(isLanded, here)) return
   if (!holdsInBox(await readTerminal(address, 0), said)) {
-    if (tool === 'codex') return
-    throw new Error(`anyhost typed the message into ${id} on ${capture.device.name}, and within ${TOLD_LANDS_MS / 1000} s ${program} neither recorded it nor kept it in its input box.`)
+    throw new Error(`anyhost typed the message into ${id} on ${capture.device.name}, and within ${TOLD_LANDS_MS / 1000} s Claude Code neither recorded it nor kept it in its input box.`)
   }
   await pressKeys(address, ['enter'])
   if (await expectLanded(isLanded, here)) return
-  if (tool === 'codex' && !holdsInBox(await readTerminal(address, 0), said)) return
-  throw new Error(`anyhost typed the message into ${id} on ${capture.device.name} and pressed Enter again, and within ${TOLD_LANDS_MS / 1000} s ${program} did not record it, so it waits in the input box.`)
+  throw new Error(`anyhost typed the message into ${id} on ${capture.device.name} and pressed Enter again, and within ${TOLD_LANDS_MS / 1000} s Claude Code did not record it, so it waits in the input box.`)
 }
 
 async function tellHere(capture: Capture, session: string, told: Tell, here: MoveHere, sender = capture.device.name): Promise<Omit<Told, 'machine' | 'session'>> {
@@ -665,7 +660,7 @@ async function tellHere(capture: Capture, session: string, told: Tell, here: Mov
   if ((told.messages ?? 0) > 0) return { status: await activityOf(here, session), screen: '', messages: await messagesHere(capture, session, told.messages ?? 0, told.skip ?? 0) }
   if (told.sleep === true || told.restart === true) {
     const doing = told.restart === true ? 'restart' : 'put to sleep'
-    if ((journalOf(db, session)?.tool ?? 'claude') !== 'claude') throw new Error(`anyhost can ${doing} only Claude Code sessions, and ${id} is a Codex session.`)
+    if ((journalOf(db, session)?.tool ?? 'claude') !== 'claude') throw new Error(`anyhost can ${doing} only Claude Code sessions, and ${id} is a mod history.`)
     const running = await runnerHere(capture, session, here)
     const process = (await runningOf(here, session))?.process.id
     if (process === undefined && told.restart === true) void openHere(capture, session, here).catch((error: unknown) => console.error(`${stamp()} anyhost could not ${doing} ${id}: ${reasonOf(error)}`))
@@ -825,7 +820,7 @@ export const receiveFork = async (capture: Capture, asked: Extract<Delivered, { 
 async function forkHere(capture: Capture, source: string, message: string, here: MoveHere): Promise<string> {
   const { db, device, roots } = capture
   const tool = journalOf(db, source)?.tool ?? 'claude'
-  if (tool !== 'claude') throw new Error(`anyhost forks Claude Code sessions, and ${source.slice(0, 8)} is ${tool === 'codex' ? 'a Codex session' : 'a mod history'}.`)
+  if (tool !== 'claude') throw new Error(`anyhost forks Claude Code sessions, and ${source.slice(0, 8)} is a mod history.`)
   const path = transcriptOf(roots.claudeHome, source)
   if (path === undefined) throw new Error(`${source.slice(0, 8)} has no transcript on ${device.name}.`)
   const read = await Bun.file(path).bytes()

@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { startOf } from '../src/claude.ts'
 import { memoryRelay, until, welcomed } from './memory.ts'
-import { anyhostOn, cmodServeOf, coreEvent, coreSays, decoder, DESKTOP, hookOn, LAPTOP, logOf, loggedIn, machineFor, OTHER_SESSION, postTo, roots, runningOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, STANDIN, temporaryFolder, terminalIn, watchList, withCmod, workerOn } from './program.ts'
+import { anyhostOn, cmodServeOf, coreEvent, coreSays, decoder, DESKTOP, hookOn, LAPTOP, logOf, loggedIn, machineFor, OTHER_SESSION, postTo, roots, runningOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, terminalIn, watchList, withCmod, workerOn } from './program.ts'
 
 const SHELL = ['/bin/zsh', '-l']
 const CLAUDE = ['claude']
@@ -328,23 +328,6 @@ test("a session cmod says the person quit archives, as closing its tab does, and
 
   const archived = (await sharedIn(relay)).archived ?? {}
   expect([OTHER_SESSION, THIRD_SESSION, FOURTH_SESSION].map((session) => archived[session])).toEqual([undefined, undefined, undefined])
-}, 60_000)
-
-test('a Codex started in a terminal is labelled with the session of the rollout it writes, so closing its tab archives it', async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  const rollout = join(temporaryFolder(), `rollout-2026-11-16T12-00-00-${THIRD_SESSION}.jsonl`)
-  writeFileSync(rollout, '')
-  const codex = spawnForTest([...STANDIN, 'hold', rollout])
-  coreSays(laptop.folder, { seq: 1, terminals: [terminalIn('t0', SHELL, {})] })
-  await serveOn(laptop.env)
-  await until(() => relay.isConnected(LAPTOP.id), 'the laptop connecting')
-  await until(() => Bun.file(rollout).size > 0, 'the stand-in holding its rollout open', 15_000)
-
-  coreSays(laptop.folder, coreEvent('foreground', 't0', { pid: codex.pid, name: 'codex', argv: ['/opt/homebrew/bin/codex'], cwd: '/' }))
-  await until(() => logOf(laptop.folder, 'labels.log').includes(`t0 anyhost.session=${THIRD_SESSION}`), 'the program labelling the Codex terminal', 15_000)
-  coreSays(laptop.folder, coreEvent('labels', 't0', { labels: { 'anyhost.session': THIRD_SESSION } }), coreEvent('finished', 't0', { exit_code: 0, finished_ms: Date.now(), reason: 'killed', signal: null }))
-  await until(async () => (await sharedIn(relay)).archived?.[THIRD_SESSION]?.archived === true, 'the closed Codex session archiving', 15_000)
 }, 60_000)
 
 test('a terminal two windows show stays shown while either shows it, keeps the time a screen last showed it, and a session is marked read once', async () => {

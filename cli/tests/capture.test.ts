@@ -11,7 +11,7 @@ import {
 import type { Device, MachineRoots } from '../src/device.ts'
 import { UploadQueue } from '../src/serve.ts'
 import { downloadJournal } from '../src/sessions.ts'
-import { codexState, messagesOf, summarize, UNSUMMARIZED, type Tool } from '../src/transcript.ts'
+import { messagesOf, transcriptsOn, summarize, UNSUMMARIZED, type Tool } from '../src/transcript.ts'
 import { MEMORY, failTest, memoryRelay, noCode, welcomed, type MemoryRelay } from './memory.ts'
 import { SESSION, temporaryFolder } from './program.ts'
 
@@ -354,78 +354,35 @@ test("a compaction keeps a whole copy that another machine's append to the same 
   expect([...replayed.files].map(([path, { staged }]) => `${path} ${readFileSync(staged, 'utf8')}`)).toEqual(['/here/log.jsonl three\n', '/here/state.json {"step":2}'])
 })
 
-test('a Codex rollout that Codex compresses starts no session when anyhost never captured it, and stays the transcript of one it did', async () => {
+test('a Codex rollout, history line and thread database start no session, so anyhost lists and uploads nothing of Codex', async () => {
   const relay = await memoryRelay()
   const { roots, capture } = machine(deviceA, relay)
-  const upload = (session: string, path: string): Promise<Set<string>[]> => Promise.all(uploadSessions(capture, [{ session, tool: 'codex', paths: new Set([path]) }], failTest).map(([, left]) => left))
-  const old = '01a07f21-07a8-70f0-a8e9-f7d92c6c7694'
-  const compressedOld = join(roots.codexHome, 'sessions', '2026', '09', '08', `rollout-2026-09-08T06-47-46-${old}.jsonl`)
-  mkdirSync(dirname(compressedOld), { recursive: true })
-  writeFileSync(`${compressedOld}.zst`, new Uint8Array([0x28, 0xb5, 0x2f, 0xfd, 0]))
-  await upload(old, compressedOld)
-  expect(journalOf(capture.db, old)).toBeUndefined()
-
   const rollout = join(roots.codexHome, 'sessions', '2026', '11', '04', `rollout-2026-11-04T14-54-13-${SESSION}.jsonl`)
   mkdirSync(dirname(rollout), { recursive: true })
-  writeFileSync(rollout, `{"type":"session_meta","payload":{"id":"${SESSION}","cwd":${JSON.stringify(TRIP)}}}\n`)
-  await upload(SESSION, rollout)
-  const compressed = new Uint8Array([0x28, 0xb5, 0x2f, 0xfd, 1, 2, 3])
-  writeFileSync(`${rollout}.zst`, compressed)
-  rmSync(rollout)
-  await upload(SESSION, rollout)
-  await upload(SESSION, `${rollout}.zst`)
+  writeFileSync(rollout, `{"type":"session_meta","payload":{"id":"${SESSION}","cwd":${JSON.stringify(TRIP)},"originator":"codex_exec"}}\n`)
+  writeFileSync(join(roots.codexHome, 'history.jsonl'), `{"session_id":"${SESSION}","ts":1793798101,"text":"Grade QUALITY of this output"}\n`)
+  writeFileSync(join(roots.codexHome, 'state_5.sqlite'), '')
 
-  const replayed = await downloadJournal(capture.relay, SESSION, temporaryFolder(), ({ path }) => path)
-  expect([...replayed.files.keys()].filter((path) => path.includes('rollout-'))).toEqual([`${rollout}.zst`])
-  expect([...replayed.deleted]).toEqual([rollout])
-  expect((await ownIndex(capture)).find(({ id }) => id === SESSION)?.deleted).toBe(false)
+  const owners = await Promise.all([rollout, join(roots.codexHome, 'history.jsonl'), join(roots.codexHome, 'state_5.sqlite')].map((path) => sessionsOf(capture, path)))
+
+  expect(owners).toEqual([[], [], []])
+  expect([...(await transcriptsOn(roots)).keys()]).toEqual([])
 })
 
-test('a Codex session whose rollout Codex already compressed goes up with that rollout, and lists its folder, prompt and last reply from it', async () => {
-  const relay = await memoryRelay()
-  const { roots, capture } = machine(deviceA, relay)
-  const rollout = join(roots.codexHome, 'sessions', '2026', '11', '04', `rollout-2026-11-04T14-54-13-${SESSION}.jsonl.zst`)
-  mkdirSync(dirname(rollout), { recursive: true })
-  const rolloutLines = [
-    { timestamp: '2026-11-04T13:15:00.000Z', type: 'session_meta', payload: { id: SESSION, cwd: TRIP, originator: 'codex-tui' } },
-    { timestamp: '2026-11-04T13:15:01.000Z', type: 'event_msg', payload: { type: 'item_completed', item: { type: 'UserMessage', content: [{ type: 'text', text: 'Find the osprey in notes.md' }] } } },
-    { timestamp: '2026-11-04T13:15:09.000Z', type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'The osprey is on line 12.' }] } },
-  ]
-  writeFileSync(rollout, await compressHot(new TextEncoder().encode(rolloutLines.map((line) => `${JSON.stringify(line)}\n`).join(''))))
-  const history = join(roots.codexHome, 'history.jsonl')
-  writeFileSync(history, `{"session_id":"${SESSION}","ts":1793798101,"text":"Find the osprey in notes.md"}\n`)
+test('a Codex session an older anyhost kept is forgotten when anyhost opens its database, and a Claude Code session stays', () => {
+  const folder = join(temporaryFolder(), 'state')
+  const old = openDatabase(folder)
+  for (const [id, tool] of [[SESSION, 'codex'], [OTHER, 'claude']] as const) {
+    old.query("insert into sessions (id, tool, cwd, last_activity) values (?, ?, '/work/trip', '2026-09-08T06:47:46.000Z')").run(id, tool)
+    old.query("insert into journals (session, tool, end, sealed, written_at, stopped, holder) values (?, ?, 10, 0, 1, '', '')").run(id, tool)
+    old.query("insert into files (session, path, journal_size, local_size, tail, sha256, mtime) values (?, ?, 10, 10, x'', '', 1)").run(id, `/home/ada/${tool}.jsonl`)
+  }
+  old.close()
 
-  await Promise.all(uploadSessions(capture, [{ session: SESSION, tool: 'codex', paths: new Set([history]) }], failTest).map(([, left]) => left))
+  const db = openDatabase(folder)
+  const left = (table: string, column: string): string[] => db.query<{ id: string }, []>(`select ${column} as id from ${table}`).all().map(({ id }) => id)
 
-  const replayed = await downloadJournal(capture.relay, SESSION, temporaryFolder(), ({ path }) => path)
-  expect([...replayed.files.keys()].sort()).toEqual([history, rollout])
-  const row = capture.db.query<{ first_prompt: string; cwd: string; entrypoint: string; last_said: string; last_activity: string }, [string]>('select first_prompt, cwd, entrypoint, last_said, last_activity from sessions where id = ?').get(SESSION)
-  expect(row).toEqual({ first_prompt: 'Find the osprey in notes.md', cwd: TRIP, entrypoint: 'codex-tui', last_said: 'The osprey is on line 12.', last_activity: '2026-11-04T13:15:09.000Z' })
-})
-
-test("a Codex thread on a machine with no Codex database gets its name into the row Codex makes, as Codex writes it", async () => {
-  const relay = await memoryRelay()
-  const { roots, capture } = machine(deviceA, relay)
-  const upload = (path: string): Promise<Set<string>[]> => Promise.all(uploadSessions(capture, [{ session: SESSION, tool: 'codex', paths: new Set([path]) }], failTest).map(([, left]) => left))
-  const rollout = join(roots.codexHome, 'sessions', '2026', '11', '04', `rollout-2026-11-04T14-54-13-${SESSION}.jsonl`)
-  mkdirSync(dirname(rollout), { recursive: true })
-  writeFileSync(rollout, `{"type":"session_meta","payload":{"id":"${SESSION}","cwd":${JSON.stringify(TRIP)}}}\n`)
-  const index = (name: string): string => `{"id":"${SESSION}","thread_name":"${name}","updated_at":"2026-11-04T13:15:48Z"}\n`
-  writeFileSync(join(roots.codexHome, 'session_index.jsonl'), `${index('Trip notes')}${index('Osprey sighting notes')}`)
-  await upload(rollout)
-  const wal = `${codexState(roots)}-wal`
-  expect(await sessionsOf(capture, wal)).toEqual([{ session: SESSION, tool: 'codex' }])
-
-  const codex = new Database(codexState(roots))
-  codex.run('create table threads (id text primary key, title text not null, name text)')
-  codex.query('insert into threads values (?, ?, null)').run(SESSION, 'What bird is named in notes.md?')
-  await upload(codexState(roots))
-
-  expect(codex.query<{ name: string }, [string]>('select name from threads where id = ?').get(SESSION)?.name).toBe('Osprey sighting notes')
-  codex.close()
-  const replayed = await downloadJournal(capture.relay, SESSION, temporaryFolder(), ({ path }) => path)
-  expect(JSON.parse(readFileSync(replayed.files.get(codexState(roots))?.staged ?? '', 'utf8'))).toEqual({ id: SESSION, title: 'What bird is named in notes.md?', name: 'Osprey sighting notes' })
-  expect(await sessionsOf(capture, wal)).toEqual([])
+  expect([left('sessions', 'id'), left('journals', 'session'), left('files', 'session')]).toEqual([[OTHER], [OTHER], [OTHER]])
 })
 
 test('a session whose first upload never landed is swept and uploaded by the next pass, as a program killed mid-upload left three sessions out of R2', async () => {
@@ -548,12 +505,7 @@ test('the queue at 0 tries a failed upload again by itself, 1 second later and t
 
 test("the working folder is the session's own, never a folder a tool call names", () => {
   const claude = summarize(UNSUMMARIZED, `{"type":"assistant","message":{"content":[{"type":"tool_use","input":{"cwd":"/elsewhere"}}]},"cwd":"/work/app"}\n`, 'claude')
-  const codex = summarize(
-    UNSUMMARIZED,
-    `{"timestamp":"2026-10-27T20:02:13.653Z","type":"session_meta","payload":{"id":"x","cwd":"/Users/ada","originator":"codex_cli_rs","source":"cli"}}\n{"timestamp":"2026-10-27T20:02:20.000Z","type":"response_item","payload":{"arguments":{"cwd":"file:///Users/ada/other"}}}\n`,
-    'codex',
-  )
-  expect([claude.cwd, codex.cwd, codex.entrypoint]).toEqual(['/work/app', '/Users/ada', 'codex_cli_rs'])
+  expect(claude.cwd).toBe('/work/app')
 })
 
 test('a Claude Code session T3 Code started and a terminal continued names the terminal as its app', () => {
@@ -576,9 +528,8 @@ test('a session says last what its agent last said or asked, never a tool it ran
   const running = summarize(asking, `${said([{ type: 'text', text: 'Running the tests.' }, { type: 'tool_use', name: 'Bash', input: { command: 'bun test' } }])}\n`, 'claude')
   const ranOnly = summarize(running, `${said([{ type: 'tool_use', name: 'Bash', input: { command: 'cd /work/schema-b && bun start' } }])}\n`, 'claude')
   const subagent = summarize(ranOnly, `${JSON.stringify({ type: 'assistant', isSidechain: true, message: { content: [{ type: 'text', text: 'inside' }] } })}\n`, 'claude')
-  const codex = summarize(UNSUMMARIZED, `${JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done in Codex.' }] } })}\n${JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'shell', arguments: '{"command":["ls"]}' } })}\n`, 'codex')
   const progress = summarize(UNSUMMARIZED, `${said([{ type: 'text', text: 'PHP# [█████░░░] 46% of the files' }])}\n`, 'claude')
-  expect([replied.lastSaid, asking.lastSaid, running.lastSaid, ranOnly.lastSaid, subagent.lastSaid, codex.lastSaid, progress.lastSaid]).toEqual(['The login works now. I changed two files.', 'Ship it to staging?', 'Running the tests.', 'Running the tests.', 'Running the tests.', 'Done in Codex.', 'PHP# 46% of the files'])
+  expect([replied.lastSaid, asking.lastSaid, running.lastSaid, ranOnly.lastSaid, subagent.lastSaid, progress.lastSaid]).toEqual(['The login works now. I changed two files.', 'Ship it to staging?', 'Running the tests.', 'Running the tests.', 'Running the tests.', 'PHP# 46% of the files'])
 })
 
 test("a session's last prompt time is its person's last message, never a tool result, a background task's note or its agent's answer", () => {
@@ -587,11 +538,9 @@ test("a session's last prompt time is its person's last message, never a tool re
   const result = line({ type: 'user', timestamp: '2026-11-15T09:01:00.000Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'done' }] } })
   const note = line({ type: 'user', timestamp: '2026-11-15T09:02:00.000Z', message: { role: 'user', content: '<task-notification>The background command finished.</task-notification>' } })
   const answered = line({ type: 'assistant', timestamp: '2026-11-15T09:03:00.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'Booked.' }] } })
-  const codex = line({ timestamp: '2026-11-15T10:00:00.000Z', type: 'event_msg', payload: { type: 'user_message', message: 'Book the hotel' } })
 
   const claude = summarize(UNSUMMARIZED, `${asked}${result}${note}${answered}`, 'claude')
   expect([claude.lastPromptAt, claude.lastActivity]).toEqual(['2026-11-15T09:00:00.000Z', '2026-11-15T09:03:00.000Z'])
-  expect(summarize(UNSUMMARIZED, codex, 'codex').lastPromptAt).toBe('2026-11-15T10:00:00.000Z')
 })
 
 test('the database keeps what one relay holds, and a welcome from another relay starts it over with the code parts it named, though its bucket has the same name', async () => {
@@ -633,7 +582,7 @@ test('a database of a newer anyhost is refused whole, so an older anyhost drops 
   capture.db.run('pragma user_version = 99')
   capture.db.close()
 
-  expect(() => openDatabase(join(folder, 'state'))).toThrow(`${join(folder, 'state', 'anyhost.db')} is a database of a newer anyhost, at version 99, and this anyhost reads version 20, so it changes nothing there. Update anyhost on this machine.`)
+  expect(() => openDatabase(join(folder, 'state'))).toThrow(`${join(folder, 'state', 'anyhost.db')} is a database of a newer anyhost, at version 99, and this anyhost reads version 21, so it changes nothing there. Update anyhost on this machine.`)
   const kept = new Database(join(folder, 'state', 'anyhost.db'))
   expect(kept.query<{ count: number }, []>('select count(*) as count from sessions').get()?.count).toBe(1)
 })

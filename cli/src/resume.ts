@@ -1,4 +1,4 @@
-import { Database, type SQLQueryBindings } from 'bun:sqlite'
+import type { Database } from 'bun:sqlite'
 import { existsSync } from 'node:fs'
 import { appendFile, mkdir, mkdtemp, open, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -10,7 +10,7 @@ import { cloneRemote } from './code.ts'
 import { boardData, cmod, cmodPath, dataFolders, devicesOf, runningHere, type MachineRoots } from './device.ts'
 import { relocate, rewritesContent, type Roots } from './relocate.ts'
 import { downloadJournal, indexesOf, listSessions, titleOfPrompt, type ListedSession, type Replayed, type ReplayedFile } from './sessions.ts'
-import { codexState, filesUnder, FORK_VERSION, forkedTranscript, historyOf, lastMessageIn, linesFiles, ownerOf, type Tool } from './transcript.ts'
+import { filesUnder, FORK_VERSION, forkedTranscript, historyOf, lastMessageIn, linesFiles, ownerOf, type Tool } from './transcript.ts'
 
 const NOTHING = new Uint8Array()
 const SUMMARIZED = 'summarized.jsonl'
@@ -144,34 +144,15 @@ async function mergeLines(path: string, placed: Uint8Array): Promise<void> {
   if (missing.length > 0) await appendFile(path, `${local === '' || local.endsWith('\n') ? '' : '\n'}${missing.map((line) => `${line}\n`).join('')}`)
 }
 
-function placeCodexRow(path: string, placed: Uint8Array): void {
-  if (!existsSync(path)) return
-  const row = JSON.parse(new TextDecoder().decode(placed)) as Record<string, unknown>
-  const db = new Database(path)
-  try {
-    db.run('pragma busy_timeout = 5000')
-    const columns = new Set(db.query<{ name: string }, []>('pragma table_info(threads)').all().map(({ name }) => name))
-    for (const key of db.query<{ table: string; from: string; to: string }, []>('pragma foreign_key_list(threads)').all()) {
-      if (row[key.from] !== null && db.query(`select 1 from "${key.table}" where "${key.to}" = ?`).get(row[key.from] as string) === null) row[key.from] = null
-    }
-    const names = Object.keys(row).filter((name) => columns.has(name))
-    db.query(`insert or replace into threads (${names.map((name) => `"${name}"`).join(', ')}) values (${names.map(() => '?').join(', ')})`).run(...(names.map((name) => row[name]) as SQLQueryBindings[]))
-  } finally {
-    db.close()
-  }
-}
-
 async function placeFile(session: string, file: ReplayedFile, writers: Writers, here: Roots, writeTo?: (path: string) => string): Promise<FileState> {
   const path = relocate(NOTHING, file.last.path, writers.rootsOf(file.last), here).path
   const lines = linesFiles(here).get(path)
   const known = { journalSize: file.size, mtime: 0 }
-  if (lines !== undefined || path === codexState(here)) {
+  if (lines !== undefined) {
     const parts: Uint8Array[] = []
     for await (const part of viewOf(file, writers, here)) parts.push(part)
-    const placed = Buffer.concat(parts)
-    if (lines === undefined) placeCodexRow(path, placed)
-    else await mergeLines(path, placed)
-    const local = lines === undefined ? placed : linesOf(await Bun.file(path).text(), lines.lines, session)
+    await mergeLines(path, Buffer.concat(parts))
+    const local = linesOf(await Bun.file(path).text(), lines.lines, session)
     return { session, path, ...known, localSize: local.length, tail: tailOf(local), sha256: sha256(local) }
   }
   const written = writeTo?.(path) ?? path
@@ -242,8 +223,7 @@ export async function keepConflictedCopy(capture: Capture, session: string, loca
 export async function openSession(tool: Tool, id: string, cwd: string): Promise<number> {
   process.chdir(cwd)
   if (tool === 'claude') await cmod(['sessions', 'open', id], { deadlineMs: Infinity })
-  const argv = tool === 'codex' ? ['codex', 'resume', id] : [await cmodPath(), 'sessions', 'attach', id]
-  return await Bun.spawn(argv, { env: process.env, stdio: ['inherit', 'inherit', 'inherit'] }).exited
+  return await Bun.spawn([await cmodPath(), 'sessions', 'attach', id], { env: process.env, stdio: ['inherit', 'inherit', 'inherit'] }).exited
 }
 
 export async function resumeHere(capture: Capture, id: string, options: { take: boolean; checkouts: string }): Promise<{ tool: Tool; cwd: string }> {

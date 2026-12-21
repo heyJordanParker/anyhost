@@ -195,10 +195,6 @@ entry() {
 }
 land() {
   read -r owner pid cwd < "$F/terminals/$1"
-  if [ -e "$F/codex/$1" ]; then
-    if [ ! -e "$F/codex-busy" ]; then entry codex "$owner" "$2" >> "$(cat "$F/codex/$1")"; fi
-    return
-  fi
   record="$CLAUDE_CONFIG_DIR/sessions/$pid.json"
   transcript="$(find "$CLAUDE_CONFIG_DIR/projects" -name "$owner.jsonl" 2>/dev/null | head -n 1)"
   if [ -z "$transcript" ]; then

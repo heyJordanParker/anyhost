@@ -20,7 +20,6 @@ export type Shared = {
   readonly pinned: Readonly<Record<string, string>>
   readonly pinOrder: readonly string[]
   readonly tags: Readonly<Record<string, Tag>>
-  readonly codexMetadata: Readonly<Record<string, Metadata>>
   readonly stages: readonly Stage[]
   readonly staged: Readonly<Record<string, string>>
   readonly worktreeOrder: Readonly<Record<string, readonly Worktree[]>>
@@ -75,7 +74,7 @@ const DAY_MS = 86_400_000
 const SUBAGENT_SETTLE_MS = 3_600_000
 export const SETTLE_MOST_DAYS = 90
 export const PURGE_AFTER_DAYS = [7, 30, 90]
-const EMPTY: Shared = { archived: {}, settled: {}, snoozed: {}, deleted: {}, purgeAsked: {}, purged: {}, settleAfterDays: 7, purgeAfterDays: 30, projectNames: {}, projectOrder: [], visited: {}, lastMachine: '', reach: {}, pinned: {}, pinOrder: [], tags: {}, codexMetadata: {}, stages: [], staged: {}, worktreeOrder: {}, preferences: {}, rules: [] }
+const EMPTY: Shared = { archived: {}, settled: {}, snoozed: {}, deleted: {}, purgeAsked: {}, purged: {}, settleAfterDays: 7, purgeAfterDays: 30, projectNames: {}, projectOrder: [], visited: {}, lastMachine: '', reach: {}, pinned: {}, pinOrder: [], tags: {}, stages: [], staged: {}, worktreeOrder: {}, preferences: {}, rules: [] }
 
 const decodedOnce = new WeakMap<Read, Shared>()
 const LISTED_PREFERENCES = ['shelves', 'unfolded', 'closed']
@@ -88,7 +87,7 @@ export function sharedIn(answer: Read | undefined): Shared {
   if (answer === undefined || answer.status === 404) return EMPTY
   const kept = decodedOnce.get(answer)
   if (kept !== undefined) return kept
-  const stored = without(without(JSON.parse(new TextDecoder().decode(answer.bytes)) as Record<string, unknown>, 'archiveAfterDays'), 'codexLabels') as Partial<Shared>
+  const stored = without(without(without(JSON.parse(new TextDecoder().decode(answer.bytes)) as Record<string, unknown>, 'archiveAfterDays'), 'codexLabels'), 'codexMetadata') as Partial<Shared>
   const shared = { ...EMPTY, ...stored, preferences: withEntries(stored.preferences ?? {}) }
   decodedOnce.set(answer, shared)
   return shared
@@ -234,10 +233,8 @@ function organized(shared: Shared, change: Exclude<Organize, { op: 'window' }>):
     }
     case 'dropTag':
       return { ...shared, tags: without(shared.tags, change.id) }
-    case 'tagSession': {
-      const metadata = taggedMetadata(shared.codexMetadata[change.session] ?? {}, change.tags)
-      return { ...shared, codexMetadata: Object.keys(metadata).length === 0 ? without(shared.codexMetadata, change.session) : { ...shared.codexMetadata, [change.session]: metadata } }
-    }
+    case 'tagSession':
+      return shared
     case 'defineStages': {
       const kept = new Set(change.stages.map(({ id }) => id))
       if (kept.size !== change.stages.length || change.stages.some(({ name }) => name.trim() === '')) throw new Error('Each stage needs a name and an id of its own.')
