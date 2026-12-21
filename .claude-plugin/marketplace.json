@@ -3,15 +3,15 @@
   "owner": {
     "name": "heyJordanParker"
   },
-  "description": "Every Claude Code and Codex session of every machine, kept in R2, listed everywhere and resumed on any machine",
+  "description": "Every Claude Code session of every machine, kept in R2, listed everywhere and resumed on any machine",
   "plugins": [
     {
       "name": "anyhost",
-      "description": "Every Claude Code and Codex session of every machine, kept in R2, listed everywhere and resumed on any machine",
+      "description": "Every Claude Code session of every machine, kept in R2, listed everywhere and resumed on any machine",
       "source": {
         "source": "archive",
-        "url": "https://github.com/heyJordanParker/anyhost/releases/download/v0.27.0/anyhost-0.27.0.zip",
-        "sha256": "21e8d77470013bd963d5f4ebf1878374c1f234207002b2de762cdd9bd88437ad"
+        "url": "https://github.com/heyJordanParker/anyhost/releases/download/v0.28.0/anyhost-0.28.0.zip",
+        "sha256": "05fea7c8e782beb4cf063783940f63bf9617d7b67782da76efc1793d8d07a55b"
       }
     },
     {
