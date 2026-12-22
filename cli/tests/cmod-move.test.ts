@@ -96,9 +96,9 @@ test("cmod/Move's move says why a session does not move, and backup throws while
   const moves = await movesOn(worker)
 
   await expect(moves.move(SESSION, LAPTOP)).rejects.toThrow(`The session runs on ${LAPTOP.name} already.`)
-  relay.disconnect(WORKER.id)
-  await until(() => !relay.isConnected(WORKER.id), 'the worker losing the relay')
-  await expect(moves.backup(SESSION)).rejects.toThrow()
+  relay.before = (op) => (op.op === 'hot' ? void relay.disconnect(WORKER.id) : undefined)
+  await expect(moves.backup(SESSION)).rejects.toThrow('did not answer when this session was last backed up')
+  await expect(moves.backup(SESSION)).rejects.toThrow('503')
 }, 60_000)
 
 test('Keep it here on the machine that asked for a move leaves the session with its holder', async () => {

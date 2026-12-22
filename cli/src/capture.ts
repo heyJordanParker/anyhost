@@ -25,6 +25,7 @@ export const CODE_PIECES = 4
 const CODE_EVERY_MS = 60_000
 export const QUIET_MS = 10 * 60_000
 export const RECENT_MS = 86_400_000
+const LAST_BACKUP_MS = Number(process.env['ANYHOST_LAST_BACKUP_MS'] ?? 20_000)
 const SEAL_EVERY_MS = 60 * 60_000
 const SEAL_WAIT_PASSES = 60
 const SWEEP_BATCH = 1000
@@ -611,7 +612,10 @@ export async function journalIn(relay: Relay, session: string): Promise<{ readon
 
 export async function backupOf(relay: Relay, session: string): Promise<{ readonly takenAt: string } | null> {
   if (relay.state.is !== 'connected') throw new Error('message' in relay.state ? relay.state.message : `anyhost connects to the relay at ${relay.url}.`)
-  const [listed, { frames }] = await Promise.all([relay.list(journalPrefix(session)), relay.runOne({ op: 'hot', session })])
+  const [listed, { frames }] = await Promise.race([
+    Promise.all([relay.list(journalPrefix(session)), relay.runOne({ op: 'hot', session })]),
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`The relay at ${relay.url} did not answer when this session was last backed up within ${LAST_BACKUP_MS / 1000} seconds.`)), LAST_BACKUP_MS).unref()),
+  ])
   const takenAt = Math.max(0, ...listed.map(({ uploaded = 0 }) => uploaded), ...frames.map(({ written }) => written))
   return takenAt > 0 ? { takenAt: new Date(takenAt).toISOString() } : null
 }

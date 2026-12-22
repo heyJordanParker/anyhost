@@ -16,6 +16,7 @@ export const TIMES: Record<string, string> = {
   ANYHOST_PONG_MS: String(PONG_MS),
   ANYHOST_ANSWER_MS: String(ANSWER_MS),
   ANYHOST_TELL_MS: String(TELL_MS),
+  ANYHOST_LAST_BACKUP_MS: '3000',
   ANYHOST_EXIT_MS: String(EXIT_MS),
   ANYHOST_NO_REPO_MS: String(NO_REPO_MS),
   ANYHOST_WAIT_HOLD_MS: String(WAIT_HOLD_MS),
