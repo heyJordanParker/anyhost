@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.30.3] - 2026-12-22
+
+### Fixed
+- A session starts on a computer that has no checkout of its project, also after a checkout there was deleted. Before, the clone could go to a folder nobody may write to, and the start failed with "Permission denied".
+- Two sessions of one project started at the same moment on such a computer share one clone.
+
 ## [0.30.2] - 2026-12-22
 
 ### Fixed
