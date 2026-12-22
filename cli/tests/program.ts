@@ -639,7 +639,9 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
     })
   const sessionsHere = async (): Promise<readonly { readonly id: string; readonly process?: unknown }[]> => {
     const child = spawnForTest([...STANDIN, 'list', dirname(machine.env['XDG_STATE_HOME'] ?? '')], { env: { ...process.env, ...machine.env }, stdout: 'pipe' })
-    return JSON.parse(await new Response(child.stdout).text()) as { readonly id: string; readonly process?: unknown }[]
+    const [listed] = await Promise.all([new Response(child.stdout).text(), child.exited])
+    const isKilledAtTestEnd = child.signalCode !== null
+    return isKilledAtTestEnd ? [] : (JSON.parse(listed) as { readonly id: string; readonly process?: unknown }[])
   }
   const keys = new Map<string, Repository>()
   const given = new Set<string>()
