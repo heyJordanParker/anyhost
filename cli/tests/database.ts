@@ -2,13 +2,17 @@ import { createHash } from 'node:crypto'
 import type { JsonValue } from '@cmodjs/core/records.js'
 import type { Device } from '@cmodjs/core/session/context/turn/device.js'
 import { ConflictError, isSameRevision, revisionText, winsOver, type Change, type Document, type Revision } from '@cmodjs/core/store.js'
+import { CONFLICT_CODE, type DocumentDatabases } from '../src/documents.ts'
 import type { Databases } from '../src/sync.ts'
 
 type Stored = { readonly revision: Revision; readonly parent: Revision | null; readonly isDeleted: boolean; readonly body: JsonValue; isLeaf: boolean }
 type Kept = { readonly isReplicated: boolean; sequence: number; readonly revisions: Map<string, Map<string, Stored>>; readonly sequences: Map<string, number>; readonly locals: Map<string, JsonValue> }
 
+type Listener = (change: { readonly database: string; readonly sequence: number }) => void
+
 export type MemoryDatabases = Databases & {
   readonly calls: string[]
+  isTelling: boolean
   get(database: string, id: string): Document | null
   put(database: string, write: { readonly id: string; readonly body: JsonValue; readonly base: Revision | null; readonly isDeleted?: boolean }): Document
   conflicts(database: string, id: string): Document[]
@@ -23,7 +27,7 @@ export function deviceNamed(name: string): Device {
 export function memoryDatabases(device: Device): MemoryDatabases {
   const kept = new Map<string, Kept>()
   const filters = new Map<string, (document: Document, to: Device) => boolean>()
-  const listeners = new Set<(change: { readonly database: string; readonly sequence: number }) => void>()
+  const listeners = new Set<Listener>()
   const calls: string[] = []
   let failing: Error | undefined
   const databaseOf = (name: string): Kept => {
@@ -45,7 +49,7 @@ export function memoryDatabases(device: Device): MemoryDatabases {
   const changed = (name: string, database: Kept, id: string): void => {
     database.sequence += 1
     database.sequences.set(id, database.sequence)
-    for (const listener of listeners) listener({ database: name, sequence: database.sequence })
+    if (databases.isTelling) for (const listener of listeners) listener({ database: name, sequence: database.sequence })
   }
   const store = (database: Kept, id: string, stored: Stored): void => {
     const revisions = database.revisions.get(id) ?? new Map<string, Stored>()
@@ -61,7 +65,8 @@ export function memoryDatabases(device: Device): MemoryDatabases {
     if (failing !== undefined) throw failing
     return work()
   }
-  return {
+  const databases: MemoryDatabases = {
+    isTelling: true,
     device: { id: device.id, name: device.name },
     calls,
     fail: (error) => void (failing = error),
@@ -91,7 +96,7 @@ export function memoryDatabases(device: Device): MemoryDatabases {
     conflicts(name, id) {
       const revisions = databaseOf(name).revisions.get(id) ?? new Map<string, Stored>()
       const winner = winnerOf(revisions)
-      return [...revisions.values()].filter((each) => each.isLeaf && each !== winner).map((each) => documentOf(revisions, id, each))
+      return [...revisions.values()].filter((each) => each.isLeaf && !each.isDeleted && each !== winner).map((each) => documentOf(revisions, id, each))
     },
     changes: (name, { since = 0, limit = Infinity, to, style = 'main_only' } = {}) =>
       checked('changes', () => {
@@ -143,9 +148,30 @@ export function memoryDatabases(device: Device): MemoryDatabases {
         databaseOf(name).locals.set(local, body)
         return null
       }),
-    onChange: ((listener: (change: { readonly database: string; readonly sequence: number }) => void) => {
+    onChange: ((...given: [Listener] | [{ readonly database: string }, Listener]) => {
+      const [matcher, told] = given.length === 1 ? [undefined, given[0]] : given
+      const listener: Listener = (change) => (matcher === undefined || matcher.database === change.database ? told(change) : undefined)
       listeners.add(listener)
       return { remove: () => void listeners.delete(listener) }
     }) as unknown as Databases['onChange'],
+  }
+  return databases
+}
+
+export function providerOf(databases: MemoryDatabases): DocumentDatabases {
+  return {
+    device: databases.device,
+    changes: databases.changes,
+    bulkDocs: databases.bulkDocs,
+    onChange: databases.onChange,
+    get: async (name, id) => databases.get(name, id),
+    conflicts: async (name, id) => databases.conflicts(name, id),
+    put: async (name, write) => {
+      try {
+        return databases.put(name, write)
+      } catch (error) {
+        throw error instanceof ConflictError ? Object.assign(new Error(error.message), { code: CONFLICT_CODE }) : error
+      }
+    },
   }
 }
