@@ -1,15 +1,13 @@
 # A move carries a session between computers
 
 ## Problem
-Jordan moves work between three computers. Today the relay's claims table names the computer that runs a session, and its files travel through R2. So no move works while the relay refuses us, as on 20 and 21 December, and a session on a computer that is off waits for that computer.
+Jordan moves work between three computers. Today the relay's claims table names the computer that runs a session, and its files travel through R2. So no move works while the relay refuses us, as on 20 and 21 December, and none leaves a computer that is off.
 
 > yeah, the move window is fine
 > finalize the details & get this up & running
 > <cite>Jordan, #th_d6ejx74gt74p-35zgpj</cite>
 
-cmod's accepted Plan, `one-session-record.md` revision 12, owns the steps of a move, its window, and the record that names a session's home. anyhost carries the files and says which computers are on.
-
-Source: #th_7vku54julwhu.
+cmod's accepted Plan, `one-session-record.md` revision 12, owns the steps of a move, its window, and the record that names a session's home. anyhost carries the files and says which computers are on. Source: #th_7vku54julwhu.
 
 ## anyhost
 
@@ -41,7 +39,7 @@ Proxmox VE, as in cmod's Plan. One record names a guest's node, which sends it s
 
 ### Depends on
 - anyhost's Backup, #th_ofzlchejknpd.
-- Tailscale, for a direct link and `isOnline`. The relay, for computers with no direct link and for backups.
+- Tailscale, for a direct link and `isOnline`. The relay, for all others and for backups.
 - cmod's release with the move window, which also:
   - calls today's `cmod/Move` `move` after the confirmation while anyhost provides it, and its own steps once it does not
   - gives `restore` no time limit while the link is open
@@ -68,7 +66,7 @@ Not yet shown to Jordan:
 - **While it moves** the notice stays as today: `Moving to mac-studio…`, with the step from cmod's record. A session is stopped while its project is cloned there, as today.
 - **`Keep it here`** stays on that notice until the copy starts. It sends cmod's `cancel`.
 - **Herdr's "Move to machine" and the browser's "Move to"** stay. They call `anyhost move` and `anyhost/Machines` `move`, which keep their forms and call `cmod sessions move`.
-- **Computers that are off** appear in no other list. Only cmod reads `devices()`, and the apps list machines from `anyhost/Machines`.
+- **Computers that are off** appear in no other list. Only cmod reads `devices()`.
 
 ## Architecture
 1. **One Precedent?** Yes, Proxmox VE, with one deviation.
@@ -126,7 +124,6 @@ cmod asks anyhost only about a session it has no record of. A session has one ho
 | What | Result |
 | --- | --- |
 | 200 MB of transcript, 37 MB as zstd | 3.1 s to mac-studio, 5.1 s to devbox |
-| Sessions over 20 MB | 318 of 5,599 |
 | The time of the last backup | 4.7 s, so the window opens first |
 
 Rejected: the export through R2, because it needs Cloudflare, and a session's changes in a git stash, because the agent goes on without them.
@@ -147,5 +144,6 @@ With `bun test --cwd cli`, on two machines in the tests:
 - `git grep -n claims cli/src relay` finds nothing.
 
 ## Revisions
-1. The first design in this form.
-2. Answers the eight gaps of round 1.
+1. The first design.
+2. Answers round 1.
+3. Shorter.
