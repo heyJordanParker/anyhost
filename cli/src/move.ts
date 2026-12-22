@@ -52,7 +52,7 @@ type AnswerTo<A extends Asked> = Extract<Delivered, { readonly t: (typeof ANSWER
 
 type MoveSpec = { readonly kind: 'move' }
 type StartSpec = { readonly kind: 'start'; readonly from: DeviceRef; readonly repo: string; readonly repoUrl?: string; readonly branch: string; readonly folder: string; readonly prompt: string; readonly task?: Task }
-export type Task = { readonly parent?: string; readonly title?: string; readonly model?: string; readonly effort?: string }
+export type Task = { readonly parent?: string; readonly title?: string; readonly model?: string; readonly effort?: string; readonly agentType?: string }
 type Spec = MoveSpec | StartSpec
 const specOf = ({ spec }: Placement): Spec | undefined => spec as Spec | undefined
 
@@ -453,7 +453,7 @@ async function startSession(capture: Capture, session: string, spec: StartSpec, 
 
 async function startIn(capture: Capture, cwd: string, prompt: string, task: Task | undefined, session: string): Promise<string> {
   const { relay, device } = capture
-  await cmod(['sessions', 'start', ...(prompt === '' ? [] : [prompt]), ...(task?.title === undefined || task.title === '' ? [] : ['--title', task.title]), ...(task?.parent === undefined || task.parent === '' ? [] : ['--parent', task.parent]), ...(task?.model === undefined ? [] : ['--model', task.model]), ...(task?.effort === undefined ? [] : ['--effort', task.effort]), '--cwd', cwd, '--id', session], { deadlineMs: Infinity })
+  await cmod(['sessions', 'start', ...(prompt === '' ? [] : [prompt]), ...(task?.title === undefined || task.title === '' ? [] : ['--title', task.title]), ...(task?.parent === undefined || task.parent === '' ? [] : ['--parent', task.parent]), ...(task?.model === undefined ? [] : ['--model', task.model]), ...(task?.effort === undefined ? [] : ['--effort', task.effort]), ...(task?.agentType === undefined ? [] : ['--agent-type', task.agentType]), '--cwd', cwd, '--id', session], { deadlineMs: Infinity })
   await waitFor(session, RUNS, { timeoutMs: RUNNING_MS }).catch((error: unknown) => {
     throw new Error(`cmod did not run the new session ${session.slice(0, 8)} on ${device.name} after it started it: ${messageOf(error)}`)
   })

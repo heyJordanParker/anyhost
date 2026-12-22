@@ -4,7 +4,7 @@ import { realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Machine } from '../../types/index.d.ts'
 import { memoryRelay } from './memory.ts'
-import { cmodServeOf, LAPTOP, machineFor, runningOn, runsOn, serveOn, SESSION, stepsOf, tripOn, withCmod, WORKER, workerOn } from './program.ts'
+import { cmodServeOf, LAPTOP, logOf, machineFor, runningOn, runsOn, serveOn, SESSION, stepsOf, tripOn, withCmod, WORKER, workerOn } from './program.ts'
 
 function machinesOn(machine: { readonly env: Record<string, string> }) {
   const cmod = cmodServeOf(machine)
@@ -60,7 +60,7 @@ test('anyhost/Machines lists every machine with whether the relay reaches it and
   await expect(here.call('remove', LAPTOP.id)).rejects.toThrow(`${LAPTOP.name} is this machine. Remove it from another machine.`)
 }, 60_000)
 
-test('anyhost/Machines starts a session on another machine in its clone of the same repository, as anyhost new does', async () => {
+test('anyhost/Machines starts a session on another machine in its clone of the same repository as the agent named, as anyhost new does', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   const here = machinesOn(laptop)
@@ -73,13 +73,14 @@ test('anyhost/Machines starts a session on another machine in its clone of the s
   const origin = new TextDecoder().decode(Bun.spawnSync(['git', '-C', checkout, 'config', '--get', 'remote.origin.url']).stdout).trim()
   here.cmod.keys.set(join(checkout, 'plans'), { repository: 'example.com/ada/trip', repositoryUrl: origin, root: checkout })
 
-  const started = await here.call('start', WORKER.id, join(checkout, 'plans'), 'Book the train')
+  const started = await here.call('start', WORKER.id, join(checkout, 'plans'), 'Book the train', { agentType: 'planner' })
 
   const [run, ...more] = runsOn(worker.folder)
   expect(more).toEqual([])
   expect(started).toEqual({ session: run?.session, machine: WORKER.name })
   expect((await relay.claims()).get(run?.session ?? '')).toBe(WORKER.id)
   expect(realpathSync(run?.cwd ?? '')).toBe(realpathSync(join(worker.env['HOME'] ?? '', 'trip', 'plans')))
+  expect(logOf(worker.folder, 'cmod.log').filter((line) => line.startsWith('sessions start'))).toEqual([`sessions start Book the train --agent-type planner --cwd ${run?.cwd} --id ${run?.session}`])
 }, 60_000)
 
 test('anyhost/Machines moves a session to another machine once its turn ends, and answers where the move stands', async () => {

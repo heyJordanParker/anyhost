@@ -1794,7 +1794,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           }),
         invite: () => joinedOnly(() => inviteMachine(relay)),
         remove: (machine) => joinedOnly(async () => await removeOther((await machineNamed(machine)).id)),
-        start: (machine, folder, prompt = '') => joinedOnly(async () => await startOn((await machineNamed(machine)).name, folder, prompt)),
+        start: (machine, folder, prompt = '', { agentType } = {}) => joinedOnly(async () => await startOn((await machineNamed(machine)).name, folder, prompt, agentType === undefined ? undefined : { agentType })),
         move: (session, machine) =>
           joinedOnly(async () => {
             const moving = await move(capture, session, (await machineNamed(machine)).name, mover)
