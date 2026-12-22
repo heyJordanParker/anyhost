@@ -1,6 +1,11 @@
 # Precedent
 
-Where a session lives, how computers share it, how it moves, and its backup are one system, because the answer to one changes the others. It copies one Precedent, Fly.io's platform, as [the design](https://github.com/heyJordanParker/anyhost/blob/a3d7afb/docs/designs/sessions-live-on-their-computer/design.md) says. None of these gets a Precedent of its own.
+Two systems carry a person's work, and neither decides for the other:
+
+- **Computers ask each other.** Data stays on the computer that made it, and work goes to it over Tailscale. Only small shared facts are copied, by CouchDB's replicator. Where a session lives and how it moves copy Fly.io's platform.
+- **R2 is the backup**, and copies restic. It may lag, and is read only when a computer is off or lost.
+
+[The design](https://github.com/heyJordanParker/anyhost/blob/f30ccc1/docs/designs/sessions-live-on-their-computer/design.md) holds both.
 
 The lines below on sync, storage, journals, backup, placement, network, and moves describe the code that runs today. Each goes with the step of that design that replaces it, so copy none of them into new code. The lists and the sidebar decide none of this, and keep T3 Code.
 
