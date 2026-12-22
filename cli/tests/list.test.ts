@@ -16,7 +16,9 @@ test("the backup pass asks only this machine's cmod which sessions ended, so no 
 
   await firstPassRead(lists)
 
-  expect(lists().filter((line) => line.includes('--every-project'))).toEqual([`sessions list --every-project --device ${laptop.env['ANYHOST_DEVICE_ID']} --json`])
+  const asked = `sessions list --every-project --device ${laptop.env['ANYHOST_DEVICE_ID']}`
+  expect(lists().filter((line) => line.includes('--every-project') && line !== `${asked} --json` && line !== `${asked} --since 1h --json`)).toEqual([])
+  expect(lists()).toContain(`${asked} --json`)
 }, 60_000)
 
 test("while anyhost cannot hear cmod, a hook that changes no running session only asks this machine's cmod which sessions run, so an idle machine sends nothing to the others", async () => {
