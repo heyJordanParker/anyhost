@@ -33,7 +33,7 @@ Jordan works on three computers. He wants local work at local speed, computers t
 +   add(target), remove(device)
 - anyhost/Machines, and the relay's tell, list, fork, statuses, claim
 ```
-A removal is a mark in `mod:anyhost`. Both sides check it. A rented computer joins as an ephemeral Tailscale node.
+A removal is a mark in `mod:anyhost` both sides check. A rented computer joins as an ephemeral Tailscale node.
 ### Depends on
 Tailscale.
 
