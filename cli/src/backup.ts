@@ -1,0 +1,148 @@
+import { mkdirSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import type { ByteRange, DeviceRef } from '../../relay/protocol.ts'
+import type { Relay } from './relay.ts'
+
+export const BACKUP = 'backup/'
+const LIST_TYPE = 'application/vnd.x.restic.rest.v2'
+const LARGEST_PACK_BYTES = 256 * 2 ** 20
+const NO_REPOSITORY = 10
+const NO_SNAPSHOT = 1
+
+export type Backup = {
+  readonly program: string
+  readonly env: Readonly<Record<string, string>>
+  snapshot(session: string, path: string): Promise<void>
+  restore(session: string, path: string): Promise<boolean>
+  forget(keep: string): Promise<void>
+  close(): void
+}
+
+type Ran = { readonly code: number; readonly error: string }
+
+const tagOf = (session: string): string => `session=${session}`
+
+const rangeOf = (header: string | null): ByteRange | undefined => {
+  const [, first, last] = /^bytes=(\d+)-(\d+)$/.exec(header ?? '') ?? []
+  return first === undefined || last === undefined ? undefined : { position: Number(first), length: Number(last) - Number(first) + 1 }
+}
+
+async function readObject(relay: Relay, key: string, range?: ByteRange): Promise<Uint8Array | undefined> {
+  const answer = await relay.runOne({ op: 'get', key, ...(range === undefined ? {} : { range }) })
+  return answer.status === 200 ? answer.bytes : undefined
+}
+
+const answerRestic = (relay: Relay): ((request: Request) => Promise<Response>) => {
+  let newKey: { readonly key: string; readonly bytes: Uint8Array } | undefined
+  const put = async (key: string, bytes: Uint8Array): Promise<boolean> => (await relay.runOne({ op: 'put', key, bytes, if: { none: '*' } })).status === 200
+  const createConfig = async (key: string, bytes: Uint8Array): Promise<Response> => {
+    const isCreated = await put(key, bytes)
+    if (isCreated && newKey !== undefined) await put(newKey.key, newKey.bytes)
+    newKey = undefined
+    return new Response(null, { status: isCreated ? 200 : 403 })
+  }
+  return async (request) => {
+    const { pathname, searchParams } = new URL(request.url, 'http://backup')
+    const name = pathname.slice(1)
+    const key = `${BACKUP}${name}`
+    if (request.method === 'POST' && searchParams.get('create') === 'true') return new Response()
+    if (name.endsWith('/')) {
+      const listed = await relay.list(key)
+      return Response.json(listed.map((object) => ({ name: object.key.slice(key.length), size: object.size })), { headers: { 'content-type': LIST_TYPE } })
+    }
+    switch (request.method) {
+      case 'POST': {
+        const bytes = await request.bytes()
+        if (name === 'config') return await createConfig(key, bytes)
+        if (name.startsWith('keys/')) newKey = { key, bytes }
+        else await put(key, bytes)
+        return new Response()
+      }
+      case 'DELETE':
+        if (name === 'config') return new Response(null, { status: 403 })
+        await relay.runOne({ op: 'delete', keys: [key] })
+        return new Response()
+      case 'HEAD': {
+        const bytes = await readObject(relay, key)
+        return bytes === undefined ? new Response(null, { status: 404 }) : new Response(null, { headers: { 'content-length': String(bytes.length) } })
+      }
+      default: {
+        const range = rangeOf(request.headers.get('range'))
+        const bytes = await readObject(relay, key, range)
+        return bytes === undefined ? new Response(null, { status: 404 }) : new Response(bytes as Uint8Array<ArrayBuffer>, { status: range === undefined ? 200 : 206 })
+      }
+    }
+  }
+}
+
+export function openBackup({ relay, device, folder, program }: { readonly relay: Relay; readonly device: DeviceRef; readonly folder: string; readonly program: string }): Backup {
+  mkdirSync(folder, { recursive: true })
+  const socket = join(folder, 'restic.sock')
+  rmSync(socket, { force: true })
+  const answer = answerRestic(relay)
+  const server = Bun.serve({
+    unix: socket,
+    maxRequestBodySize: LARGEST_PACK_BYTES,
+    fetch: (request, served) => {
+      served.timeout(request, 0)
+      return answer(request)
+    },
+  })
+  const env = { RESTIC_REPOSITORY: `rest:http+unix://${socket}:/`, RESTIC_CACHE_DIR: join(folder, 'restic') }
+
+  const run = async (args: readonly string[], files: { readonly stdin?: string; readonly stdout?: string } = {}): Promise<Ran> => {
+    const child = Bun.spawn([program, ...args, '--quiet', '--insecure-no-password'], {
+      env: { ...process.env, ...env },
+      stdin: files.stdin === undefined ? 'ignore' : Bun.file(files.stdin),
+      stdout: files.stdout === undefined ? 'ignore' : Bun.file(files.stdout),
+      stderr: 'pipe',
+    })
+    const [error, code] = await Promise.all([new Response(child.stderr).text(), child.exited])
+    return { code, error: error.trim() }
+  }
+  const succeed = async (args: readonly string[], files?: { readonly stdin?: string }): Promise<void> => {
+    const { code, error } = await run(args, files)
+    if (code !== 0) throw new Error(`restic ${args[0]} failed with ${code}: ${error}`)
+  }
+  const hasRepository = async (): Promise<boolean> => {
+    const { code, error } = await run(['cat', 'config'])
+    if (code !== 0 && code !== NO_REPOSITORY) throw new Error(`restic cat config failed with ${code}: ${error}`)
+    return code === 0
+  }
+  const createRepository = async (): Promise<void> => {
+    if (await hasRepository()) return
+    const { code, error } = await run(['init'])
+    if (code !== 0 && !(await hasRepository())) throw new Error(`restic init failed with ${code}: ${error}`)
+  }
+  let created: Promise<void> | undefined
+  const repository = (): Promise<void> =>
+    (created ??= createRepository().catch((error: unknown) => {
+      created = undefined
+      throw error
+    }))
+
+  return {
+    program,
+    env,
+    async snapshot(session, path) {
+      await repository()
+      await succeed(['backup', '--host', device.id, '--tag', tagOf(session), '--stdin-filename', session, '--stdin'], { stdin: path })
+    },
+    async restore(session, path) {
+      await repository()
+      const { code, error } = await run(['dump', '--tag', tagOf(session), 'latest', session], { stdout: path })
+      if (code === 0) return true
+      rmSync(path, { force: true })
+      if (code === NO_SNAPSHOT && error.includes('no snapshot found')) return false
+      throw new Error(`restic dump of ${session} failed with ${code}: ${error}`)
+    },
+    async forget(keep) {
+      await repository()
+      await succeed(['forget', '--group-by', 'tags', '--keep-last', '1', '--keep-within-hourly', '24h', '--keep-within-daily', keep, '--prune'])
+    },
+    close() {
+      void server.stop(true)
+      rmSync(socket, { force: true })
+    },
+  }
+}

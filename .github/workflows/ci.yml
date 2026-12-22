@@ -88,6 +88,11 @@ jobs:
           bun install --cwd cli --frozen-lockfile
           bun install --cwd relay --frozen-lockfile
 
+      - name: Install restic, which the snapshot tests run
+        run: |
+          setup/restic.sh "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
       - name: Test the anyhost program, shard ${{ matrix.shard }} of 3
         run: bun run --cwd cli test --shard=${{ matrix.shard }}/3
 
