@@ -5,8 +5,20 @@ It hits anyone who starts a session on a computer that has no checkout of the pr
 
 anyhost clones straight into the final folder, and takes any folder there for a finished checkout:
 1. The first start's clone hung, because the command that gives git its password never returned.
-2. The second start found the folder and ran in it.
-3. At anyhost's 10 minute limit git deleted the folder. The password command stayed running.
+2. The caller gave up after 30 seconds. The start stayed wanted, and would have run later.
+3. The next starts found the folder and ran in it.
+4. At anyhost's 10 minute limit git deleted the folder. The password command stayed running.
+
+### Why the password command hung
+It would hang again for every private repository. git on mac-studio runs `~/.config/git/github-askpass`, which runs `op read`. `op` first opens the settings of the 1Password app, and macOS never answers that to a program a background service started, as anyhost is.
+
+| `github-askpass` on mac-studio, 22 December | Result |
+| --- | --- |
+| over ssh | the password, in 1.5 s |
+| from a background service | nothing, twice, until stopped at 10 s and at 25 s |
+| from a background service, with `OP_LOAD_DESKTOP_APP_SETTINGS=false` | the password, in 2 s |
+
+The same command has also hung in a Homebrew update there since 11 December. That file is the computer's own setup, so the dotfiles orchestrator owns its one-line fix, in the thread this design's thread names. anyhost sets no 1Password variable.
 
 Source: #th_fjiho3janvzr-3ddppj, on #th_mpklpdzadv2u.
 
@@ -35,8 +47,9 @@ No line changes. The work gives this one back:
 ### Precedent
 A new line in Precedent.md:
 ```diff
-+ - A clone copies how pnpm puts a package in place: made in a temporary folder beside its
-+   place, then renamed there once whole, so a folder in place is always finished.
++ - A checkout anyhost makes copies how pnpm puts a package in place: made in a temporary
++   folder beside its place, filled there, then renamed, so anyhost never leaves a half-made
++   checkout in a project's place.
 ```
 Read in pnpm's `importIndexedDir`, which stages, renames, and deletes the stage on a failure.
 
@@ -47,40 +60,61 @@ none
 
 ### Depends on
 - git, and the person's own git login.
+- The fix of `github-askpass` on mac-studio, for the check there. The code builds without it.
 
 ## Overlaps
 none
 
 ## UX changes
-none. A second start will wait for the clone the first one began, then run in it.
+A start on another computer that is not ready in time says so, and does not run later.
+
+| The person | Today | Will see |
+| --- | --- | --- |
+| starts a session, and the clone takes seconds | the session | the same |
+| starts one, and the clone takes longer | after 30 s, "passed its 30 s deadline". The session still starts later | after 25 s: "mac-studio is still getting dent ready, so no session started. It goes on, so start the session again in a moment." No session starts later |
+| starts it again while the clone runs | a session in a half-made folder | the same message, or the session once the clone is there |
+| starts it three times | three sessions with one prompt | one session, from the start that was answered with it |
+| runs `anyhost new` in a terminal | it waits with no limit | the same 25 s and the same message |
+
+25 s, because every caller through cmod stops at 30 s, and would show its own error instead.
 
 ## Architecture
 1. **One Precedent?** pnpm, with the deviation above.
-2. **Whole Module?** Yes. Restores and moves clone through the same function.
+2. **Whole Module?** Yes. A start, a restore, and a move each make a checkout, and all three will go through one function.
 3. **First principles?** One fact: whether a checkout is finished. The folder in its place says so.
 4. **Does today's Architecture support it?** No. git makes the folder first and fills it after. The clone changes, and no caller works around it.
 
-All of it is in `cli/src/code.ts`:
-- `cloneRemote` will clone into a new folder beside the final one, `.<name>.anyhost-<random>`, set its remote, then rename it into place. It deletes that folder when the clone fails. The rename is on one disk, so it is one step.
-- A clone already running for the same folder is shared: `cloneRemote` keeps each running clone by its folder, and a second caller waits for it. Both starts run inside `anyhost serve`, one process.
-- When another program put a checkout there meanwhile, the rename fails, and the start uses the one that is there. An empty folder there is replaced, as today.
+In `cli/src/code.ts`:
+- A new `placeCheckout(root, fill)` will make `.<name>.anyhost-<random>` beside the final folder, run `fill` in it, and rename it into place. It deletes that folder when `fill` fails. The rename is on one disk, so it is one step.
+- **A start or a restore** fills it with the clone and its remote.
+- **A move** clones with no files checked out, then fetches the session's commits, moves the branches, and writes its files. All of that will run in the temporary folder, `check` included, and the rename comes last. What anyhost remembers of the session's code is kept by the checkout's path, so it is written after the rename.
+- A move into a checkout that is already there changes it in place, as today.
+- `placeCheckout` keeps each running fill by its final folder. A second caller waits for it, then looks at the folder again. All of them run inside `anyhost serve`, one process.
+- When another program put a checkout there meanwhile, the rename fails, and the caller uses the one that is there.
 - `cloneAtBranch` loses its delete of the final folder, which no failed clone will touch any more.
 - `run` will end every process git started when its limit passes, found by parent with `processes()` from `claude.ts`. Today only git itself is ended.
 
+In `cli/src/move.ts`:
+- `startNew` will withdraw a start the other computer has not claimed after 25 s, with the relay's `want` it already uses when that computer goes offline, and reject with the message above.
+- `startSession` will claim the session once the checkout is there, then start it only while it is still wanted. Withdrawn, it drops the claim. A claimed start is about to run, so its caller keeps waiting, as today.
+- A withdrawal and a claim that cross within one message can still leave a session its caller was told did not start. The list shows it.
+
 | A kill of anyhost during | Leaves |
 | --- | --- |
-| the clone | a hidden temporary folder, which nothing reads, and no folder in place |
+| the clone or the fill | a hidden temporary folder, which nothing reads, and no folder in place |
 | the rename | the finished checkout, or none |
 
-The next start clones again. The limit stays 10 minutes.
+The next start clones again. The limit stays 10 minutes, and a password command that hangs again fails the clone then, with no session in it.
 
 ## Verification
-- `bun test --cwd cli ./tests/new.test.ts`: with a clone that hangs, a second start waits and does not run. Once the clone goes on, both sessions run in the whole checkout.
+- `bun test --cwd cli ./tests/new.test.ts`: with a clone that is held, three starts are each told the project is not ready, and none runs. Once the clone is let go, none of them runs, and a fourth start runs in the whole checkout.
 - `bun test --cwd cli ./tests/code.test.ts`: a clone past its limit leaves no folder and no process it started. A folder that was there keeps its files.
+- `bun test --cwd cli ./tests/move.test.ts`: while a move fills a new checkout, no folder is in its place. A start there waits, then finds the moved session's commits and files.
 
 ## Done when
-- Both tests above pass in CI, and fail on today's code.
-- On mac-studio, `anyhost new` in a project it has no checkout of runs its session in a whole checkout: `git status` there is clean and names the branch.
+- The tests above pass in CI, and fail on today's code.
+- On mac-studio, once its password command is fixed, `anyhost new` in dent, a private repository it has no checkout of, runs its session in a whole checkout: `git status` there is clean and names the branch.
 
 ## Revisions
 1. The first design.
+2. The cause of the hang and its owner. A start that is not ready in 25 s says so and never runs later. A move fills its checkout before it is in place.
