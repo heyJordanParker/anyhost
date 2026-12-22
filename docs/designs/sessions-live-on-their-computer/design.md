@@ -42,8 +42,7 @@ host down: a new Machine from the snapshot        -> restore(session, { from: 'b
 `restore`, `backup` and `isOnline` are as cmod's `one-session-record.md` revision 12 names them.
 
 ### Depends on
-- cmod's session record. It holds title, parent, metadata, folder and last used. A list also needs the folder's repository, and a record for each older transcript.
-- cmod's Plan names Proxmox VE for the same move, with these same steps. It names Fly.io instead.
+- cmod, which agreed in #th_t2pzmc4hizny-3ls2pj. Step 2 needs `export` to read a session from a named folder. Step 3 needs the record to hold the repository and last turn, and a record for each older transcript.
 - `cmod/Database`, Tailscale, restic, and R2 for the backup.
 
 ## Overlaps
@@ -66,7 +65,7 @@ The move window is approved, in #th_d6ejx74gt74p. These two wait for Jordan:
 ```
 
 ## Architecture
-1. **One Precedent?** Fly.io, with three deviations. restic and Tailscale are parts it runs on, as Fly runs on WireGuard.
+1. **One Precedent?** Fly.io, with three deviations. restic and Tailscale are parts it runs on.
 2. **Whole Module?** Yes. Lists and sidebar keep theirs.
 3. **First principles?** Five facts, below.
 4. **Does today's Architecture support it?** No. R2 is the hub today, and that goes.
@@ -89,7 +88,7 @@ Each computer takes one snapshot every 15 minutes: `restic backup --host <device
 - every `cmod/Database`, the Board's included, as lines in the order they changed, and the Board's attached files
 
 **How long a session stays:**
-- As long as its record. So Jordan's stay forever.
+- Until cmod's `sessions` database marks it deleted. So Jordan's stay forever.
 - A session deleted in cmod leaves R2 the same day, as Jordan asked on 19 December.
 - One whose role names a time, `backup.keep`, leaves that long after its last turn, and its file stays on disk. No role names one until Jordan answers #th_lfnxpnuxglkf.
 - A file gone with no delete is put back from its newest snapshot, and `anyhost doctor` names it, so its cause gets found.
@@ -101,13 +100,13 @@ Each computer takes one snapshot every 15 minutes: `restic backup --host <device
 **Size, from samples:** about 11 GB, plus under 0.5 GB for the databases. So R2 costs about 0.05 USD a month past the free 10 GB, against 1.30 USD for today's 82.
 
 ### The files already gone
-1,831 sessions have no file on any computer. Agents deleted them: totalrecall's agent alone ran `cmod sessions delete` on 1,112 on 19 December. 1,203 are copies totalrecall made of agents' sessions or children of agents, 546 ran in temporary folders, and 55 are tests. **The other 27 go back to this Mac's disk**, among them his "claude code mod manager" and one php# session. The rest leave with the old copies.
+1,831 sessions have no file on any computer. Agents deleted them: totalrecall's agent alone ran `cmod sessions delete` on 1,112 on 19 December. 1,203 are copies totalrecall made of agents' sessions or children of agents, 546 ran in temporary folders, and 55 are tests. Of the other 27, cmod marks 3 deleted and 5 were always empty. **19 go back to this Mac's disk**, his "claude code mod manager" among them. The rest leave with the old copies.
 
 ### Move
 cmod's record owns the steps. anyhost carries files.
 
 1. **The home is on:** the new home reads `cmod sessions export` and the uncommitted code from it, over the direct link, into a staging folder. It checks length and hash, places the code, then imports. No answer for 30 s fails the move, and the session starts on its old home.
-2. **The home is off:** the staging folder is filled from its newest snapshot. There is no code in it, so a note tells the agent which computer holds its changes.
+2. **The home is off:** its newest snapshot fills the staging folder, and `export` reads it there. There is no code in it, so a note tells the agent which computer holds its changes.
 3. **The home comes back:** it waits for nothing, so sessions start there with no network too. Once it hears a record with higher `moves`, cmod ends its copy. Turns the backup lacked become `<title> (conflicted copy from <machine>)`.
 
 A move places code only into a missing folder, by a clone, or onto a checkout with no changes and no other running session. Otherwise the note says so.
@@ -132,7 +131,7 @@ A move places code only into a missing folder, by a clone, or onto a checkout wi
 
 ### Order
 One release each, sent while every computer is on.
-1. **Backup.** The 27 go back, each computer takes its first snapshot, and the pass over sessions goes. Until then the old backup still uploads each minute. #th_ofzlchejknpd
+1. **Backup.** The 19 go back, each computer takes its first snapshot, and the pass over sessions goes. Until then the old backup still uploads each minute. #th_ofzlchejknpd
 2. **Files go straight across, and R2 is emptied.** Today's moves and restores are all that still read the old copies. They switch to `restore`, behind today's doors, so this waits for no window. Then `shared.json`, `state/`, journals, batches, chunks and code copies go, with their code. Before that, every session in the list is in a snapshot, and 50 picked at random plus Jordan's 20 newest restore byte for byte. The list of what goes is posted first. #th_7vku54julwhu
 3. **cmod's window and record.** The claims table goes.
 4. **The relay goes,** once Jordan agrees.
@@ -151,5 +150,6 @@ Threads this replaces: #th_l3snkq4hhrto, #th_o2o5xm33q77g, #th_zfjbi7mpc6cl, #th
 
 ## Revisions
 1. First.
-2. Old pins and drafts files named.
-3. One system for both halves of a move, R2 emptied at step 2, deletes respected, the Board backed up, the daily pass counted.
+2. Old pins files named.
+3. One system for a move, R2 emptied at step 2, the Board backed up, the daily pass counted.
+4. cmod's answers in. A delete is read from cmod's mark. 19 go back, not 27.
