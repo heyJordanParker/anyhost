@@ -1,6 +1,8 @@
 # Precedent
 
-anyhost copies one established system for each of its parts.
+Where a session lives, how computers share it, how it moves, and its backup are one system, because the answer to one changes the others. It copies one Precedent, Fly.io's platform, as [the design](https://github.com/heyJordanParker/anyhost/blob/a3d7afb/docs/designs/sessions-live-on-their-computer/design.md) says. None of these gets a Precedent of its own.
+
+The lines below on sync, storage, journals, backup, placement, network, and moves describe the code that runs today. Each goes with the step of that design that replaces it, so copy none of them into new code. The lists and the sidebar decide none of this, and keep T3 Code.
 
 - Sleep copies Chrome's discarded tabs: a release ends the session's process and keeps its tab, because the Architect's place in his inbox outlives the process. cmod alone decides when a session sleeps, from the pinned and resting marks anyhost gives it, resting being snoozed, settled or archived. A session with no process lists asleep, and Enter, a message or an open runs it again. anyhost closes the tab only once the session is archived, deleted or held by another machine.
 - The list copies T3 Code's sidebar, because it already answers which agent needs the Architect. A project is cmod's repository, and every state is computed on read from timestamps.
