@@ -2,6 +2,20 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.30.0] - 2026-12-22
+
+### Added
+- A mod can archive a session through `cmod/Archive`, list the archived ones, and hear each change.
+
+### Changed
+- Pins, archives, settled and snoozed marks, stages, tag names, rules, project names, orders and preferences copy straight between your machines, so they work while Cloudflare is out of reach. So do the values mods keep in `anyhost/KeyValue`. The first start copies the ones you have from R2. This needs cmod 33.6.
+- Two changes made apart on two machines both stay. Of one value changed on both, the later one stays.
+- A subagent left settled or archived past the purge days keeps its history until every machine is on.
+- R2 holds a backup of these marks, taken with the sessions' snapshots.
+
+### Fixed
+- `anyhost purges` lists only the purges, as the deletes it also listed are all done.
+
 ## [0.29.0] - 2026-12-22
 
 ### Added
