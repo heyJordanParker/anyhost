@@ -74,14 +74,12 @@ test("cmod/Devices lists a machine of the same tailnet linked directly, and carr
     { folder: worker.folder, port: freePort() },
     { folder: laptop.folder, port: freePort() },
   ])
+  relay.disconnect(WORKER.id)
+  relay.disconnect(LAPTOP.id)
   const [here, there] = [devicesOn(worker), devicesOn(laptop)]
   const [workerServe, laptopServe] = await Promise.all([serveOn(withCmod(worker.env)), serveOn(withCmod(laptop.env))])
   await Promise.all([here.provides(), there.provides()])
   await Promise.all([here.listen('Change'), here.listen('Message'), there.listen('Change'), there.listen('Message')])
-  await Promise.all([here.listing([laptopMachine]), there.listing([workerMachine])])
-
-  relay.disconnect(WORKER.id)
-  relay.disconnect(LAPTOP.id)
   await Promise.all([here.listing([laptopMachine]), there.listing([workerMachine])])
   expect([workerServe.logged(), laptopServe.logged()].join('')).not.toContain('could not read the tailnet')
 
