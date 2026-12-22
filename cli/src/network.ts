@@ -62,21 +62,10 @@ export async function startNetwork({ here, linked, dropped, heard, failed }: {
   let isStopped = false
 
   const current = (id: string): Link | undefined => [...links].find((link) => link.device?.id === id)
-  const keeps = (link: Link): boolean => (link.isDialed ? here.id < (link.device?.id ?? '') : here.id > (link.device?.id ?? ''))
   const hello = (link: Link, device: Device): void => {
-    const other = current(device.id)
-    if (other !== undefined && other !== link) {
-      const kept = keeps(link) ? link : other
-      const closed = kept === link ? other : link
-      if (closed === link) return void link.close()
-      links.delete(other)
-      other.device = undefined
-      other.close()
-      link.device = device
-      return
-    }
+    const isLinked = current(device.id) !== undefined
     link.device = device
-    linked(device)
+    if (!isLinked) linked(device)
   }
   const receive = (link: Link, data: string | Buffer): void => {
     link.heardAt = Date.now()
@@ -157,7 +146,7 @@ export async function startNetwork({ here, linked, dropped, heard, failed }: {
   void scan().catch((error: unknown) => failed('the tailnet', error))
 
   return {
-    devices: () => [...links].flatMap(({ device }) => (device === undefined ? [] : [device])),
+    devices: () => [...links].flatMap((link) => (link.device !== undefined && current(link.device.id) === link ? [link.device] : [])),
     send: (to, message) => {
       const link = current(to)
       if (link === undefined) return false
