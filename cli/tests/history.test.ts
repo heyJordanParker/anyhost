@@ -361,6 +361,19 @@ test('a rewrite of a journal whose compacted head is larger than a piece compact
   expect(await replayedOf(relay, PARENT)).toEqual(journal.texts)
 }, 60_000)
 
+test("a session's code snapshots count toward the disk its rewrite needs", async () => {
+  const relay = await memoryRelay()
+  const capture = await compactor(relay, { diskOf: () => ({ free: 1_000_000, size: 10_000_000 }) })
+  await journalWriter(capture, relay, PARENT).seal(1, 10)
+  capture.db.query('insert into files (session, path, local_size) values (?, ?, ?)').run(PARENT, `anyhost:code/${PARENT}/parts/1`, 400_000)
+  const logged = spyOn(console, 'error').mockImplementation(() => undefined)
+  whenTestEnds(() => logged.mockRestore())
+
+  await rewriteNext(capture, failTest)
+
+  expect(compactionOf(capture, PARENT)?.failure).toContain('more than half')
+}, 60_000)
+
 test('a rewrite that needs more than half the free disk stages nothing and raises no problem, and the next session still rewrites', async () => {
   const relay = await memoryRelay()
   const capture = await compactor(relay, { diskOf: () => ({ free: 2_000, size: 100_000 }) })

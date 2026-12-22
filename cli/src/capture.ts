@@ -1781,7 +1781,7 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
   dropSealedSpool(db, session, journal.sealed)
   if (capture.codeRuns.has(session) || capture.codeWaiting.has(session)) return undefined
   const pieceBytes = Math.max(capture.pieceBytes, journal.compacted_kept)
-  const liveBytes = db.query<{ bytes: number }, [string, string]>('select coalesce(sum(local_size), 0) as bytes from files where session = ? and path not like ?').get(session, 'anyhost:code/%')?.bytes ?? 0
+  const liveBytes = db.query<{ bytes: number }, [string]>('select coalesce(sum(local_size), 0) as bytes from files where session = ?').get(session)?.bytes ?? 0
   const footprint = journal.compacted_kept + Math.min(journal.sealed - journal.compacted_end, pieceBytes + FRAME_BYTES) + 2 * liveBytes
   const disk = capture.diskOf(dirname(db.filename))
   if (footprint > disk.free / 2) {
