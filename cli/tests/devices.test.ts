@@ -29,8 +29,8 @@ function devicesOn(machine: { readonly env: Record<string, string> }) {
   }
 }
 
-const laptopMachine = { id: LAPTOP.id, name: LAPTOP.name }
-const workerMachine = { id: WORKER.id, name: WORKER.name }
+const laptopMachine = { ...LAPTOP, isReachable: true }
+const workerMachine = { ...WORKER, isReachable: true }
 
 test("cmod/Devices lists each other machine whose relay link is up, carries cmod serve's messages to that machine's cmod serve in order as Message from this machine, and tells Change when that link or this machine's own drops", async () => {
   const relay = await memoryRelay()

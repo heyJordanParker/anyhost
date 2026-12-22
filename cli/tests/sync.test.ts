@@ -31,6 +31,18 @@ test('documents written apart on three devices fold to one winner on each, and a
   expect(devices.map((each) => each.get('board', 'gone')?.isDeleted)).toEqual([true, true, true])
 })
 
+test('a revision that lost on one device reaches a third device through the second, so both name the same losing revision', async () => {
+  const [one, two, three] = await devicesWith('mod:anyhost')
+  one.put('mod:anyhost', { id: 'session/a', body: { pinned: 'on laptop' }, base: null })
+  two.put('mod:anyhost', { id: 'session/a', body: { archived: 'on worker' }, base: null })
+  await pull(one, two, 'mod:anyhost', worker)
+  await pull(two, three, 'mod:anyhost', studio)
+
+  const bodiesOn = (device: MemoryDatabases): unknown[] => [device.get('mod:anyhost', 'session/a'), ...device.conflicts('mod:anyhost', 'session/a')].map((document) => document?.body)
+  expect(bodiesOn(three)).toHaveLength(2)
+  expect(bodiesOn(three)).toEqual(bodiesOn(two))
+})
+
 test('a pull copies past one batch, keeps its checkpoint on the target, and the next pull asks only for changes after it', async () => {
   const [one, two] = await devicesWith('board')
   for (let index = 0; index < 250; index += 1) one.put('board', { id: `post-${index}`, body: { index }, base: null })

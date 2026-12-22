@@ -38,6 +38,8 @@ const LIST_EVERY_MS = Number(process.env['ANYHOST_LIST_EVERY_MS'] ?? 1000)
 const READ_MS = 1000
 const readFailed = (what: string) => (error: unknown) => console.error(`${new Date().toISOString()} anyhost could not read ${what}: ${error instanceof Error ? error.message : String(error)}`)
 const REPOSITORY = 'repositories/'
+const osOf = (os: string): 'darwin' | 'linux' => (os === 'linux' ? 'linux' : 'darwin')
+const archOf = (arch: string): 'arm64' | 'x64' => (arch === 'x64' ? 'x64' : 'arm64')
 type OffBoard = { readonly machine: string; readonly sessions: readonly string[]; readonly store: string; readonly files: number }
 export const WATCHER = `
 const { join, sep } = require('node:path')
@@ -1752,10 +1754,13 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     (connection) => {
       let network: Network | undefined
       const devices = provide('cmod/Devices', {
-        devices: () => {
-          const direct = (network?.devices() ?? []).map(({ id, name }) => ({ id, name }))
+        devices: async () => {
+          const direct = network?.devices() ?? []
           const ids = new Set(direct.map(({ id }) => id))
-          return [...direct, ...relay.connectedMachines().filter(({ id }) => !ids.has(id))]
+          const relayed = relay.connectedMachines().filter(({ id }) => !ids.has(id))
+          const joined = relayed.length === 0 ? new Map<string, Device>() : await devicesOf(relay)
+          const known = relayed.flatMap(({ id }) => joined.get(id) ?? [])
+          return [...direct, ...known].map(({ id, name, os, arch }) => ({ id, name, os: osOf(os), arch: archOf(arch), isReachable: true }))
         },
         send: (to: string, message: unknown) => {
           if (network?.send(to, message) === true) return
@@ -2117,7 +2122,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       void providers('cmod/Database').then((databases) => {
         const here = databases.find((each) => each.device.id === device.id)
         if (here === undefined) return console.error(`${new Date().toISOString()} anyhost syncs no database, as cmod serve on ${device.name} provides no cmod/Database.`)
-        const to = { id: DeviceId.parse(device.id), name: device.name, os: device.os === 'linux' ? 'linux' : 'darwin', arch: device.arch === 'x64' ? 'x64' : 'arm64' } as const
+        const to = { id: DeviceId.parse(device.id), name: device.name, os: osOf(device.os), arch: archOf(device.arch) }
         databaseSync = startSync({
           here,
           to,

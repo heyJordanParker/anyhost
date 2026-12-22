@@ -22,10 +22,10 @@ export async function pull(source: Databases, target: Databases, database: strin
   let since = sinceIn(await target.getLocal(database, checkpoint))
   let copied = 0
   for (;;) {
-    const changes = await source.changes(database, { since, limit: BATCH, to })
+    const changes = await source.changes(database, { since, limit: BATCH, to, style: 'all_docs' })
     const last = changes.at(-1)
     if (last === undefined) return copied
-    const missing = await target.revsDiff(database, changes.map(({ document }) => ({ id: document.id, revisions: [document.revision] })))
+    const missing = await target.revsDiff(database, changes.map(({ document, leaves = [document.revision] }) => ({ id: document.id, revisions: [...leaves] })))
     const wanted = missing.flatMap(({ id, missing: revisions }) => revisions.map((revision) => ({ id, revision })))
     if (wanted.length > 0) {
       const documents = await source.bulkGet(database, wanted)

@@ -93,7 +93,7 @@ export function memoryDatabases(device: Device): MemoryDatabases {
       const winner = winnerOf(revisions)
       return [...revisions.values()].filter((each) => each.isLeaf && each !== winner).map((each) => documentOf(revisions, id, each))
     },
-    changes: (name, { since = 0, limit = Infinity, to } = {}) =>
+    changes: (name, { since = 0, limit = Infinity, to, style = 'main_only' } = {}) =>
       checked('changes', () => {
         const database = databaseOf(name)
         const filter = filters.get(name)
@@ -102,7 +102,8 @@ export function memoryDatabases(device: Device): MemoryDatabases {
           const revisions = database.revisions.get(id) as Map<string, Stored>
           const document = documentOf(revisions, id, winnerOf(revisions) as Stored)
           if (filter !== undefined && to !== undefined && !filter(document, to)) continue
-          changes.push({ sequence, document })
+          const leaves = [...revisions.values()].filter(({ isLeaf }) => isLeaf).map(({ revision }) => revision)
+          changes.push({ sequence, document, ...(style === 'all_docs' ? { leaves } : {}) })
           if (changes.length >= limit) break
         }
         return changes
