@@ -5,7 +5,7 @@ It hits anyone who starts a session on a computer that has no checkout of the pr
 
 anyhost clones straight into the final folder, and takes any folder there for a finished checkout:
 1. The first start's clone hung, because the command that gives git its password never returned.
-2. The caller gave up after 30 seconds. The start stayed wanted, and would have run later.
+2. The caller gave up after 30 seconds. The start stayed wanted, and nothing said so, so it was asked for again.
 3. The next starts found the folder and ran in it.
 4. At anyhost's 10 minute limit git deleted the folder. The password command stayed running.
 
@@ -66,17 +66,26 @@ none
 none
 
 ## UX changes
-A start on another computer that is not ready in time says so, and does not run later.
+One text changes. A start still needs one request, however long its clone takes, and still runs when the clone is there.
+
+A healthy clone takes this long:
+
+| Repository | mac-studio, load 5 | Jordans-M2-MBP, load near 100 |
+| --- | --- | --- |
+| anyhost | 1 s | not timed |
+| dent | 13 s | 28 s |
+| php-sharp | over 55 s, stopped there | 294 s |
 
 | The person | Today | Will see |
 | --- | --- | --- |
-| starts a session, and the clone takes seconds | the session | the same |
-| starts one, and the clone takes longer | after 30 s, "passed its 30 s deadline". The session still starts later | after 25 s: "mac-studio is still getting dent ready, so no session started. It goes on, so start the session again in a moment." No session starts later |
-| starts it again while the clone runs | a session in a half-made folder | the same message, or the session once the clone is there |
-| starts it three times | three sessions with one prompt | one session, from the start that was answered with it |
-| runs `anyhost new` in a terminal | it waits with no limit | the same 25 s and the same message |
+| starts a session from an app, and the clone takes under 25 s | the session | the same |
+| starts one from an app, and the clone takes longer | after 30 s, "passed its 30 s deadline". The session starts later, and nothing says so | after 25 s, the text below. The session starts later, with its prompt |
+| starts it again while the clone runs | a session in a half-made folder | a second session, in the whole checkout once it is there. The text told them not to |
+| runs `anyhost new` in a terminal, or an agent uses `start_agent` | it waits until the session runs | the same |
 
-25 s, because every caller through cmod stops at 30 s, and would show its own error instead.
+> mac-studio is still getting dent ready. Session 1a2b3c4d starts there by itself once it is, so do not start it again. If it is not listed in 30 minutes, its start failed.
+
+25 s, because cmod stops a call to anyhost at 30 s and shows its own error. The text comes as the call's error, as today's does, because an app opens the session a start answers with, and this one does not run yet.
 
 ## Architecture
 1. **One Precedent?** pnpm, with the deviation above.
@@ -89,25 +98,24 @@ In `cli/src/code.ts`:
 - **A start or a restore** fills it with the clone and its remote.
 - **A move** clones with no files checked out, then fetches the session's commits, moves the branches, and writes its files. All of that will run in the temporary folder, `check` included, and the rename comes last. What anyhost remembers of the session's code is kept by the checkout's path, so it is written after the rename.
 - A move into a checkout that is already there changes it in place, as today.
-- `placeCheckout` keeps each running fill by its final folder. A second caller waits for it, then looks at the folder again. All of them run inside `anyhost serve`, one process.
+- `placeCheckout` keeps each running fill by its final folder. A second caller waits for it and shares its result, a failure too. All of them run inside `anyhost serve`, one process.
 - When another program put a checkout there meanwhile, the rename fails, and the caller uses the one that is there.
 - `cloneAtBranch` loses its delete of the final folder, which no failed clone will touch any more.
 - `run` will end every process git started when its limit passes, found by parent with `processes()` from `claude.ts`. Today only git itself is ended.
+- `readRemote` will not try its second address after the limit passed, so one clone ends within 10 minutes.
 
-In `cli/src/move.ts`:
-- `startNew` will withdraw a start the other computer has not claimed after 25 s, with the relay's `want` it already uses when that computer goes offline, and reject with the message above.
-- `startSession` will claim the session once the checkout is there, then start it only while it is still wanted. Withdrawn, it drops the claim. A claimed start is about to run, so its caller keeps waiting, as today.
-- A withdrawal and a claim that cross within one message can still leave a session its caller was told did not start. The list shows it.
+In `cli/src/serve.ts`:
+- `start` of `anyhost/Machines`, and `start` and `startTask` of `cmod/Sessions`, will reject with the text above when `startNew` has not answered after 25 s. The start stays wanted, so it runs. `POST /new`, which `anyhost new` and `start_agent` use, keeps waiting.
 
 | A kill of anyhost during | Leaves |
 | --- | --- |
 | the clone or the fill | a hidden temporary folder, which nothing reads, and no folder in place |
 | the rename | the finished checkout, or none |
 
-The next start clones again. The limit stays 10 minutes, and a password command that hangs again fails the clone then, with no session in it.
+The start stays wanted, so anyhost clones again when it is back, and the session starts. The limit stays 10 minutes. A password command that hangs again fails the clone then, with no session in it.
 
 ## Verification
-- `bun test --cwd cli ./tests/new.test.ts`: with a clone that is held, three starts are each told the project is not ready, and none runs. Once the clone is let go, none of them runs, and a fourth start runs in the whole checkout.
+- `bun test --cwd cli ./tests/new.test.ts`: with a clone held past 25 s, a start through `anyhost/Machines` is told its session starts by itself, `anyhost new` keeps waiting, and no session runs. Once the clone is let go, each of the two sessions runs once, with its prompt, in the whole checkout, and `anyhost new` exits 0.
 - `bun test --cwd cli ./tests/code.test.ts`: a clone past its limit leaves no folder and no process it started. A folder that was there keeps its files.
 - `bun test --cwd cli ./tests/move.test.ts`: while a move fills a new checkout, no folder is in its place. A start there waits, then finds the moved session's commits and files.
 
@@ -118,3 +126,4 @@ The next start clones again. The limit stays 10 minutes, and a password command 
 ## Revisions
 1. The first design.
 2. The cause of the hang and its owner. A start that is not ready in 25 s says so and never runs later. A move fills its checkout before it is in place.
+3. No start is refused or withdrawn for a slow clone. It runs once the clone is there, and an app is told so at 25 s. A terminal waits as today. Clone times.
