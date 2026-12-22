@@ -547,7 +547,7 @@ export const transcriptsReadOn = (machine: { readonly env: Record<string, string
   const seen = temporaryFolder()
   for (const [part, answer] of Object.entries(answers)) writeFileSync(join(seen, `${part}.json`), JSON.stringify(answer))
   const cmod = join(machine.env['XDG_DATA_HOME'] ?? '', 'cmod', 'programs', 'cmod')
-  const read = `echo "$*" >> '${seen}/argv.log'; part="$3"; while [ $# -gt 0 ]; do [ "$1" = --transcripts ] && cp -R "$2/projects" '${seen}/'"$part"; shift; done; cat '${seen}/'"$part.json"`
+  const read = `echo "$*" >> '${seen}/argv.log'; part="$3"; while [ $# -gt 0 ]; do [ "$1" = --transcripts ] && cp -R "$2/projects" '${seen}/'"$part"; [ "$1" = --exports ] && cp "$2" '${seen}/'"$part.export"; shift; done; cat '${seen}/'"$part.json"`
   writeFileSync(cmod, readFileSync(cmod, 'utf8').replace(UNKNOWN_CMOD_COMMAND, `"sessions read "*) ${read} ;;\n  ${UNKNOWN_CMOD_COMMAND}`))
   return seen
 }

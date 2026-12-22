@@ -2,8 +2,9 @@ import { expect } from 'bun:test'
 import { test } from './test.ts'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
+import { backupOn, exportOf, installRestic } from './backups.ts'
 import { memoryRelay, until } from './memory.ts'
-import { cmodServeOf, hookOn, isUploaded, LAPTOP, logOf, machineFor, OTHER_SESSION, runningOn, runsOn, sentOn, serveOn, SESSION, transcriptsReadOn, watchList, withCmod, WORKER, type ListedAgent } from './program.ts'
+import { cmodServeOf, HOST, hookOn, isUploaded, LAPTOP, logOf, machineFor, OTHER_SESSION, runningOn, runsOn, sentOn, serveOn, SESSION, transcriptsReadOn, watchList, withCmod, WORKER, type ListedAgent } from './program.ts'
 import { openDatabase } from '../src/capture.ts'
 
 type Listed = { readonly id: string; readonly title: string; readonly cwd: string; readonly isRunning: boolean; readonly visitedAt?: string; readonly device?: { readonly id: string; readonly name: string } }
@@ -129,6 +130,19 @@ test("cmod/Sessions reads the messages and usage of a session of a machine that 
   expect([readMessages, readUsage].map((line) => existsSync(dirname(transcriptsOf(line))))).toEqual([false, false])
   expect(messages).toEqual(MESSAGES)
   expect(usage).toEqual(USAGE)
+}, 120_000)
+
+test('cmod/Sessions reads a session of a machine that is off from its newest snapshot, once it has one', async () => {
+  const { relay, worker, cmod } = await laptopOff()
+  installRestic(worker.env)
+  const { backup } = await backupOn(relay, HOST)
+  await backup.snapshot(SESSION, exportOf('the export of Plan the trip'))
+  const seen = transcriptsReadOn(worker, { messages: MESSAGES })
+
+  const messages = await cmod.call('cmod/Sessions', 'read', SESSION, 'messages', { last: 2 })
+
+  expect(messages).toEqual(MESSAGES)
+  expect(readFileSync(join(seen, 'messages.export'), 'utf8')).toBe('the export of Plan the trip')
 }, 120_000)
 
 test("cmod/Sessions answers each action on a session of a machine that is off as anyhost's own routes do: opening it is refused and never moves it here, running it is refused with why, a visit marks it, a delete marks it Deleted where it is, and a task on that machine is refused while a task on a machine that is on is not held", async () => {

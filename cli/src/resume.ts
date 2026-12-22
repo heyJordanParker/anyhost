@@ -352,12 +352,15 @@ const flagsOf = ({ all, ...options }: Readonly<Record<string, unknown>>): string
   ...(all === true ? ['--nested'] : []),
 ]
 
-export async function readSession(capture: Capture, session: ListedSession, part: string, options: Readonly<Record<string, unknown>>): Promise<unknown> {
+export async function readSession(capture: Capture, session: ListedSession, part: string, options: Readonly<Record<string, unknown>>, restoreSnapshot: (session: string, path: string) => Promise<boolean>): Promise<unknown> {
   const { relay, db } = capture
-  const devices = await devicesOf(relay)
-  const rootsOf = writersOf(devices, await indexesOf(relay, devices.keys()), session)
   const folder = await mkdtemp(join(tmpdir(), 'anyhost-read-'))
+  const readFrom = async (source: readonly string[]): Promise<unknown> => JSON.parse(await cmod(['sessions', 'read', part, session.id, ...source, ...flagsOf(options), '--json'], { deadlineMs: Infinity }))
   try {
+    const exported = join(folder, 'export')
+    if (await restoreSnapshot(session.id, exported)) return await readFrom(['--exports', exported])
+    const devices = await devicesOf(relay)
+    const rootsOf = writersOf(devices, await indexesOf(relay, devices.keys()), session)
     const claudeHome = join(folder, 'claude')
     const projects = join(claudeHome, 'projects')
     const replayed = await downloadJournal(relay, session.id, join(folder, 'journal'), relocatedTo(rootsOf, { ...rootsOf({ device: session.device }), claudeHome }), basesOf(db))
@@ -367,7 +370,7 @@ export async function readSession(capture: Capture, session: ListedSession, part
       await mkdir(dirname(path), { recursive: true })
       await rename(file.staged, path)
     }
-    return JSON.parse(await cmod(['sessions', 'read', part, session.id, '--transcripts', claudeHome, ...flagsOf(options), '--json'], { deadlineMs: Infinity }))
+    return await readFrom(['--transcripts', claudeHome])
   } finally {
     await rm(folder, { recursive: true, force: true })
   }

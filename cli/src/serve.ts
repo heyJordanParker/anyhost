@@ -1856,7 +1856,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         if (target === undefined || target.id === device.id || relay.connectedMachines().some(({ id }) => id === target.id)) throw notHeld()
         return await startNew(capture, target.name, cwd, prompt, mover, task, id)
       }
-      const readOff = async (session: string, part: string, options: Readonly<Record<string, unknown>>): Promise<unknown> => await readSession(capture, (await offSession(session)).agent, part, options)
+      const readOff = async (session: string, part: string, options: Readonly<Record<string, unknown>>): Promise<unknown> => await readSession(capture, (await offSession(session)).agent, part, options, snapshots.restore)
       const listedOf = ({ agent, machine }: { readonly agent: Agent; readonly machine: DeviceRef }) => ({
         id: agent.id,
         title: agent.title,

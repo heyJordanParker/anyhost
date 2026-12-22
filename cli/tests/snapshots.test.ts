@@ -1,26 +1,12 @@
 import { expect } from 'bun:test'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { openBackup, type Backup } from '../src/backup.ts'
+import type { Backup } from '../src/backup.ts'
 import { openDatabase } from '../src/capture.ts'
-import { memoryRelay, until, welcomed, type MemoryRelay } from './memory.ts'
-import { dataFolderOn, HOST, LAPTOP, machineFor, OTHER_SESSION, PASS_MS, roots, serveOn, SESSION, spawnForTest, temporaryFolder } from './program.ts'
-import { test, whenTestEnds } from './test.ts'
-
-const backupOn = async (relay: MemoryRelay, device: typeof HOST) => {
-  const folder = temporaryFolder()
-  const client = relay.connect(device, roots(folder))
-  await welcomed(client)
-  const backup = openBackup({ relay: client, device, folder, program: Bun.which('restic') ?? 'restic' })
-  whenTestEnds(() => backup.close())
-  return { backup, folder }
-}
-
-const exportOf = (text: string): readonly string[] => {
-  const path = join(temporaryFolder(), 'export')
-  writeFileSync(path, text)
-  return ['cat', path]
-}
+import { backupOn, exportOf, installRestic } from './backups.ts'
+import { memoryRelay, until } from './memory.ts'
+import { dataFolderOn, HOST, LAPTOP, machineFor, OTHER_SESSION, PASS_MS, serveOn, SESSION, spawnForTest, temporaryFolder } from './program.ts'
+import { test } from './test.ts'
 
 const timesOf = async (backup: Backup, session: string): Promise<string[]> => {
   const child = spawnForTest([backup.program, 'snapshots', '--json', '--tag', `session=${session}`, '--insecure-no-password', '--no-lock'], { env: { ...process.env, ...backup.env } })
@@ -28,9 +14,7 @@ const timesOf = async (backup: Backup, session: string): Promise<string[]> => {
 }
 
 const withRestic = (env: Record<string, string>): Record<string, string> => {
-  const folder = join(env['XDG_DATA_HOME'] ?? '', 'anyhost')
-  mkdirSync(folder, { recursive: true })
-  symlinkSync(Bun.which('restic') ?? 'restic', join(folder, 'restic'))
+  installRestic(env)
   return { ...env, ANYHOST_BACKUP_MS: PASS_MS, ANYHOST_SNAPSHOT_MS: PASS_MS }
 }
 
@@ -141,6 +125,6 @@ test("the program snapshots each mod's data folder with its files", async () => 
   await until(async () => (await backup.newest()).has(`dent@${HOST.id}`), "the snapshot of the mod's data", 60_000)
 
   const restored = join(folder, 'restored')
-  await spawnForTest([backup.program, 'restore', 'latest', '--tag', `session=dent@${HOST.id}`, '--target', restored, '--insecure-no-password', '--quiet'], { env: { ...process.env, ...backup.env } }).exited
+  await spawnForTest([backup.program, 'restore', 'latest', '--tag', `session=dent@${HOST.id}`, '--target', restored, '--insecure-no-password', '--quiet', '--retry-lock', '1m'], { env: { ...process.env, ...backup.env } }).exited
   expect(readFileSync(join(restored, 'settings.json'), 'utf8')).toBe('{"theme":"dark"}')
 }, 120_000)

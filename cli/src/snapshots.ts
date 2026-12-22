@@ -23,6 +23,7 @@ const isOfSubagent = (path: string): boolean => path.includes('/subagents/')
 export type Snapshots = {
   changed(session: string, path: string): void
   takeDue(): Promise<void>
+  restore(session: string, path: string): Promise<boolean>
 }
 
 export function keepSnapshots({ relay, device, db, problems, holders, dataFolders }: { readonly relay: Relay; readonly device: DeviceRef; readonly db: Database; readonly problems: Problems; readonly holders: () => ReadonlyMap<string, string>; readonly dataFolders: () => readonly DataFolder[] }): Snapshots {
@@ -99,6 +100,9 @@ export function keepSnapshots({ relay, device, db, problems, holders, dataFolder
     takeDue() {
       if (!Number.isFinite(SNAPSHOT_MS)) return Promise.resolve()
       return (taking ??= take().finally(() => (taking = undefined)))
+    },
+    async restore(session, path) {
+      return existsSync(resticProgram()) && (await (await open()).backup.restore(session, path))
     },
   }
 }
