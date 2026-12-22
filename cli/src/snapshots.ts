@@ -1,13 +1,14 @@
 import type { Database } from 'bun:sqlite'
-import { existsSync, rmSync, statSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { DeviceRef } from '../../relay/protocol.ts'
 import { openBackup, type Backup } from './backup.ts'
 import type { Problems } from './capture.ts'
-import { cmod, resticProgram, stateFolder } from './device.ts'
+import { cmodPath, resticProgram, stateFolder } from './device.ts'
 import type { Relay } from './relay.ts'
 
 const SNAPSHOT_MS = Number(process.env['ANYHOST_SNAPSHOT_MS'] ?? 15 * 60_000)
+const EXPORT_TO_STDOUT = 'rm -f "$3"; mkfifo "$3"; { "$1" sessions export "$2" --output "$3" >&2 || { : 1<>"$3"; exit 1; }; } & cat "$3"; wait $!'
 const isOfSubagent = (path: string): boolean => path.includes('/subagents/')
 
 export type Snapshots = {
@@ -17,7 +18,7 @@ export type Snapshots = {
 
 export function keepSnapshots({ relay, device, db, problems, holders }: { readonly relay: Relay; readonly device: DeviceRef; readonly db: Database; readonly problems: Problems; readonly holders: () => ReadonlyMap<string, string> }): Snapshots {
   const folder = join(stateFolder(), 'backup')
-  const exported = join(folder, 'export')
+  const pipe = join(folder, 'export')
   const changedAt = new Map(
     db
       .query<{ session: string; mtime: number }, []>("select session, max(mtime) as mtime from files join sessions on sessions.id = files.session where tool = 'claude' and path not like '%/subagents/%' group by session")
@@ -57,14 +58,11 @@ export function keepSnapshots({ relay, device, db, problems, holders }: { readon
       const at = Date.now()
       triedAt.set(session, at)
       try {
-        await cmod(['sessions', 'export', session, '--output', exported], { deadlineMs: Infinity })
-        await backup.snapshot(session, exported, at)
+        await backup.snapshot(session, ['sh', '-c', EXPORT_TO_STDOUT, 'sh', await cmodPath(), session, pipe], at)
         takenAt.set(session, at)
         problems.clear(`snapshot ${session}`)
       } catch (error) {
         problems.set(`snapshot ${session}`, error)
-      } finally {
-        rmSync(exported, { force: true })
       }
     }
   }

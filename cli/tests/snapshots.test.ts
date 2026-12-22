@@ -15,10 +15,10 @@ const backupOn = async (relay: MemoryRelay, device: typeof HOST) => {
   return { backup, folder }
 }
 
-const exportOf = (text: string): string => {
+const exportOf = (text: string): readonly string[] => {
   const path = join(temporaryFolder(), 'export')
   writeFileSync(path, text)
-  return path
+  return ['cat', path]
 }
 
 test('a session snapshotted on one machine restores its newest snapshot on another, byte for byte, and R2 holds it only under backup/', async () => {
@@ -45,6 +45,15 @@ test('a session with no snapshot restores nothing', async () => {
 
   expect(await backup.restore(SESSION, restored)).toBe(false)
   expect(existsSync(restored)).toBe(false)
+}, 60_000)
+
+test('an export that fails part way leaves no snapshot', async () => {
+  const relay = await memoryRelay()
+  const { backup, folder } = await backupOn(relay, HOST)
+
+  await expect(backup.snapshot(SESSION, ['sh', '-c', 'echo Plan; exit 1'])).rejects.toThrow('restic backup failed')
+
+  expect(await backup.restore(SESSION, join(folder, 'restored'))).toBe(false)
 }, 60_000)
 
 test('two machines that snapshot into an empty bucket at once share one repository', async () => {

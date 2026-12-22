@@ -12,7 +12,7 @@ const NO_SNAPSHOT = 1
 export type Backup = {
   readonly program: string
   readonly env: Readonly<Record<string, string>>
-  snapshot(session: string, path: string, at?: number): Promise<void>
+  snapshot(session: string, command: readonly string[], at?: number): Promise<void>
   newest(): Promise<Map<string, number>>
   restore(session: string, path: string): Promise<boolean>
   forget(keep: string): Promise<void>
@@ -93,18 +93,18 @@ export function openBackup({ relay, device, folder, program }: { readonly relay:
   })
   const env = { RESTIC_REPOSITORY: `rest:http+unix://${socket}:/`, RESTIC_CACHE_DIR: join(folder, 'restic'), TZ: 'UTC' }
 
-  const run = async (args: readonly string[], files: { readonly stdin?: string; readonly stdout?: string } = {}): Promise<Ran> => {
-    const child = Bun.spawn([program, ...args, '--quiet', '--insecure-no-password'], {
+  const run = async ([command = '', ...args]: readonly string[], files: { readonly stdout?: string } = {}): Promise<Ran> => {
+    const child = Bun.spawn([program, command, '--quiet', '--insecure-no-password', ...args], {
       env: { ...process.env, ...env },
-      stdin: files.stdin === undefined ? 'ignore' : Bun.file(files.stdin),
+      stdin: 'ignore',
       stdout: files.stdout === undefined ? 'ignore' : Bun.file(files.stdout),
       stderr: 'pipe',
     })
     const [error, code] = await Promise.all([new Response(child.stderr).text(), child.exited])
     return { code, error: error.trim() }
   }
-  const succeed = async (args: readonly string[], files?: { readonly stdin?: string }): Promise<void> => {
-    const { code, error } = await run(args, files)
+  const succeed = async (args: readonly string[]): Promise<void> => {
+    const { code, error } = await run(args)
     if (code !== 0) throw new Error(`restic ${args[0]} failed with ${code}: ${error}`)
   }
   const hasRepository = async (): Promise<boolean> => {
@@ -127,9 +127,9 @@ export function openBackup({ relay, device, folder, program }: { readonly relay:
   return {
     program,
     env,
-    async snapshot(session, path, at) {
+    async snapshot(session, command, at) {
       await repository()
-      await succeed(['backup', '--host', device.id, '--tag', tagOf(session), ...(at === undefined ? [] : ['--time', timeOf(at)]), '--stdin-filename', session, '--stdin'], { stdin: path })
+      await succeed(['backup', '--host', device.id, '--tag', tagOf(session), ...(at === undefined ? [] : ['--time', timeOf(at)]), '--stdin-filename', session, '--stdin-from-command', '--', ...command])
     },
     async newest() {
       await repository()
