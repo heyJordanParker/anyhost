@@ -1,14 +1,13 @@
 # Computers ask each other, and R2 is the backup
 
 ## Problem
-Jordan works on three computers. He wants local work at local speed, computers that answer each other directly, and a small backup in R2. Today R2 is the hub: a relay in Cloudflare decides where a session runs, each is stored twice, 82 GB in all, and work stopped for 20 hours on 20 December at the relay's daily limit.
+Jordan wants local work at local speed, three computers that answer each other directly, and a small backup in R2. Today R2 is the hub: a relay in Cloudflare decides where a session runs, 82 GB is stored, and work stopped for 20 hours on 20 December at its daily limit.
 
-> We have TWO sync systems here: 1. Peer to peer […] 2. R2 is the backup for data.
 > I want a SIMPLE architecture that is wildly extensible.
 > <cite>Jordan, #th_t2pzmc4hizny-3m4jpj</cite>
 
 ### The rule everything follows
-**Data stays on the computer that made it, and work goes to the data.** Only small facts every list needs are copied. R2 is read only when a computer is off or lost.
+**Data stays on the computer that made it, and work goes to the data.** Only small facts every list needs are copied. R2 is read only when a computer is out of reach.
 
 | Data | Lives on | Others get it by |
 | --- | --- | --- |
@@ -24,7 +23,7 @@ Jordan works on three computers. He wants local work at local speed, computers t
 + A person can add any computer of their Tailscale network, and remove one.
 ```
 ### Precedent
-**Tailscale**, used as it is. It finds computers, proves whose they are, links them directly, and falls back to its own DERP servers, so anyhost runs none. A computer whose Tailscale is stuck works alone, shows as off, and catches up after. **Today the relay carries its messages. That is lost.**
+**Tailscale**, as it is. It finds computers, proves whose they are, links them directly, and falls back to its own servers. A computer whose Tailscale is stuck works on, shows as "not reachable", and catches up after. **Today the relay carries its messages. That is lost.**
 ### API changes
 ```diff
   cmod/Devices
@@ -33,7 +32,7 @@ Jordan works on three computers. He wants local work at local speed, computers t
 +   add(target), remove(device)
 - anyhost/Machines, and the relay's tell, list, fork, statuses, claim
 ```
-A removal is a mark in `mod:anyhost` both sides check. A rented computer joins as an ephemeral Tailscale node.
+A removal is a mark in `mod:anyhost` both sides check.
 ### Depends on
 Tailscale.
 
@@ -41,12 +40,12 @@ Tailscale.
 ### Capabilities
 None change.
 ### Precedent
-**VS Code's Remote Development**, kept: list, search, read, message, start, fork, and a terminal run beside the files.
+**VS Code's Remote Development**: list, search, read, message, start, fork, and a terminal run beside the files.
 ### API changes
 ```diff
 - anyhost's own cmod/Sessions and cmod/Board providers for computers that are on
 ```
-One provider answers for each computer. A search asks all at once, merges the answers, and names an off computer in `skipped`. Measured: the Mac Studio answers in 81 ms, devbox in 170.
+One provider answers for each computer. A search asks all at once, and names an off one in `skipped`. The Mac Studio answers in 81 ms, devbox in 170.
 ### Depends on
 Network.
 
@@ -54,7 +53,7 @@ Network.
 ### Capabilities
 None change.
 ### Precedent
-**CouchDB**, kept, with its replicator. Every write commits here first. A computer that was off catches up from its checkpoint. Inboxes stay copied, so a moved agent finds its own on the new home.
+**CouchDB**, kept. Every write commits here first. Inboxes are copied, so a moved agent finds its own.
 ### API changes
 ```diff
 - cmod/Database: board's a/ documents, the files of posts
@@ -78,7 +77,7 @@ Network, shared facts, Backup.
 ```diff
 - A person can move a session to another machine.
 + A person can move a session to another machine, and it runs on where it is when the move fails.
-+ A person can move a session off a machine that is off, from its last backup.
++ A person can move a session off a machine that is not reachable, from its last backup.
 ```
 ### Precedent
 **Fly.io's platform**. Each server is the source of truth for what it runs, and a move copies straight across.
@@ -96,9 +95,15 @@ Network, shared facts, Backup.
 | 4. **Only the old home** writes the new home in the record, with `moves` one higher | unwritten: it cancels. Written: the move is done |
 | 5. The new home reads that and takes prompts. The old one sends it the held ones and ends its copy | each acts once it reads the record |
 
-The old home holds while the new one reports progress, however slow the start. It cancels when 30 s pass with no report, or the start fails. After a cancel it takes prompts and answers a late "ready" with no, and the new home drops its copy. One computer decides, so two never run it.
+The old home holds while the new one reports progress, however slow. It cancels after 30 s with no report, or a failed start. Then it refuses a late "ready".
 
-**With the home off**, the new home reads the backup and writes the record itself. The window names what stays behind: uncommitted code, and for a session unused for 7 days its tool output. When the old home returns, the new one takes that output from it by row id, so he has **one conversation, whole**, the new turns included. The old copy ends.
+**With the home not reachable**, it is off, or at work with Tailscale stuck. An agent that runs has internet, so the new home asks through R2.
+1. Each home has one file, `moves/<device>`, changed only with R2's `If-Match`, so of two writes at once one wins. The new home asks there. While a computer is missing, the others read theirs every minute.
+2. **A home at work answers**, and decides as above: it holds at the turn's end, backs up the last rows, and writes "yours".
+3. **With no answer in 2 minutes**, the new home writes "taken", then the record, and starts from the backup.
+4. A home that wakes reads its file before its next turn or tool call, for 5 s at most, so local work never waits on R2. A taken session stops.
+
+It runs twice only if the old home reaches Claude but not R2. The window says so, and names what stays behind: uncommitted code, and past 7 days unused its tool output. Once the old home returns, the new one takes that output by row id: **one conversation, whole**. The old copy ends.
 ### Depends on
 Network, shared facts, Backup.
 
@@ -118,18 +123,24 @@ Network, shared facts, Backup.
 ```
 | Kept | For | Size in R2 |
 | --- | --- | --- |
-| the words of every session, deleted ones too, without subagents | good | 0.8 GB |
-| all that a resume reads, for sessions used in the last 7 days: conversation, plan, task list, checkpoints | until 7 days pass, newest version only | 1.4 GB |
-| the shared facts, mods' data folders without what their `CACHEDIR.TAG` marks | old versions 30 days | under 0.5 GB |
+| the words of every session, deleted ones too, without subagents, in `words/<session>.zst` | good, or its role's time | 0.8 GB |
+| all that a resume reads: conversation, plan, tasks, checkpoints | 7 days after its last use, newest version | 1.4 GB |
+| the shared facts, mods' data without caches | old versions 30 days | under 0.5 GB |
 | small pictures | their post's life | 0.9 GB a year |
 
-- **Under 3 GB now, of 10 free**, sampled from this Mac, which holds nearly all sessions. At last month's pace, words add up to 0.7 GB a month, so it passes 10 GB in about ten months.
-- **When:** every 15 minutes, only if something changed. At 24 Class A calls each and one 560-call prune a day for all, three busy computers make 7,500 a day, of 33,000 free.
-- **Words are a file per session**, `words/<session>.zst`, that only grows. It outlives the transcript.
-- **Deleting a session** keeps its words <- "My agents stay available forever". `anyhost purge` removes them, and old snapshots drop them in 30 days.
-- **`backup.keep` sets this** per role and per who started it. It is 7 days for all until #th_lfnxpnuxglkf.
-- **What a lost disk costs:** tool output and pictures of sessions unused for 7 days, his own too.
-- **This conflicts with his words of 20 December**: "agents that I started need full history, forever". Whole, they take up to 6.5 GB now and 2 to 4 GB more a month, so R2 passes 10 GB within two months. On 22 December he asked for "way below" the free limits. He decides. The other answer is `keep: forever` for his own.
+- **Under 3 GB now, of 10 free**, sampled from this Mac, with nearly all sessions.
+- **When:** every 15 minutes, if something changed. Three busy computers make 7,500 Class A calls a day, of 33,000 free.
+- **Deleting a session** keeps its words <- "My agents stay available forever". `anyhost purge` removes them.
+- **A role sets how long its sessions stay**, with `backup.keep`. Jordan agreed to 30 days for agents, words too, once he approves the roles (#th_fxw7zpeo2in4-gwj). Until #th_lfnxpnuxglkf, none leaves. Who started one decides nothing.
+
+**He decides: words, or whole.** On 20 December he wanted "full history, forever" for his own, and took 0.02 USD a month. On 22 December he asked for "way below" the free limits.
+
+| Past 7 days unused, R2 keeps | Now | More a month | Past 10 GB | Cost in a year |
+| --- | --- | --- | --- | --- |
+| **words**, so a lost disk takes tool output and pictures (recommended) | 3 GB | 0.6 GB, or 0.4 once agents' go after 30 days | in 12 months, or 18 | 0 |
+| everything | 10 GB | 2 to 4 GB | at once | 0.40 to 0.90 USD a month, growing |
+
+R2 takes 0.0185 USD per GB a month past 10. Agents' sessions, by recorded parent, are 0.2 GB of the words a month.
 
 Tested: a 1.8 MB session cut to 0.38 MB kept all 398 rows, continued, and refilled by id.
 ### Depends on
@@ -137,7 +148,6 @@ R2, restic, `cmod/Sessions`.
 
 ## Overlaps
 - Where a session lives: cmod's record, not the relay's claims.
-- Who is on: Tailscale, not the relay's device list.
 
 ## UX changes
 ```diff
@@ -147,6 +157,9 @@ R2, restic, `cmod/Sessions`.
   Continue a session after its disk is lost, or open a deleted one
 - whole
 + past 7 days unused, or deleted: its words, without tool output
+  Move a session off a computer that is not reachable
+- through the relay, if only Tailscale is stuck
++ asks it through R2, up to 2 minutes, then warns that it may still run there
   Set up the backup
 - approve Cloudflare's page, and anyhost installs a Worker
 + paste one R2 key, once for all computers
@@ -157,31 +170,28 @@ R2, restic, `cmod/Sessions`.
 
 ## Architecture
 1. **One Precedent each?** Yes.
-2. **Do they still hold?** Yes. Move takes Fly.io, not Dropbox.
+2. **Do they still hold?** Yes.
 3. **First principles?** The rule above.
-4. **Does today's code support it?** Calls and facts do. The relay, claims, journals, and per-session snapshots do not, and go.
-
-**To extend it**, a mod provides an interface, and every computer can call it.
+4. **Does today's code support it?** Calls and facts do. The rest goes.
 
 ### Order
-One release each. Each deletes what it replaces.
-1. **Backup.** Words of every session, those only in R2 included, then the 7-day files. Reads of R2 use it.
-2. **The old copies of sessions unused for 7 days go**, once 50 random ones read back and Jordan saw the list. A move of one journals it again first.
+One release each.
+1. **Backup**, sessions only in R2 included. Reads of R2 use it.
+2. **The old copies of sessions unused for 7 days go**, once 50 random ones read back and Jordan saw the list. A move of one uploads it again.
 3. **One provider.** anyhost's messages leave the relay.
-4. **Move.** cmod's window ships. Claims and the last old copies go, since today's move reads them until then.
+4. **Move.** cmod's window ships. Claims and the last old copies go.
 5. **The relay goes.**
 
 ## Verification
 - `network.test.ts`: with no relay, two computers search, read, and stream a file. A removed one is refused.
-- `move.test.ts`: a kill after each step, and a start of 90 s, leave one running copy. A late "ready" is refused. An off home's return makes the conversation whole.
+- `move.test.ts`: a kill after each step, and a start of 90 s, leave one running copy. A home at work with no Tailscale hands over through R2. One that wakes to "taken" runs nothing.
 - `backup.test.ts`: a lost disk gives back every session's words, and a resume of one used today.
 
 ## Done when
 - With the relay refused, a search on Jordans-M2-MBP finds a word said on mac-studio, and a session moves there and back.
-- With mac-studio off, one of its sessions opens, and continues here.
+- With mac-studio off, one of its sessions continues here.
 - R2 holds under 4 GB, at under 8,000 Class A calls a day.
 
 ## Revisions
-1. to 4. One system for sync, move, and backup.
-5. Work goes to the data. The backup keeps words.
-6. The old home alone decides a move, words refill, inboxes move, and old copies go second.
+1. to 6. Work goes to the data, and the backup keeps words.
+7. A move asks an unreachable home through R2. Roles alone set how long.
