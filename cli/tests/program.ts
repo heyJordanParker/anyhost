@@ -99,7 +99,7 @@ if [ "$1 $2 $4" = "sessions update --pinned" ]; then
 fi
 if [ "$1 $2" = "sessions list" ]; then echo "$*" >> "$faked/lists.log"; fi
 case "$1 $2 $3" in
-  "sessions export "*) cat "$HOME"/.claude/projects/*/"$3.jsonl" > "$5"; exit ;;
+  "sessions export "*) cat "$HOME"/.claude/projects/*/"$3.jsonl" > "$5" && head -c 200000 /dev/zero | tr '\\0' 0; exit ;;
   "sessions list --every-project")
     cat "$faked/cmod.ended" 2>/dev/null || echo '[]'
     exit 0 ;;

@@ -13,7 +13,7 @@ const FORGET_MS = 86_400_000
 const KEEP = '30d'
 const NEVER_RAN = 'names no working folder'
 const isKeep = (keep: unknown): keep is string => typeof keep === 'string' && /^(\d+[ymdh])+$/.test(keep)
-const EXPORT_TO_STDOUT = 'rm -f "$3"; mkfifo "$3"; { "$1" sessions export "$2" --output "$3" >&2 || { : 1<>"$3"; exit 1; }; } & cat "$3"; wait $!'
+const EXPORT_TO_STDOUT = 'rm -f "$3"; mkfifo "$3"; { "$1" sessions export "$2" --output "$3" >/dev/null || { : 1<>"$3"; exit 1; }; } & cat "$3"; wait $!'
 const keepIn = (facts: string): string => {
   const { metadata } = JSON.parse(facts || '{}') as { readonly metadata?: { readonly anyhost?: { readonly backup?: { readonly keep?: unknown } } } }
   const keep = metadata?.anyhost?.backup?.keep
