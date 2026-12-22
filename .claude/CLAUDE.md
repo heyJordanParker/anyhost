@@ -22,7 +22,7 @@ anyhost keeps every Claude Code session of every machine the Architect works on 
 - A release raises only `.claude-plugin/plugin.json`'s `version`. A push to `main` publishes `v<version>` once CI passes, as `docs/releasing.md` says.
 - Unreleased repository code never runs against the live relay: a version it does not know locks the installed anyhost out.
 
-### Run only the checks of the part you changed, once, then push to the land branch
+### Run the checks of the part you changed, then push to the land branch
 CI on the land branch is the gate. It runs every check on Linux, as devbox runs.
 - `cli/`: `bun run --cwd cli check` type-checks the program, and `bun test --cwd cli ./tests/<name>.test.ts` runs one test file. Run the files that cover the change.
 - `relay/`: `bun run --cwd relay check` type-checks the Worker against Cloudflare's types, and `bun test ./relay/relay.test.ts` runs its tests.
