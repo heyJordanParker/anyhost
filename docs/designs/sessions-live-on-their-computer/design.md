@@ -1,7 +1,7 @@
 # Computers ask each other, and R2 is the backup
 
 ## Problem
-Jordan works on three computers. He wants local work at local speed, computers that answer each other directly, and a small backup in R2. Today R2 is the hub: a relay in Cloudflare decides where a session runs, each session is stored twice, 82 GB in all, and work stopped for 20 hours on 20 December at the relay's daily limit.
+Jordan works on three computers. He wants local work at local speed, computers that answer each other directly, and a small backup in R2. Today R2 is the hub: a relay in Cloudflare decides where a session runs, each is stored twice, 82 GB in all, and work stopped for 20 hours on 20 December at the relay's daily limit.
 
 > We have TWO sync systems here: 1. Peer to peer […] 2. R2 is the backup for data.
 > I want a SIMPLE architecture that is wildly extensible.
@@ -98,7 +98,7 @@ Network, shared facts, Backup.
 
 The old home holds while the new one reports progress, however slow the start. It cancels when 30 s pass with no report, or the start fails. After a cancel it takes prompts and answers a late "ready" with no, and the new home drops its copy. One computer decides, so two never run it.
 
-**With the home off**, the new home reads the backup and writes the record itself. The window names what stays behind: uncommitted code, and for a session unused for 7 days its tool output. When the old home returns, the new one takes that output from it by row id, so he has **one conversation, whole**, the new turns included. The old copy then ends.
+**With the home off**, the new home reads the backup and writes the record itself. The window names what stays behind: uncommitted code, and for a session unused for 7 days its tool output. When the old home returns, the new one takes that output from it by row id, so he has **one conversation, whole**, the new turns included. The old copy ends.
 ### Depends on
 Network, shared facts, Backup.
 
@@ -159,7 +159,7 @@ R2, restic, `cmod/Sessions`.
 1. **One Precedent each?** Yes.
 2. **Do they still hold?** Yes. Move takes Fly.io, not Dropbox.
 3. **First principles?** The rule above.
-4. **Does today's code support it?** Calls and shared facts do. The relay, claims, journals, and per-session snapshots do not, and go.
+4. **Does today's code support it?** Calls and facts do. The relay, claims, journals, and per-session snapshots do not, and go.
 
 **To extend it**, a mod provides an interface, and every computer can call it.
 
@@ -183,5 +183,5 @@ One release each. Each deletes what it replaces.
 
 ## Revisions
 1. to 4. One system for sync, move, and backup.
-5. Work goes to the data, and the backup keeps words.
+5. Work goes to the data. The backup keeps words.
 6. The old home alone decides a move, words refill, inboxes move, and old copies go second.
