@@ -1850,15 +1850,21 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         archived: async () => [...(await archivedNow())],
       })
       let toldArchived: ReadonlySet<string> | undefined
-      let telling = Promise.resolve()
-      archivesChanged = () => {
-        telling = telling.then(async () => {
+      let telling: Promise<void> | undefined
+      let isToldAgain = false
+      const tellArchived = async (): Promise<void> => {
+        do {
+          isToldAgain = false
           const [was, now] = [toldArchived, await archivedNow()]
           toldArchived = now
-          if (was === undefined) return
+          if (was === undefined) continue
           for (const session of now) if (!was.has(session)) archives.tell('Change', { session, isArchived: true })
           for (const session of was) if (!now.has(session)) archives.tell('Change', { session, isArchived: false })
-        }).catch(readFailed('the archived sessions'))
+        } while (isToldAgain)
+      }
+      archivesChanged = () => {
+        isToldAgain = true
+        telling ??= tellArchived().catch(readFailed('the archived sessions')).finally(() => (telling = undefined))
       }
       void marks.opened.then(() => archivesChanged())
       provide('cmod/Repository', {

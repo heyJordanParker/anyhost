@@ -185,7 +185,7 @@ export function followMarks({ relay, db, changed, keyValueChanged, failed, resto
       stores.set(store, [...(stores.get(store) ?? []), id.slice(at + 1)])
     }
     for (const [store, keys] of stores) keyValueChanged(store, keys)
-    if (ids.some((id) => !id.startsWith(KEY_VALUE_PREFIX))) changed()
+    if (isImportedIn(documents) && ids.some((id) => !id.startsWith(KEY_VALUE_PREFIX))) changed()
   }
   const restored = async (into: Documents): Promise<void> => {
     if (stored === undefined || into.ids().length > 0) return

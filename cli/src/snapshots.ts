@@ -46,21 +46,26 @@ export function keepSnapshots({ relay, device, db, problems, holders, dataFolder
   const forgotten = keptAnswer<number>(db, 'snapshots forgotten')
   let forgottenAt = forgotten.last ?? 0
   const triedAt = new Map<string, number>()
-  let opened: { readonly backup: Backup; readonly takenAt: Map<string, number> } | undefined
+  type Opened = { readonly backup: Backup; readonly takenAt: Map<string, number> }
+  let opening: Promise<Opened> | undefined
   let taking: Promise<void> | undefined
 
-  const open = async (): Promise<NonNullable<typeof opened>> => {
-    if (opened !== undefined) return opened
+  const openNow = async (): Promise<Opened> => {
     const program = resticProgram()
     if (!existsSync(program)) throw new Error(`${program} is missing, so anyhost backs up no session. Run cmod update anyhost, whose install step puts it there.`)
     const backup = openBackup({ relay, device, folder, program })
     try {
-      return (opened = { backup, takenAt: await backup.newest() })
+      return { backup, takenAt: await backup.newest() }
     } catch (error) {
       backup.close()
       throw error
     }
   }
+  const open = (): Promise<Opened> =>
+    (opening ??= openNow().catch((error: unknown) => {
+      opening = undefined
+      throw error
+    }))
   const hasTranscriptHere = (session: string): boolean =>
     db.query<{ path: string }, [string]>('select path from files where session = ?1').all(session).some(({ path }) => path.endsWith(`/${session}.jsonl`) && existsSync(path))
   const snapshotJournal = async (backup: Backup, session: string, at: number): Promise<void> => {
