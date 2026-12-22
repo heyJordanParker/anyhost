@@ -8,6 +8,7 @@ import { zstdDecompressSync } from 'node:zlib'
 import { openCapture, openDatabase, uploadSessions, type Capture, type Repository } from '../src/capture.ts'
 import { commandOf, currentFolderOf, processes } from '../src/claude.ts'
 import { type Device, type MachineRoots } from '../src/device.ts'
+import { memoryDatabases, providerOf, type MemoryDatabases } from './database.ts'
 import { failTest, noCode, statusOn, until, type MemoryRelay } from './memory.ts'
 import { whenTestEnds } from './test.ts'
 import { TIMES } from './times.ts'
@@ -329,6 +330,8 @@ export async function machineFor(relay: MemoryRelay, device: Device, person: Rec
     ANYHOST_DEVICE_NAME: device.name,
     ANYHOST_DEVICE_OS: device.os,
     ANYHOST_DEVICE_ARCH: device.arch,
+    CMOD_MOD: 'anyhost',
+    CMOD_PROGRAM: 'anyhost',
     ...(process.env['XDG_RUNTIME_DIR'] === undefined ? {} : { XDG_RUNTIME_DIR: process.env['XDG_RUNTIME_DIR'] }),
   }
   const token = await relay.join(device, roots(home))
@@ -338,6 +341,10 @@ export async function machineFor(relay: MemoryRelay, device: Device, person: Rec
   )
   mkdirSync(join(env.XDG_STATE_HOME, 'anyhost'), { recursive: true })
   writeFileSync(join(env.XDG_STATE_HOME, 'anyhost', 'relay.json'), JSON.stringify({ url: relay.url }))
+  databasesOn(relay, device)
+  const cmod = startCmodServe({ env }, relay)
+  cmodServes.set(env, cmod)
+  cmodServesBySocket.set(join(env.XDG_STATE_HOME, 'anyhost', 'serve.sock'), cmod)
   return { env, socket: join(env.XDG_STATE_HOME, 'anyhost', 'serve.sock'), folder, token }
 }
 
@@ -465,7 +472,10 @@ async function watchListing(socket: string, isDone: (listed: Listing) => boolean
 }
 export const watchList = (socket: string, isDone: (agents: readonly ListedAgent[]) => boolean | Promise<boolean>): Promise<void> => watchListing(socket, ({ agents }) => isDone(agents))
 export const watchMachines = (socket: string, isDone: (machines: readonly ListedMachine[]) => boolean): Promise<void> => watchListing(socket, ({ machines }) => isDone(machines))
-export const hookOn = (socket: string, event: string, folder: string, session = SESSION, source = '', title = ''): ReturnType<typeof postTo> => postTo(socket, '/sessions/changed', { session, folder, event, at: new Date().toISOString(), source, title })
+export const hookOn = (socket: string, event: string, folder: string, session = SESSION, source = '', title = ''): ReturnType<typeof postTo> => {
+  void cmodServesBySocket.get(socket)?.tell('cmod/Sessions', 'Change', { session, part: 'status' })
+  return postTo(socket, '/sessions/changed', { session, folder, event, at: new Date().toISOString(), source, title })
+}
 export async function stepsOf(socket: string, until: ReadonlySet<string> = new Set(['moved', 'failed']), read: readonly string[] = []): Promise<{ readonly steps: string[]; readonly last: Moved }> {
   const steps = [...read]
   for (const started = Date.now(); Date.now() - started < 30_000; await Bun.sleep(10)) {
@@ -590,9 +600,27 @@ export function tailnetOf(machines: readonly { readonly folder: string; readonly
   }
 }
 
+const databasesOf = new WeakMap<MemoryRelay, Map<string, MemoryDatabases>>()
+const cmodServesBySocket = new Map<string, ReturnType<typeof startCmodServe>>()
+const cmodServes = new WeakMap<Record<string, string>, ReturnType<typeof startCmodServe>>()
+
+export function databasesOn(relay: MemoryRelay, device: Device): MemoryDatabases {
+  const known = databasesOf.get(relay) ?? new Map<string, MemoryDatabases>()
+  databasesOf.set(relay, known)
+  const found = known.get(device.id) ?? memoryDatabases(device as unknown as Parameters<typeof memoryDatabases>[0])
+  known.set(device.id, found)
+  return found
+}
+
+export function cmodServeOf(machine: { readonly env: Record<string, string> }): ReturnType<typeof startCmodServe> {
+  const found = cmodServes.get(machine.env)
+  if (found === undefined) throw new Error('No cmod serve runs on this machine. machineFor starts one.')
+  return found
+}
+
 export const withCmod = (env: Record<string, string>): Record<string, string> => ({ ...env, CMOD_MOD: 'anyhost', CMOD_PROGRAM: 'anyhost' })
 
-export function cmodServeOf(machine: { readonly env: Record<string, string> }, { providesTerminal = true } = {}) {
+function startCmodServe(machine: { readonly env: Record<string, string> }, relay: MemoryRelay) {
   const store = join(machine.env['XDG_DATA_HOME'] ?? '', 'cmod')
   mkdirSync(store, { recursive: true })
   const outbox: Rpc[] = []
@@ -603,10 +631,14 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
   const shown: string[] = []
   const sent: unknown[] = []
   const reads: string[] = []
+  const databaseListeners: { remove(): void }[] = []
+  const forgetDatabases = (): void => {
+    for (const listener of databaseListeners.splice(0)) listener.remove()
+  }
   const listening: { readonly id: string; readonly name: string; readonly event: string; readonly parts?: readonly string[] }[] = []
   const here = { id: machine.env['ANYHOST_DEVICE_ID'], name: machine.env['ANYHOST_DEVICE_NAME'] }
   const terminal = { mod: 'cmod', program: 'cmod', device: here }
-  const terminals = providesTerminal ? [terminal] : []
+  const terminals = [terminal]
   const watchers = new Set<() => void>()
   let poll: ((messages: Rpc[]) => void) | undefined
   let asked = 0
@@ -671,6 +703,19 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
     for (const data of (await sessionsHere()).filter(({ process }) => process !== undefined)) send({ jsonrpc: '2.0', method: '$/on', params: { id, payload: { session: data.id, part: 'running', data } } })
     send({ jsonrpc: '2.0', method: '$/synced', params: { id, cursor: String(told) } })
   }
+  const databasesAt = (device: unknown): MemoryDatabases => {
+    const found = databasesOf.get(relay)?.get(String((device as { readonly id?: unknown } | undefined)?.id))
+    if (found === undefined) throw new Error(`No cmod serve provides cmod/Database on ${JSON.stringify(device)}.`)
+    return found
+  }
+  const callDatabase = async (id: number | string, { method, args, device }: { readonly method: string; readonly args: readonly unknown[]; readonly device?: unknown }): Promise<void> => {
+    try {
+      const provider = { ...databasesAt(device), ...providerOf(databasesAt(device)) } as unknown as Readonly<Record<string, (...args: readonly unknown[]) => Promise<unknown>>>
+      send({ jsonrpc: '2.0', id, result: (await provider[method]?.(...args)) ?? null })
+    } catch (error) {
+      send({ jsonrpc: '2.0', id, error: { code: (error as { readonly code?: number }).code ?? -32000, message: error instanceof Error ? error.message : String(error) } })
+    }
+  }
   const receive = (message: Rpc): void => {
     const params = (message.params ?? {}) as Record<string, unknown>
     if (message.method === 'cmod/Sessions.session' && message.id !== undefined) {
@@ -682,6 +727,10 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
     if (message.method === '$/on') heard.push({ event: events.get(String(params['id'])) ?? '', payload: params['payload'] })
     if (message.method === '$/provide') provided.push(String(params['interface']))
     if (message.method === '$/listen') listening.push({ id: String(params['id']), name: String(params['interface']), event: String(params['event']), ...(params['matcher'] as { readonly part?: readonly string[] } | undefined)?.part === undefined ? {} : { parts: (params['matcher'] as { readonly part: readonly string[] }).part } })
+    if (message.method === '$/call' && message.id !== undefined && params['interface'] === 'cmod/Database') return void callDatabase(message.id, params as Parameters<typeof callDatabase>[1])
+    if (message.method === '$/listen' && params['interface'] === 'cmod/Database') {
+      databaseListeners.push(databasesAt((params['provider'] as { readonly device?: unknown } | undefined)?.device ?? params['device']).onChange((change) => send({ jsonrpc: '2.0', method: '$/on', params: { id: String(params['id']), payload: change } })))
+    }
     if (message.method === '$/listen' && params['initial'] !== undefined) void syncListener(String(params['id']))
     if (message.method === 'cmod/UI.show') shown.push(String((message.params as readonly unknown[])[0]))
     if (message.method === 'cmod/Sessions.send') sent.push(message.params)
@@ -691,7 +740,7 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
       const refused = repositoryUrl === undefined ? undefined : update(session, repositoryUrl)
       return send(refused === undefined ? { jsonrpc: '2.0', id: message.id, result: null } : { jsonrpc: '2.0', id: message.id, error: { code: -32000, message: refused } })
     }
-    const answer = message.method === 'cmod/UI.show' ? null : message.method === 'cmod/Sessions.repository' ? repositoryOf(String((message.params as readonly unknown[])[0])) : message.method === 'cmod/Sessions.send' ? { state: 'queued' } : message.method === '$/provide' || message.method === '$/listen' ? {} : message.method === '$/providers' ? (params['interface'] === 'cmod/Terminal' ? terminals : []) : undefined
+    const answer = message.method === 'cmod/UI.show' ? null : message.method === 'cmod/Sessions.repository' ? repositoryOf(String((message.params as readonly unknown[])[0])) : message.method === 'cmod/Sessions.send' ? { state: 'queued' } : message.method === '$/provide' || message.method === '$/listen' ? {} : message.method === '$/providers' ? (params['interface'] === 'cmod/Terminal' ? terminals : params['interface'] === 'cmod/Database' ? [...(databasesOf.get(relay)?.values() ?? [])].map((each) => ({ mod: 'cmod', program: 'cmod', device: each.device })) : []) : undefined
     if (message.method !== undefined && message.id !== undefined) send(answer === undefined ? { jsonrpc: '2.0', id: message.id, error: { code: -32601, message: `The stand-in for cmod serve answers no ${message.method}.` } } : { jsonrpc: '2.0', id: message.id, result: answer })
     if (message.method === undefined && message.id !== undefined) answers.get(message.id)?.(message)
     changed()
@@ -716,7 +765,10 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
       return Response.json(await new Promise<Rpc[]>((resolve) => void (poll = resolve)))
     },
   })
-  whenTestEnds(() => void server.stop(true))
+  whenTestEnds(() => {
+    forgetDatabases()
+    void server.stop(true)
+  })
   const tell = (name: string, event: string, payload: unknown): Promise<void> => {
     const readAt = polls + (poll === undefined ? 2 : 1)
     const part = (payload as { readonly part?: string } | undefined)?.part
@@ -745,6 +797,7 @@ export function cmodServeOf(machine: { readonly env: Record<string, string> }, {
     restart(): void {
       starts += 1
       told = 0
+      forgetDatabases()
       for (const kept of [outbox, provided, listening]) kept.length = 0
       const waiting = poll
       poll = undefined
