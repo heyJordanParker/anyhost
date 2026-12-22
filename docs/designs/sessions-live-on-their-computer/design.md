@@ -23,7 +23,7 @@ Jordan wants local work at local speed, three computers that answer each other d
 + A person can add any computer of their Tailscale network, and remove one.
 ```
 ### Precedent
-**Tailscale**, as it is. It finds computers, proves whose they are, links them directly, and falls back to its own servers. A computer whose Tailscale is stuck works on, shows as "not reachable", and catches up after. **Today the relay carries its messages. That is lost.**
+**Tailscale**, as it is. It finds computers, proves whose they are, links them directly, and falls back to its own servers. One whose Tailscale is stuck works on, shows as "not reachable", and catches up after. **Today the relay carries its messages. That is lost.**
 ### API changes
 ```diff
   cmod/Devices
@@ -45,7 +45,7 @@ None change.
 ```diff
 - anyhost's own cmod/Sessions and cmod/Board providers for computers that are on
 ```
-One provider answers for each computer. A search asks all at once, and names an off one in `skipped`. The Mac Studio answers in 81 ms, devbox in 170.
+One provider answers for each computer. A search asks all at once, and names an off one in `skipped`.
 ### Depends on
 Network.
 
@@ -99,8 +99,8 @@ The old home holds while the new one reports progress, however slow. It cancels 
 
 **With the home not reachable**, it is off, or at work with Tailscale stuck. An agent that runs has internet, so the new home asks through R2.
 1. Each home has one file, `moves/<device>`, changed only with R2's `If-Match`, so of two writes at once one wins. The new home asks there. While a computer is missing, the others read theirs every minute.
-2. **A home at work answers**, and decides as above: it holds at the turn's end, backs up the last rows, and writes "yours".
-3. **With no answer in 2 minutes**, the new home writes "taken", then the record, and starts from the backup.
+2. **A home at work answers** "after this turn", again each minute, and the window shows that its agent works, with Cancel. At the turn's end it holds, backs up the last rows, and writes "yours".
+3. **With no word for 2 minutes**, the new home writes "taken", then the record, and starts from the backup.
 4. A home that wakes reads its file before its next turn or tool call, for 5 s at most, so local work never waits on R2. A taken session stops.
 
 It runs twice only if the old home reaches Claude but not R2. The window says so, and names what stays behind: uncommitted code, and past 7 days unused its tool output. Once the old home returns, the new one takes that output by row id: **one conversation, whole**. The old copy ends.
@@ -128,7 +128,7 @@ Network, shared facts, Backup.
 | the shared facts, mods' data without caches | old versions 30 days | under 0.5 GB |
 | small pictures | their post's life | 0.9 GB a year |
 
-- **Under 3 GB now, of 10 free**, sampled from this Mac, with nearly all sessions.
+- **Under 3 GB now, of 10 free**, sampled from this Mac.
 - **When:** every 15 minutes, if something changed. Three busy computers make 7,500 Class A calls a day, of 33,000 free.
 - **Deleting a session** keeps its words <- "My agents stay available forever". `anyhost purge` removes them.
 - **A role sets how long its sessions stay**, with `backup.keep`. Jordan agreed to 30 days for agents, words too, once he approves the roles (#th_fxw7zpeo2in4-gwj). Until #th_lfnxpnuxglkf, none leaves. Who started one decides nothing.
@@ -159,7 +159,7 @@ R2, restic, `cmod/Sessions`.
 + past 7 days unused, or deleted: its words, without tool output
   Move a session off a computer that is not reachable
 - through the relay, if only Tailscale is stuck
-+ asks it through R2, up to 2 minutes, then warns that it may still run there
++ waits for its turn to end. Silent for 2 minutes: warns that it may still run there
   Set up the backup
 - approve Cloudflare's page, and anyhost installs a Worker
 + paste one R2 key, once for all computers
@@ -171,8 +171,8 @@ R2, restic, `cmod/Sessions`.
 ## Architecture
 1. **One Precedent each?** Yes.
 2. **Do they still hold?** Yes.
-3. **First principles?** The rule above.
-4. **Does today's code support it?** Calls and facts do. The rest goes.
+3. **First principles?** Yes.
+4. **Does today's code support it?** Calls and facts do.
 
 ### Order
 One release each.
@@ -195,3 +195,4 @@ One release each.
 ## Revisions
 1. to 6. Work goes to the data, and the backup keeps words.
 7. A move asks an unreachable home through R2. Roles alone set how long.
+8. A move waits for a long turn.
