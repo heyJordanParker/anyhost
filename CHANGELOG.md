@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.28.1] - 2026-12-22
+
+### Fixed
+
+- Two machines that connect to each other at the same moment keep their direct link. Each could close the link the other kept, so for up to a minute they reached each other only through the relay, and a message between them could be lost.
+
 ## [0.28.0] - 2026-12-21
 
 ### Removed
