@@ -371,14 +371,14 @@ export class Pool extends DurableObject<Env> {
     this.#deliver('every machine', JSON.stringify({ t: 'presence', device, connected } satisfies Presence), others)
   }
 
-  #liveDevices(): DeviceRef[] {
-    const live = this.ctx.getWebSockets().filter((socket) => isLink(socket) && this.#isLive(socket))
-    return [...new Map(live.map((socket) => [deviceOf(socket).id, deviceOf(socket)])).values()]
+  #linkedDevices(): DeviceRef[] {
+    const open = this.ctx.getWebSockets().filter((socket) => isLink(socket) && socket.readyState === WebSocket.OPEN)
+    return [...new Map(open.map((socket) => [deviceOf(socket).id, deviceOf(socket)])).values()]
   }
 
   async #watchLinks(): Promise<void> {
     const alarm = await this.ctx.storage.getAlarm()
-    if (this.#liveDevices().length > 1 && (alarm === null || alarm > Date.now() + this.#liveMs)) await this.ctx.storage.setAlarm(Date.now() + this.#liveMs)
+    if (this.#linkedDevices().length > 1 && (alarm === null || alarm > Date.now() + this.#liveMs)) await this.ctx.storage.setAlarm(Date.now() + this.#liveMs)
   }
 
   #batchesOf(session: string): { readonly key: string; readonly written: number; readonly frames: BatchFrame[] }[] {
@@ -405,7 +405,7 @@ export class Pool extends DurableObject<Env> {
 
   override async alarm(): Promise<void> {
     this.#closeSilent(this.ctx.getWebSockets())
-    if (this.#liveDevices().length > 1) await this.ctx.storage.setAlarm(Date.now() + this.#liveMs)
+    if (this.#linkedDevices().length > 1) await this.ctx.storage.setAlarm(Date.now() + this.#liveMs)
   }
 
   #deliver(device: string, message: string | Uint8Array, sockets = this.ctx.getWebSockets(device).filter(isLink)): boolean {
@@ -502,7 +502,7 @@ export class Pool extends DurableObject<Env> {
     const welcome: Welcome = { t: 'welcome', ...healthOf(this.env), device: { id: row.id, name }, changed: this.#changed() }
     server.send(JSON.stringify(welcome))
     if (!isLink(server)) return opened
-    for (const device of this.#liveDevices()) if (device.id !== row.id) server.send(JSON.stringify({ t: 'presence', device, connected: true } satisfies Presence))
+    for (const device of this.#linkedDevices()) if (device.id !== row.id) server.send(JSON.stringify({ t: 'presence', device, connected: true } satisfies Presence))
     this.#tellPresence(welcome.device, true)
     await this.#watchLinks()
     return opened

@@ -2058,6 +2058,18 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         },
         { matcher: { part: ['metadata'] } },
       )
+      connection.listen(
+        'cmod/Sessions',
+        'Change',
+        (told) => {
+          const { session } = told as SessionChange
+          const shared = sharedIn(relay.cached([SHARED_KEY])[0])
+          if (shared.deleted[session]?.deleted === true || shared.purgeAsked[session] !== undefined || shared.purged[session] !== undefined) return
+          if (journalOf(capture.db, session) === undefined) return
+          void deleteSession(session).catch(readFailed(`the delete of ${session.slice(0, 8)}`))
+        },
+        { matcher: { part: ['deleted'] } },
+      )
       let initial: Set<string> | undefined = new Set()
       const hearRunning = (found: Promise<readonly Running[]>): void => {
         changeRead = found.then(runningFound).then(() => undefined, readFailed('the sessions cmod runs here'))

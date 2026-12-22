@@ -68,6 +68,21 @@ test("cmod/Sessions names no holder while this machine cannot reach its relay, w
   expect(held.device).toEqual({ id: WORKER.id, name: WORKER.name })
 }, 120_000)
 
+test('a session cmod deletes on this machine lists as Deleted in anyhost', async () => {
+  const relay = await memoryRelay()
+  const worker = await machineFor(relay, WORKER, { uploadEvery: 0 })
+  const cmod = cmodServeOf(worker)
+  await serveOn(withCmod(worker.env))
+  await cmod.provides('cmod/Sessions')
+  await ownSessionOn(worker)
+  await watchList(worker.socket, (agents) => agents.some(({ id, deleted }) => id === OTHER_SESSION && !deleted))
+  await cmod.listens('cmod/Sessions', 'Change')
+
+  await cmod.tell('cmod/Sessions', 'Change', { session: OTHER_SESSION, part: 'deleted' })
+
+  await watchList(worker.socket, (agents) => agents.some(({ id, deleted }) => id === OTHER_SESSION && deleted))
+}, 60_000)
+
 async function laptopOff() {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay, LAPTOP, { uploadEvery: 0 })

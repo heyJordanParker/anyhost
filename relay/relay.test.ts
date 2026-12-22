@@ -1022,6 +1022,22 @@ describe('presence', () => {
     expect((devices!['devices'] as Json[]).find((device) => device['id'] === asleep.device.id)).toMatchObject({ connected: false })
   })
 
+  test('a machine that connects while another is silent past LIVE_MS hears that it is up once it pings again', async () => {
+    const watcher = await joinNew(mac, 'present-watcher')
+    const paused = await joinNew(mac, 'present-paused')
+    await presenceOf(watcher, paused, true)
+    const isPausedLive = async (by: Joined): Promise<boolean> => {
+      const [devices] = await by.socket.results({ op: 'devices' })
+      return (devices!['devices'] as Json[]).find((device) => device['id'] === paused.device.id)!['connected'] as boolean
+    }
+    paused.socket.silence()
+    while (await isPausedLive(watcher)) await Bun.sleep(5)
+    const late = await joinNew(mac, 'present-late')
+    paused.socket.ws.send('ping')
+    await paused.socket.message('pong')
+    expect(await presenceOf(late, paused, true, 2 * LIVE)).toBeDefined()
+  }, 60_000)
+
   test("only a machine's own link shows it connected: while that link is down, a job's socket and a command's socket under its id tell no machine it came up, devices lists it not connected, and a message to it is answered offline", async () => {
     const observer = await joinNew(mac, 'present-observer')
     const busy = await joinNew(mac, 'present-busy')

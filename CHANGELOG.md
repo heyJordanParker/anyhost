@@ -2,6 +2,13 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.28.2] - 2026-12-22
+
+### Fixed
+
+- A machine that connects hears of every other machine that is connected. One that was busy and slow to answer the relay was left out, so its sessions listed as those of a machine that is off.
+- A session deleted with cmod is Deleted in anyhost too, and leaves the list on every machine.
+
 ## [0.28.1] - 2026-12-22
 
 ### Fixed
