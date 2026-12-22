@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import type { JsonValue } from '@cmodjs/core/records.js'
 import type { Device } from '@cmodjs/core/session/context/turn/device.js'
 import { ConflictError, isSameRevision, revisionText, winsOver, type Change, type Document, type Revision } from '@cmodjs/core/store.js'
-import { CONFLICT_CODE, type DocumentDatabases } from '../src/documents.ts'
+import { CONFLICT_CODE } from '../src/documents.ts'
+import type { MarksDatabases } from '../src/marks.ts'
 import type { Databases } from '../src/sync.ts'
 
 type Stored = { readonly revision: Revision; readonly parent: Revision | null; readonly isDeleted: boolean; readonly body: JsonValue; isLeaf: boolean }
@@ -13,6 +14,8 @@ type Listener = (change: { readonly database: string; readonly sequence: number 
 export type MemoryDatabases = Databases & {
   readonly calls: string[]
   isTelling: boolean
+  names(): string[]
+  ids(database: string): string[]
   get(database: string, id: string): Document | null
   put(database: string, write: { readonly id: string; readonly body: JsonValue; readonly base: Revision | null; readonly isDeleted?: boolean }): Document
   conflicts(database: string, id: string): Document[]
@@ -67,6 +70,8 @@ export function memoryDatabases(device: Device): MemoryDatabases {
   }
   const databases: MemoryDatabases = {
     isTelling: true,
+    names: () => [...kept.keys()],
+    ids: (database) => [...databaseOf(database).revisions.keys()],
     device: { id: device.id, name: device.name },
     calls,
     fail: (error) => void (failing = error),
@@ -158,8 +163,10 @@ export function memoryDatabases(device: Device): MemoryDatabases {
   return databases
 }
 
-export function providerOf(databases: MemoryDatabases): DocumentDatabases {
+export function providerOf(databases: MemoryDatabases): MarksDatabases {
   return {
+    create: databases.create,
+    setRevisionLimit: async () => null,
     device: databases.device,
     changes: databases.changes,
     bulkDocs: databases.bulkDocs,

@@ -2,8 +2,7 @@ import { Database } from 'bun:sqlite'
 import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Relay } from './relay.ts'
-import { sharedOf, updateShared, type Shared } from './shared.ts'
+import type { Marks, Shared } from './shared.ts'
 
 export const T3_STATE = join(homedir(), '.t3', 'userdata', 'statev2.sqlite')
 
@@ -42,19 +41,19 @@ const versionOf = (path: string): string => {
   }
 }
 
-export async function copyT3Marks(relay: Relay, db: Database, path = T3_STATE): Promise<void> {
+export async function copyT3Marks(marks: Marks, db: Database, path = T3_STATE): Promise<void> {
   const database = versionOf(path)
   const version = `${database} ${versionOf(`${path}-wal`)}`
   if (database === '' || read.get(path) === version) return
   const threads = readCopy(path, (t3) => t3.query<{ session: string | null; isArchived: number; markedAt: string }, []>(MARKED).all())
   const lastActivityOf = (session: string): string | undefined => db.query<{ last_activity: string }, [string]>('select last_activity from sessions where id = ?').get(session)?.last_activity
-  const marks = threads.flatMap(({ session, isArchived, markedAt }) => {
+  const threadMarks = threads.flatMap(({ session, isArchived, markedAt }) => {
     const lastActivity = session === null ? undefined : lastActivityOf(session)
     return session === null || lastActivity === undefined ? [] : [{ session, isArchived: isArchived === 1, markedAt, at: lastActivity > markedAt ? lastActivity : markedAt }]
   })
-  const unmarked = (shared: Shared): typeof marks => marks.filter(({ session, isArchived, markedAt }) => ((isArchived ? shared.archived : shared.settled)[session]?.at ?? '') < markedAt)
-  if (unmarked(await sharedOf(relay)).length > 0) {
-    await updateShared(relay, (shared) => {
+  const unmarked = (shared: Shared): typeof threadMarks => threadMarks.filter(({ session, isArchived, markedAt }) => ((isArchived ? shared.archived : shared.settled)[session]?.at ?? '') < markedAt)
+  if (unmarked(marks.shared()).length > 0) {
+    await marks.change((shared) => {
       const marked = unmarked(shared)
       const archived = marked.filter(({ isArchived }) => isArchived).map(({ session, at }) => [session, { archived: true, at }] as const)
       const settled = marked.filter(({ isArchived }) => !isArchived).map(({ session, at }) => [session, { settled: true, at }] as const)

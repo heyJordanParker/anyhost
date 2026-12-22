@@ -25,13 +25,13 @@ async function link(one: MemoryDatabases, two: MemoryDatabases): Promise<void> {
 
 test('a pin and an archive of one session made apart both show on both machines once they link, and the next write leaves one revision', async () => {
   const [one, two] = [await machine(laptop), await machine(worker)]
-  await one.documents.write('session/a', () => ({ pinned: true }))
-  await two.documents.write('session/a', () => ({ archived: true }))
+  await one.documents.write('session/a', () => ({ pinned: { value: true } }))
+  await two.documents.write('session/a', () => ({ archived: { value: true } }))
   await link(one.databases, two.databases)
   await Promise.all([one.documents.read(), two.documents.read()])
   const linked = [one, two].map(({ documents }) => valuesOf(documents, 'session/a'))
 
-  await one.documents.write('session/a', () => ({ stage: 'review' }))
+  await one.documents.write('session/a', () => ({ stage: { value: 'review' } }))
   await link(one.databases, two.databases)
   await two.documents.read()
 
@@ -42,8 +42,8 @@ test('a pin and an archive of one session made apart both show on both machines 
 
 test('of one value set apart on two machines the later one shows on both, a cleared value included', async () => {
   const [one, two] = [await machine(laptop), await machine(worker)]
-  await one.documents.write('project/trip', () => ({ name: 'Lisbon' }), Date.parse('2026-12-22T10:00:00Z'))
-  await two.documents.write('project/trip', () => ({ name: null }), Date.parse('2026-12-22T11:00:00Z'))
+  await one.documents.write('project/trip', () => ({ name: { value: 'Lisbon' } }), '2026-12-22T10:00:00.000Z')
+  await two.documents.write('project/trip', () => ({ name: { value: null } }), '2026-12-22T11:00:00.000Z')
   await link(one.databases, two.databases)
   await Promise.all([one.documents.read(), two.documents.read()])
 
@@ -52,15 +52,15 @@ test('of one value set apart on two machines the later one shows on both, a clea
 
 test('a value set on a machine whose clock is behind replaces the one it read', async () => {
   const { documents } = await machine(laptop)
-  await documents.write('settings', () => ({ settleAfterDays: 7 }), Date.parse('2026-12-22T11:00:00Z'))
-  await documents.write('settings', () => ({ settleAfterDays: 30 }), Date.parse('2026-12-22T10:00:00Z'))
+  await documents.write('settings', () => ({ settleAfterDays: { value: 7 } }), '2026-12-22T11:00:00.000Z')
+  await documents.write('settings', () => ({ settleAfterDays: { value: 30 } }), '2026-12-22T10:00:00.000Z')
 
   expect(documents.get('settings')['settleAfterDays']).toEqual({ value: 30, at: '2026-12-22T11:00:00.001Z' })
 })
 
 test('two writes of one document at once both stay', async () => {
   const { documents } = await machine(laptop)
-  const count = () => documents.write('order', (values) => ({ pins: [...((values['pins']?.value as string[] | undefined) ?? []), 'a'] }))
+  const count = () => documents.write('order', (values) => ({ pins: { value: [...((values['pins']?.value as string[] | undefined) ?? []), 'a'] } }))
   await Promise.all([count(), count(), count()])
 
   expect(documents.get('order')['pins']?.value).toEqual(['a', 'a', 'a'])

@@ -5,7 +5,7 @@ import { writeIndex, type Capture } from '../src/capture.ts'
 import type { Device, MachineRoots } from '../src/device.ts'
 import { purgeSession } from '../src/purges.ts'
 import { agentsOf } from '../src/sessions.ts'
-import { askPurge, sharedOf } from '../src/shared.ts'
+import { askPurge } from '../src/shared.ts'
 import { memoryRelay, type MemoryRelay } from './memory.ts'
 import { captureOn, metadataLine, OTHER_SESSION, SESSION, uploadFiles } from './program.ts'
 import { test } from './test.ts'
@@ -32,13 +32,13 @@ async function family(relay: MemoryRelay): Promise<{ readonly capture: Capture; 
   return { capture, parent, child }
 }
 
-const readOf = (capture: Capture) => async () => ({ shared: await sharedOf(capture.relay), agents: (await agentsOf(capture)).agents, onScreen: new Set<string>() })
+const readOf = (capture: Capture) => async () => ({ shared: capture.marks.shared(), agents: (await agentsOf(capture)).agents, onScreen: new Set<string>() })
 
 test('purging refuses an agent with no parent, even one asked to purge, and its journal and files stay', async () => {
   const relay = await memoryRelay()
   const { capture, parent } = await family(relay)
   const journal = await relay.journal(PARENT)
-  await askPurge(capture.relay, PARENT)
+  await askPurge(capture.marks, PARENT)
 
   const refused = await purgeSession(capture, PARENT, readOf(capture)).then(() => '', (error: unknown) => (error instanceof Error ? error.message : String(error)))
 
@@ -53,7 +53,7 @@ test("a deleted subagent's purge removes its journal, chunks and files, keeps it
   const { capture, parent, child } = await family(relay)
   const parentJournal = await relay.journal(PARENT)
   const childJournal = await relay.journal(CHILD)
-  await askPurge(capture.relay, CHILD)
+  await askPurge(capture.marks, CHILD)
 
   await purgeSession(capture, CHILD, readOf(capture))
   const listed = (await agentsOf(capture)).agents.find(({ id }) => id === CHILD)

@@ -4,7 +4,7 @@ import { devicesOf, inviteMachine, type Device } from './device.ts'
 import { forgetMachine, hcPath, machinesReached, reachMachine, runOn, type Reached } from './hc.ts'
 import { tailscale } from './network.ts'
 import type { Relay } from './relay.ts'
-import { sharedOf, updateShared } from './shared.ts'
+import type { Marks } from './shared.ts'
 
 const JOIN_MS = 300_000
 const RETRY_MS = 3_600_000
@@ -23,7 +23,7 @@ export async function candidatesOf(): Promise<Candidate[]> {
 
 const nameOf = (dnsName: string): string => dnsName.split('.')[0] ?? dnsName
 
-export async function addMachine(relay: Relay, target: string): Promise<Protocol.Device> {
+export async function addMachine(relay: Relay, marks: Marks, target: string): Promise<Protocol.Device> {
   const reached = await reachMachine(target)
   const { link, command } = await inviteMachine(relay)
   const printed = await runOn(
@@ -38,7 +38,7 @@ export async function addMachine(relay: Relay, target: string): Promise<Protocol
   )
   const { id } = JSON.parse(new RegExp(`${DEVICE_LINE}(\\{.*\\})`).exec(printed)?.[1] ?? '{}') as { id?: string }
   if (id === undefined) throw new Error(`anyhost installed on ${target} but cmod there named no machine: ${printed.trim()}`)
-  await updateShared(relay, (shared) => ({ ...shared, reach: { ...shared.reach, [id]: target } }))
+  await marks.change((shared) => ({ ...shared, reach: { ...shared.reach, [id]: target } }))
   const deadline = Date.now() + JOIN_MS
   for (;;) {
     const device = (await devicesOf(relay)).get(id)
@@ -51,12 +51,13 @@ export async function addMachine(relay: Relay, target: string): Promise<Protocol
 export const reachedAt = (reached: readonly Reached[], target: string | undefined): Reached | undefined => (target === undefined ? undefined : reached.find((machine) => machine.target === target))
 
 const failedAt = new Map<string, number>()
-export async function keepHerdrReaching(relay: Relay, here: Device): Promise<void> {
+export async function keepHerdrReaching(relay: Relay, marks: Marks, here: Device): Promise<void> {
   if (hcPath() === undefined) return
-  const [devices, shared, reached] = await Promise.all([devicesOf(relay), sharedOf(relay), machinesReached()])
+  const [devices, reached] = await Promise.all([devicesOf(relay), machinesReached()])
+  const shared = marks.shared()
   if (shared.reach[here.id] === undefined) {
     const self = await selfTarget()
-    if (self !== undefined) await updateShared(relay, (latest) => ({ ...latest, reach: { [here.id]: self, ...latest.reach } }))
+    if (self !== undefined) await marks.change((latest) => ({ ...latest, reach: { [here.id]: self, ...latest.reach } }))
   }
   for (const device of devices.values()) {
     const target = shared.reach[device.id]

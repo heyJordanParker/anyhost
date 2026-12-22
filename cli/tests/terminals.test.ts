@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { startOf } from '../src/claude.ts'
 import { memoryRelay, until, welcomed } from './memory.ts'
-import { anyhostOn, cmodServeOf, coreEvent, coreSays, decoder, DESKTOP, hookOn, LAPTOP, logOf, loggedIn, machineFor, OTHER_SESSION, postTo, roots, runningOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, terminalIn, watchList, withCmod, workerOn } from './program.ts'
+import { anyhostOn, cmodServeOf, coreEvent, coreSays, DESKTOP, hookOn, LAPTOP, logOf, loggedIn, machineFor, OTHER_SESSION, postTo, roots, runningOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, terminalIn, watchList, withCmod, workerOn } from './program.ts'
 
 const SHELL = ['/bin/zsh', '-l']
 const CLAUDE = ['claude']
@@ -340,7 +340,8 @@ test('a terminal two windows show stays shown while either shows it, keeps the t
 
   const first = await anyhostOn(laptop.env, ['shown', 'window-a', 't0'])
   const second = await anyhostOn(laptop.env, ['shown', 'window-b', 't0'])
-  await until(async () => (await sharedIn(relay)).visited?.[SESSION] !== undefined, 'the shown session marked read', 15_000)
+  await until(async () => (await sharedIn(relay)).visited[SESSION] !== undefined, 'the shown session marked read', 15_000)
+  const visitedAt = (await sharedIn(relay)).visited[SESSION]
   await anyhostOn(laptop.env, ['shown', 'window-a'])
   await Bun.sleep(1000)
   const whileOneShows = shownLabels()
@@ -350,6 +351,5 @@ test('a terminal two windows show stays shown while either shows it, keeps the t
   expect([first.code, second.code]).toEqual([0, 0])
   expect(whileOneShows).toEqual([expect.stringMatching(new RegExp(`^t0 anyhost\\.shown\\.${LAPTOP.id}=\\d+$`))])
   expect(shownLabels()).toEqual(whileOneShows)
-  const visits = relay.puts.filter(({ key }) => key === 'shared.json').map(({ body }) => (JSON.parse(decoder.decode(body)) as { visited?: Record<string, string> }).visited?.[SESSION])
-  expect(new Set(visits.filter((at) => at !== undefined)).size).toBe(1)
+  expect((await sharedIn(relay)).visited[SESSION]).toBe(visitedAt)
 }, 60_000)

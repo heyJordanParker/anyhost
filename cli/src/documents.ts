@@ -10,7 +10,7 @@ export type Values = Readonly<Record<string, Entry>>
 export type Documents = {
   readonly get: (id: string) => Values
   readonly ids: (prefix?: string) => string[]
-  readonly write: (id: string, set: (values: Values) => Readonly<Record<string, JsonValue>>, now?: number) => Promise<void>
+  readonly write: (id: string, set: (values: Values) => Readonly<Record<string, { readonly value: JsonValue; readonly at?: string }>>, now?: string) => Promise<void>
   readonly merge: (id: string, values: Values) => Promise<void>
   readonly read: () => Promise<void>
   readonly readAgain: () => Promise<void>
@@ -122,12 +122,12 @@ export async function openDocuments({ databases, name, changed, failed }: {
   return {
     get: (id) => held.get(id)?.values ?? NONE,
     ids: (prefix = '') => [...held.keys()].filter((id) => id.startsWith(prefix)),
-    write: (id, set, now = Date.now()) =>
+    write: (id, set, now = new Date().toISOString()) =>
       change(id, (values) => ({
         ...values,
-        ...Object.fromEntries(Object.entries(set(values)).map(([key, value]) => {
-          const was = values[key]
-          return [key, { value, at: new Date(was === undefined ? now : Math.max(now, Date.parse(was.at) + 1)).toISOString() }]
+        ...Object.fromEntries(Object.entries(set(values)).map(([key, { value, at = now }]) => {
+          const was = values[key]?.at ?? ''
+          return [key, { value, at: at > was ? at : new Date(Date.parse(was) + 1).toISOString() }]
         })),
       })),
     merge: (id, values) => change(id, (was) => mergedValues([was, values])),

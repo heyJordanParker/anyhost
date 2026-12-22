@@ -19,9 +19,9 @@ test("the backup pass asks only this machine's cmod which sessions ended, so no 
   expect(lists().filter((line) => line.includes('--every-project'))).toEqual([`sessions list --every-project --device ${laptop.env['ANYHOST_DEVICE_ID']} --json`])
 }, 60_000)
 
-test("a hook that changes no running session only asks this machine's cmod which sessions run, so an idle machine sends nothing to the others", async () => {
+test("while anyhost cannot hear cmod, a hook that changes no running session only asks this machine's cmod which sessions run, so an idle machine sends nothing to the others", async () => {
   const relay = await memoryRelay()
-  const laptop = await runningOn(relay, LAPTOP, {}, ['sleep', '600'], { ANYHOST_BACKUP_MS: '3600000', ANYHOST_STOP_MS: '120000' })
+  const laptop = await runningOn(relay, LAPTOP, {}, ['sleep', '600'], { ANYHOST_BACKUP_MS: '3600000', ANYHOST_STOP_MS: '120000', CMOD_MOD: '' })
   const lists = (): string[] => logOf(laptop.folder, 'lists.log')
   const hookRead = async (): Promise<void> => {
     await hookOn(laptop.socket, 'turnEnd', laptop.cwd)

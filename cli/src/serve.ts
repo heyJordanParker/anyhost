@@ -9,7 +9,6 @@ import { provide, providers, type BoardTasks, type BoardThread, type BoardThread
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
 import { DeviceId } from '@cmodjs/core/ids.js'
 import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './activity.ts'
-import { KEY_VALUE_PREFIX, keyValueStore } from './keyvalue.ts'
 import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordInstance, recordParent, recordPlace, unkeyedSessions, recordSource, type Repository, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Problems } from './capture.ts'
 import { pausedSessions, resumeStops } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
@@ -21,14 +20,15 @@ import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiv
 import { connectRelay, poolLimitOf, waitAfter, type Login, type Read, type Relay, type RelayState, type Written } from './relay.ts'
 import { exportJournal, placeBoard, readSession } from './resume.ts'
 import { HOOK_EVENTS, MAX_KEYS, type Device as Machine, type DeviceRef, type Mail, type Mailed, type Routed } from '../../relay/protocol.ts'
-import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listSessions, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
+import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
 import { serveShell } from './shell.ts'
 import { keepSnapshots } from './snapshots.ts'
 import { startSync, type Sync } from './sync.ts'
+import { followMarks } from './marks.ts'
 import { startNetwork, type Network } from './network.ts'
 import { profiled, PROFILE_MOST_SECONDS } from './profile.ts'
-import { hasCopyHere, markOldDeletesOnce, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
-import { anyhostEntryOf, archive, askPurge, markDeleted, tagsOf, taggedMetadata, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, sharedIn, sharedOf, snooze, tidyWindows, updateShared, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
+import { hasCopyHere, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
+import { anyhostEntryOf, archive, askPurge, markDeleted, tagsOf, taggedMetadata, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, snooze, tidyWindows, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
 import { copyT3Marks } from './t3.ts'
 import { filesUnder, ownerOf, transcriptOf, watchedFolders, type Tool } from './transcript.ts'
 
@@ -419,8 +419,25 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   let release =(_session: string, _holder: string): void => undefined
   let place = (_session: string): void => undefined
   let lookup: Capture['repositoryOf'] = async () => undefined
+  let keyValueChanged: (store: string, keys: readonly string[]) => void = () => undefined
+  const marks = followMarks({
+    relay,
+    db,
+    changed: () => {
+      sessionsChanged()
+      closeEndedNow()
+      reconcileNow()
+    },
+    keyValueChanged: (store, keys) => keyValueChanged(store, keys),
+    failed: readFailed('the marks'),
+  })
+  const sharedNow = async (): Promise<Shared> => {
+    await marks.opened
+    return marks.shared()
+  }
   const capture = openCapture(relay, device, roots, {
     db,
+    marks,
     repositoryOf: (place) => lookup(place),
     onCode: (session, tool, folder) => queue.add(session, tool, `${folder}/`),
     onReleased: (session, holder) => release(session, holder),
@@ -725,7 +742,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   let isEveryListed = false
   const archiveQuits = async (): Promise<void> => {
-    const { archived } = sharedIn(relay.cached([SHARED_KEY])[0])
+    const { archived } = await sharedNow()
     const hourAgo = new Date(Date.now() - 3_600_000).toISOString()
     const listed = await listedInCmod(device.id, isEveryListed ? '1h' : undefined)
     isEveryListed = true
@@ -756,26 +773,26 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     for (const read of runningHeard) read()
     for (const wake of [...runnerWaits]) wake()
   }
-  const archiveSession = async (asked: string, archived: boolean): Promise<void> => void (await archive(relay, await sessionOf(capture, asked), archived))
+  const archiveSession = async (asked: string, archived: boolean): Promise<void> => void (await archive(marks, await sessionOf(capture, asked), archived))
   const deleteSession = async (asked: string): Promise<string> => {
     const session = await sessionOf(capture, asked)
     const parent = (await agentsOf(capture)).agents.find(({ id }) => id === session)?.parent ?? ''
-    await (parent !== '' ? askPurge(relay, session) : markDeleted(relay, session, true))
+    await (parent !== '' ? askPurge(marks, session) : markDeleted(marks, session, true))
     if (runningNow.some(({ id }) => id === session)) await endSession(session)
     sessionsChanged()
     return session
   }
   const restoreDeleted = async (asked: string): Promise<void> => {
     const session = await sessionOf(capture, asked)
-    const shared = sharedIn(relay.cached([SHARED_KEY])[0])
+    const shared = await sharedNow()
     if (shared.purged[session] !== undefined || shared.purgeAsked[session] !== undefined) throw new Error(`${session.slice(0, 8)} is purged: its history is gone, and only its row stays.`)
-    if (shared.deleted[session]?.deleted === true) await markDeleted(relay, session, false)
+    if (shared.deleted[session]?.deleted === true) await markDeleted(marks, session, false)
   }
   const restoreOpened = async (session: string): Promise<void> => {
     try {
-      if (sharedIn(relay.cached([SHARED_KEY])[0]).archived[session]?.archived !== true) return
+      if ((await sharedNow()).archived[session]?.archived !== true) return
       if ((await agentsEverywhere()).agents.find(({ id }) => id === session)?.state !== 'archived') return
-      await archive(relay, session, false)
+      await archive(marks, session, false)
       sessionsChanged()
     } catch (error: unknown) {
       console.error(`${new Date().toISOString()} anyhost could not restore ${session.slice(0, 8)}, which an open brought back: ${error instanceof Error ? error.message : String(error)}`)
@@ -856,7 +873,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   const attachNow = (): void => void settle('attached', attachInPlace)
   const closeEndedTabs = async (): Promise<void> => {
     const holders = capture.holders.known()
-    const shared = sharedIn(relay.cached([SHARED_KEY])[0])
+    const shared = await sharedNow()
     const tabs = [...terminals].filter(([address, terminal]) => isHere(address) && terminal.state === 'live' && isAttach(terminal) && !closedHere.has(address) && sessionIn(address) !== '' && !openingTabs.has(sessionIn(address)))
     const isMarked = (session: string): boolean => shared.archived[session]?.archived === true || shared.deleted[session]?.deleted === true || shared.purgeAsked[session] !== undefined || shared.purged[session] !== undefined
     const states = tabs.some(([address]) => isMarked(sessionIn(address))) ? new Map((await listedAgents()).map(({ id, state }) => [id, state])) : new Map<string, AgentState>()
@@ -912,7 +929,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     for (const session of sessions) if (!shownSessions.has(session)) unvisited.add(session)
     shownSessions = sessions
     for (const session of unvisited) {
-      await visit(relay, session, visitedAt(session))
+      await visit(marks, session, visitedAt(session))
       unvisited.delete(session)
       sessionsChanged()
     }
@@ -1201,7 +1218,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     }
   }
   let nextPurges: readonly Purge[] = []
-  let isDeletesMarked = false
   const toldMarks = new Map<string, string>()
   const reconcileRunning = async (): Promise<void> => {
     const runs = runningNow
@@ -1238,6 +1254,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       if (isAll) sweptAllAt = started
     })
     void keepRelayCurrent()
+    marks.read()
     if (relay.state.is !== 'connected') return
     if (queue.uploadEvery === 0) queue.drain()
     await settle('index', () => writeIndex(capture))
@@ -1245,11 +1262,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     closeEndedNow()
     archiveQuitsNow()
     await settle('purges', () => purgesNext())
-    await settle('t3', () => copyT3Marks(relay, capture.db))
+    await settle('t3', () => copyT3Marks(marks, capture.db))
     if (!isHearingCmod) refreshRunning()
     void settle('snapshots', () => snapshots.takeDue())
     await settle('upkeep', upkeepInJob)
-    await settle('herdr machines', () => keepHerdrReaching(relay, device))
+    await settle('herdr machines', () => keepHerdrReaching(relay, marks, device))
   }
   const shownMove = ({ to, step, line }: Moving): Pick<Moving, 'to' | 'step' | 'line'> => ({ to, step, line })
   const holderOf = async (session: string): Promise<{ machine?: string; problem?: string; move?: Pick<Moving, 'to' | 'step' | 'line'> }> => {
@@ -1281,15 +1298,13 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   const adding = new Map<string, { readonly error?: string }>()
   let machinesChanged: (part: 'machines' | 'adding') => void = () => undefined
-  let keyValueChanged: (store: string, keys: readonly string[]) => void = () => undefined
-  const keyValues = keyValueStore(capture.db, relay, device.id, (store, keys) => keyValueChanged(store, keys), (store, error) => readFailed(`the key-value store ${store}`)(error))
   const machinesListed = async () => {
-    const [devices, shared, reached] = await Promise.all([devicesOf(relay), sharedOf(relay), hcPath() === undefined ? [] : machinesReached()])
+    const [devices, shared, reached] = await Promise.all([devicesOf(relay), sharedNow(), hcPath() === undefined ? [] : machinesReached()])
     const machines = [...devices.values()].filter((device) => device.removedAt === undefined)
     return { devices: [...devices.values()], machines: machines.map((machine) => ({ ...machine, herdr: reachedAt(reached, shared.reach[machine.id])?.name ?? null })) }
   }
   const machinesNow = async () => {
-    const [{ machines }, shared, candidates] = await Promise.all([machinesListed(), sharedOf(relay), candidatesOf()])
+    const [{ machines }, shared, candidates] = await Promise.all([machinesListed(), sharedNow(), candidatesOf()])
     const joined = new Set([...machines.map(({ name }) => name), ...Object.values(shared.reach)])
     for (const machine of machines) if (machine.connected && shared.reach[machine.id] !== undefined && adding.delete(shared.reach[machine.id] ?? '')) machinesChanged('adding')
     return {
@@ -1303,7 +1318,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     if (adding.has(target) && adding.get(target)?.error === undefined) return
     adding.set(target, {})
     machinesChanged('adding')
-    void addMachine(relay, target)
+    void addMachine(relay, marks, target)
       .then(
         () => void adding.delete(target),
         (error: unknown) => void adding.set(target, { error: error instanceof Error ? error.message : String(error) }),
@@ -1317,11 +1332,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   const startOn = async (machine: string, folder: string, prompt: string, task?: Task): Promise<{ readonly session: string; readonly machine: string }> => {
     const session = await startNew(capture, machine, folder, prompt, mover, task)
-    await updateShared(relay, (shared) => ({ ...shared, lastMachine: machine || device.name }))
+    await marks.change((shared) => ({ ...shared, lastMachine: machine || device.name }))
     return { session, machine: machine || device.name }
   }
   type Revalidated<T> = { readonly last?: T | undefined; readonly keep?: (value: T) => void; readonly unknown?: T }
-  const resyncs: (() => void)[] = [() => keyValues.sync()]
+  const resyncs: (() => void)[] = []
   const revalidating = <T,>(read: () => Promise<T>, what: string, signatureOf: (value: T) => string, { last, keep = () => undefined, unknown }: Revalidated<T> = {}): (() => Promise<T>) => {
     let kept: { readonly value: T; readonly at: number } | undefined = last === undefined ? undefined : { value: last, at: 0 }
     let reading: Promise<T> | undefined
@@ -1386,22 +1401,19 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           return was !== undefined && was !== etagOf(reads[at])
         })
         if (changed.length > 0) sessionsChanged()
-        if (changed.includes(SHARED_KEY)) {
-          closeEndedNow()
-          reconcileNow()
-        }
       } while (isListReadAgain)
     })().finally(() => (listReading = undefined))
     return listReading
   }
   const listOf = async (devices: ListRead['devices']): Promise<ListRead> => {
     const others = [...devices.keys()].filter((id) => id !== device.id)
-    const keys = [SHARED_KEY, windowsKeyOf(device.id), ...others.map(indexKeyOf)]
+    const shared = await sharedNow()
+    const keys = [windowsKeyOf(device.id), ...others.map(indexKeyOf), ...(marks.isImported() ? [] : [SHARED_KEY])]
     listKeys = keys
     if (relay.cached(keys).some((read) => read === undefined)) await readList(keys)
     else if (Date.now() - listReadAt > RESYNC_MS) readList(keys).catch(readFailed('the session lists'))
-    const [shared, windows, ...indexes] = relay.cached(keys)
-    return { devices, indexes: indexesIn(others, indexes), shared: sharedIn(shared), windows: windowsIn(windows), holders: capture.holders.known() }
+    const [windows, ...indexes] = relay.cached(keys)
+    return { devices, indexes: indexesIn(others, indexes.slice(0, others.length)), shared: marks.isImported() ? shared : marks.shared(), windows: windowsIn(windows), holders: capture.holders.known() }
   }
   const resync = (): void => {
     for (const each of resyncs) each()
@@ -1413,7 +1425,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   relay.on('welcome', () => {
     if (isWindowsTidied) return
     isWindowsTidied = true
-    void tidyWindows(relay, device.id).catch(readFailed('the saved tab layouts'))
+    void marks.opened.then(() => tidyWindows(relay, marks, device.id)).catch(readFailed('the saved tab layouts'))
   })
   const heardFrom = new Set<string>()
   const tellOthers = (message: (to: string) => Routed): void =>
@@ -1434,15 +1446,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   activityChanged = () => void tellStatuses().catch(readFailed('the sessions here'))
   announceWrite = ({ key, etag }) => {
-    if (key === SHARED_KEY) {
-      closeEndedNow()
-      reconcileNow()
-    }
-    if (key === SHARED_KEY || key === indexKeyOf(device.id) || key.startsWith(KEY_VALUE_PREFIX)) tellOthers((to) => ({ t: 'stored', to, key, etag }))
+    if (key === indexKeyOf(device.id)) tellOthers((to) => ({ t: 'stored', to, key, etag }))
   }
   relay.on('written', (written) => announceWrite(written))
   relay.on('stored', ({ key, etag }) => {
-    keyValues.heard(key)
     if (listedEtags.get(key) === etag || !listKeys.includes(key)) return
     readList(listKeys).catch(readFailed('the session lists'))
   })
@@ -1488,16 +1495,12 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     }
   }
   const purgeRead = async (): Promise<{ readonly shared: Shared; readonly agents: readonly Agent[]; readonly onScreen: ReadonlySet<string> }> => {
-    const [listed, shared] = await Promise.all([agentsEverywhere(), sharedOf(relay)])
+    const [listed, shared] = await Promise.all([agentsEverywhere(), sharedNow()])
     return { shared, agents: listed.agents, onScreen: new Set(listed.asleep) }
   }
   const purgesNext = async (): Promise<void> => {
-    if (!isDeletesMarked) {
-      await markOldDeletesOnce(relay, () => listSessions(capture))
-      isDeletesMarked = true
-    }
     const listed = await agentsEverywhere()
-    const shared = sharedIn(relay.cached([SHARED_KEY])[0])
+    const shared = await sharedNow()
     const due = purgesDue(shared, listed.agents, new Set(listed.asleep), Date.now())
     nextPurges = due
     for (const { id } of due.filter(({ machine }) => machine === device.name)) await purgeSession(capture, id, purgeRead)
@@ -1507,8 +1510,9 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   const throughRelay = async (work: () => Promise<unknown>): Promise<Response> => {
     const { state } = relay
     if (state.is === 'unjoined' || state.is === 'refused' || state.is === 'outdated') return failed(503, state.message)
-    return Response.json((await work()) ?? {})
+    return await answered(work)
   }
+  const answered = async (work: () => Promise<unknown>): Promise<Response> => Response.json((await work()) ?? {})
   const connectRun = (): ConnectRun => {
     if (connecting === undefined) throw new Error('No Connect Cloudflare runs on this machine.')
     return connecting
@@ -1581,7 +1585,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         addTarget(target)
         return Response.json({ target })
       case '/agents/archive':
-        return await throughRelay(() => archiveSession(session, archived))
+        return await answered(() => archiveSession(session, archived))
       case '/shown':
         if (window === '' || !Array.isArray(onScreen) || onScreen.some((terminal) => typeof terminal !== 'string')) return failed(400, '/shown takes window, the id of the Herdr pane that reports, and terminals, the list of terminal addresses its window shows.')
         windows.set(window, { terminals: onScreen, at: Date.now() })
@@ -1614,9 +1618,9 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         return Response.json({})
       }
       case '/agents/pin':
-        return await throughRelay(async () => void (await pin(relay, await sessionOf(capture, session), pinned)))
+        return await answered(async () => void (await pin(marks, await sessionOf(capture, session), pinned)))
       case '/organize':
-        return await throughRelay(async () => {
+        return await answered(async () => {
           const resolved = await Promise.all(changes.map(async (change) => ('session' in change ? { ...change, session: await sessionOf(capture, change.session) } : change)))
         const { agents } = await agentsOf(capture)
         const metadata = new Map(agents.map(({ id, metadata: each }) => [id, each]))
@@ -1624,7 +1628,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         const untagged = dropped.flatMap((tag) => agents.filter((agent) => tagsOf(agent.metadata).includes(tag)).map(({ id }): Organize => ({ op: 'tagSession', session: id, tags: { [tag]: false } })))
         const asked = [...resolved, ...untagged]
         const isCmodTag = (change: Organize): change is Extract<Organize, { op: 'tagSession' }> => change.op === 'tagSession'
-        await organize(relay, device.id, asked.filter((change) => !isCmodTag(change)))
+        await organize(relay, marks, device.id, asked.filter((change) => !isCmodTag(change)))
         for (const { session: tagged, tags } of asked.filter(isCmodTag)) {
           const next = taggedMetadata(metadata.get(tagged) ?? {}, tags)
           metadata.set(tagged, next)
@@ -1633,9 +1637,9 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         }).catch((error: unknown) => failed(400, error))
       case '/agents/visit':
         if (Number.isNaN(Date.parse(at))) return failed(400, `/agents/visit takes at, an ISO time, not ${at}.`)
-        return await throughRelay(async () => void (await visit(relay, await sessionOf(capture, session), at)))
+        return await answered(async () => void (await visit(marks, await sessionOf(capture, session), at)))
       case '/agents/delete':
-        return await throughRelay(async () => ({ session: await deleteSession(session) })).catch((error: unknown) => failed(400, error))
+        return await answered(async () => ({ session: await deleteSession(session) })).catch((error: unknown) => failed(400, error))
       case '/agents/fork':
         return await forkAgent(capture, session, at, mover).then(
           async (forked) => {
@@ -1645,20 +1649,20 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           (error: unknown) => failed(400, error),
         )
       case '/agents/settle':
-        return await throughRelay(async () => void (await settleSession(relay, await sessionOf(capture, session), settled)))
+        return await answered(async () => void (await settleSession(marks, await sessionOf(capture, session), settled)))
       case '/agents/snooze':
         if (until === undefined || (until !== null && Number.isNaN(Date.parse(until)))) return failed(400, `/agents/snooze takes until, the ISO time the session wakes, or null to wake it now, not ${String(until)}.`)
-        return await throughRelay(async () => void (await snooze(relay, await sessionOf(capture, session), until === null ? null : new Date(until).toISOString())))
+        return await answered(async () => void (await snooze(marks, await sessionOf(capture, session), until === null ? null : new Date(until).toISOString())))
       case '/projects/name':
         if (project === '' || name === undefined) return failed(400, '/projects/name takes project, the key of a project, and name, its new name, or null to drop the custom name.')
-        return await throughRelay(async () => void (await nameProject(relay, project, name))).catch((error: unknown) => failed(400, error))
+        return await answered(async () => void (await nameProject(marks, project, name))).catch((error: unknown) => failed(400, error))
       case '/settings':
         if (settleAfterDays === undefined && purgeAfterDays === undefined) return failed(400, '/settings takes settleAfterDays, purgeAfterDays or both.')
         if (settleAfterDays !== undefined && settleAfterDays !== null && !(Number.isInteger(settleAfterDays) && settleAfterDays >= 1 && settleAfterDays <= SETTLE_MOST_DAYS))
           return failed(400, `/settings takes settleAfterDays, a whole number of days from 1 to ${SETTLE_MOST_DAYS}, or null to settle nothing by itself, not ${String(settleAfterDays)}.`)
         if (purgeAfterDays !== undefined && purgeAfterDays !== null && !PURGE_AFTER_DAYS.includes(purgeAfterDays))
           return failed(400, `/settings takes purgeAfterDays, one of ${PURGE_AFTER_DAYS.join(', ')}, or null to purge nothing by itself, not ${String(purgeAfterDays)}.`)
-        return await throughRelay(async () => void (await updateShared(relay, (shared) => ({ ...shared, ...(settleAfterDays === undefined ? {} : { settleAfterDays }), ...(purgeAfterDays === undefined ? {} : { purgeAfterDays }) }))))
+        return await answered(async () => void (await marks.change((shared) => ({ ...shared, ...(settleAfterDays === undefined ? {} : { settleAfterDays }), ...(purgeAfterDays === undefined ? {} : { purgeAfterDays }) }))))
       case '/move':
         return await move(capture, session, machine, mover).then(
           (moving) => Response.json({ session: moving.session, ...shownMove(moving) }),
@@ -1807,12 +1811,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           }),
       })
       machinesChanged = (part) => machinesProvided.tell('Change', { part })
-      const keyValueProvided = provide('anyhost/KeyValue', {
-        all: (store) => keyValues.all(store),
-        get: (store, key) => keyValues.get(store, key),
-        set: (store, key, value) => keyValues.set(store, key, value),
-        remove: (store, key) => keyValues.remove(store, key),
-      })
+      const keyValueProvided = provide('anyhost/KeyValue', marks.keyValue)
       keyValueChanged = (store, keys) => keyValueProvided.tell('Change', { store, keys })
       relay.on('presence', () => machinesChanged('machines'))
       relay.on('cmod', ({ from, message }) => devices.tell('Message', { device: from.id, message }))
@@ -1933,7 +1932,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         },
         visit: async (session, at = new Date().toISOString()) => {
           await offSession(session)
-          await visit(relay, session, at)
+          await visit(marks, session, at)
           sessions.tell('Change', { session, part: 'visit' })
         },
         delete: async (session) => {
@@ -2076,10 +2075,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         'Change',
         (told) => {
           const { session } = told as SessionChange
-          const shared = sharedIn(relay.cached([SHARED_KEY])[0])
-          if (shared.deleted[session]?.deleted === true || shared.purgeAsked[session] !== undefined || shared.purged[session] !== undefined) return
-          if (journalOf(capture.db, session) === undefined) return
-          void deleteSession(session).catch(readFailed(`the delete of ${session.slice(0, 8)}`))
+          void sharedNow().then(async (shared) => {
+            if (shared.deleted[session]?.deleted === true || shared.purgeAsked[session] !== undefined || shared.purged[session] !== undefined) return
+            if (journalOf(capture.db, session) !== undefined) await deleteSession(session)
+          }).catch(readFailed(`the delete of ${session.slice(0, 8)}`))
         },
         { matcher: { part: ['deleted'] } },
       )
@@ -2101,6 +2100,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           matcher: { part: ['status', 'running'] },
           initial: { running: true, everyProject: true },
           onMissed: () => {
+            marks.readAgain()
             initial = new Set()
           },
           onSynced: () => {
@@ -2121,6 +2121,8 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       listenToTerminals()
       void providers('cmod/Database').then((databases) => {
         const here = databases.find((each) => each.device.id === device.id)
+        if (here === undefined) marks.openNone()
+        else void marks.open(here).catch(readFailed('the marks'))
         if (here === undefined) return console.error(`${new Date().toISOString()} anyhost syncs no database, as cmod serve on ${device.name} provides no cmod/Database.`)
         const to = { id: DeviceId.parse(device.id), name: device.name, os: osOf(device.os), arch: archOf(device.arch) }
         databaseSync = startSync({
@@ -2138,6 +2140,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     },
     (error: unknown) => {
       lookup = async () => null
+      marks.openNone()
       console.error(`${new Date().toISOString()} anyhost provides nothing to cmod, as connect() failed: ${error instanceof Error ? error.message : String(error)}`)
     },
   )

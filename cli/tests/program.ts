@@ -1,5 +1,6 @@
 import { afterAll } from 'bun:test'
 import type { SpawnOptions, Subprocess } from 'bun'
+import type { Database } from 'bun:sqlite'
 import { dlopen, FFIType } from 'bun:ffi'
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, watch, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -9,6 +10,10 @@ import { openCapture, openDatabase, uploadSessions, type Capture, type Repositor
 import { commandOf, currentFolderOf, processes } from '../src/claude.ts'
 import { type Device, type MachineRoots } from '../src/device.ts'
 import { memoryDatabases, providerOf, type MemoryDatabases } from './database.ts'
+import type { Relay } from '../src/relay.ts'
+import { mergedValues, type Values } from '../src/documents.ts'
+import { followMarks, MARKS_DATABASE, sharedFrom } from '../src/marks.ts'
+import type { Marks, Shared } from '../src/shared.ts'
 import { failTest, noCode, statusOn, until, type MemoryRelay } from './memory.ts'
 import { whenTestEnds } from './test.ts'
 import { TIMES } from './times.ts'
@@ -172,9 +177,21 @@ export const keyOf = (repository: string, root?: string): Repository => ({ repos
 
 export const cmodNames = (named: ReadonlyMap<string, Repository>): Capture['repositoryOf'] => async ({ folder }) => named.get(folder) ?? null
 
+function importedMarks(relay: Relay, db: Database, device: Device): Marks {
+  const databases = memoryDatabases(device as unknown as Parameters<typeof memoryDatabases>[0])
+  const marks = followMarks({ relay, db, changed: () => undefined, keyValueChanged: () => undefined, failed: (error) => { throw error } })
+  void databases.create({ name: MARKS_DATABASE, isReplicated: true }).then(() => {
+    databases.put(MARKS_DATABASE, { id: 'imported', body: { shared: { value: true, at: new Date(0).toISOString() } }, base: null })
+    return marks.open(providerOf(databases))
+  })
+  return marks
+}
+
 export function captureOn(device: Device, relay: MemoryRelay, home = join(temporaryFolder(), 'home'), state = join(temporaryFolder(), 'state'), code = noCode, compactLagMs?: number, repositoryOf: Capture['repositoryOf'] = async () => null) {
   const roots: MachineRoots = { home, claudeHome: join(home, '.claude'), claudeTmp: join(home, 'tmp', 'claude-1000'), codexHome: join(home, '.codex') }
-  return { roots, capture: openCapture(relay.connect(device, roots), device, roots, { db: openDatabase(state), code, codeEveryMs: 0, repositoryOf, ...(compactLagMs === undefined ? {} : { compactLagMs }) }) }
+  const connected = relay.connect(device, roots)
+  const db = openDatabase(state)
+  return { roots, capture: openCapture(connected, device, roots, { db, marks: importedMarks(connected, db, device), code, codeEveryMs: 0, repositoryOf, ...(compactLagMs === undefined ? {} : { compactLagMs }) }) }
 }
 export const uploadFiles = (capture: Capture, session: string, ...paths: string[]): Promise<Set<string>[]> =>
   Promise.all(uploadSessions(capture, [{ session, tool: 'claude', paths: new Set(paths) }], failTest).map(([, left]) => left))
@@ -344,6 +361,9 @@ export async function machineFor(relay: MemoryRelay, device: Device, person: Rec
   databasesOn(relay, device)
   const cmod = startCmodServe({ env }, relay)
   cmodServes.set(env, cmod)
+  const linked = cmodServesOf.get(relay) ?? []
+  for (const other of linked) void other.tell('cmod/Providers', 'Change', { interface: 'cmod/Database', device: { id: device.id, name: device.name } })
+  cmodServesOf.set(relay, [...linked, cmod])
   cmodServesBySocket.set(join(env.XDG_STATE_HOME, 'anyhost', 'serve.sock'), cmod)
   return { env, socket: join(env.XDG_STATE_HOME, 'anyhost', 'serve.sock'), folder, token }
 }
@@ -543,8 +563,11 @@ export const sentOn = (folder: string): string[] => logOf(folder, 'sent.log')
 export const terminalIn = (address: string, argv: readonly string[], labels: Readonly<Record<string, string>>, running: readonly string[] = argv) => ({ address, argv, state: 'live', pid: 4000, labels, foreground: { argv: running, pid: 4000 } })
 export const coreEvent = (type: string, terminal: string, data: object) => ({ jsonrpc: '2.0', method: 'event', params: { type, terminal, data, seq: 0 } })
 export const coreSays = (folder: string, ...lines: readonly object[]): void => appendFileSync(join(folder, 'events.jsonl'), lines.map((line) => `${JSON.stringify(line)}\n`).join(''))
-export const sharedIn = async (relay: MemoryRelay): Promise<{ readonly archived?: Record<string, { readonly archived: boolean; readonly at: string }>; readonly visited?: Record<string, string> }> =>
-  JSON.parse(decoder.decode((await relay.read('shared.json')) ?? new TextEncoder().encode('{}'))) as { archived?: Record<string, { archived: boolean; at: string }>; visited?: Record<string, string> }
+export const sharedIn = async (relay: MemoryRelay): Promise<Shared> => {
+  const databases = [...(databasesOf.get(relay)?.values() ?? [])].filter((each) => each.names().includes(MARKS_DATABASE))
+  const documentsIn = (id: string) => databases.flatMap((each) => each.get(MARKS_DATABASE, id) ?? []).map(({ body }) => body as unknown as Values)
+  return sharedFrom({ get: (id) => mergedValues(documentsIn(id)), ids: (prefix = '') => [...new Set(databases.flatMap((each) => each.ids(MARKS_DATABASE)))].filter((id) => id.startsWith(prefix)) })
+}
 export const isWatcherProblem = (problem: string): boolean => problem.includes(' watcher: ')
 export const dataFolderOn = (machine: { readonly env: Record<string, string> }, mod: string): string => {
   const folder = join(machine.env['XDG_DATA_HOME'] ?? '', 'cmod', 'data', mod)
@@ -601,6 +624,7 @@ export function tailnetOf(machines: readonly { readonly folder: string; readonly
 }
 
 const databasesOf = new WeakMap<MemoryRelay, Map<string, MemoryDatabases>>()
+const cmodServesOf = new WeakMap<MemoryRelay, readonly ReturnType<typeof startCmodServe>[]>()
 const cmodServesBySocket = new Map<string, ReturnType<typeof startCmodServe>>()
 const cmodServes = new WeakMap<Record<string, string>, ReturnType<typeof startCmodServe>>()
 
@@ -740,7 +764,7 @@ function startCmodServe(machine: { readonly env: Record<string, string> }, relay
       const refused = repositoryUrl === undefined ? undefined : update(session, repositoryUrl)
       return send(refused === undefined ? { jsonrpc: '2.0', id: message.id, result: null } : { jsonrpc: '2.0', id: message.id, error: { code: -32000, message: refused } })
     }
-    const answer = message.method === 'cmod/UI.show' ? null : message.method === 'cmod/Sessions.repository' ? repositoryOf(String((message.params as readonly unknown[])[0])) : message.method === 'cmod/Sessions.send' ? { state: 'queued' } : message.method === '$/provide' || message.method === '$/listen' ? {} : message.method === '$/providers' ? (params['interface'] === 'cmod/Terminal' ? terminals : params['interface'] === 'cmod/Database' ? [...(databasesOf.get(relay)?.values() ?? [])].map((each) => ({ mod: 'cmod', program: 'cmod', device: each.device })) : []) : undefined
+    const answer = message.method === 'cmod/UI.show' ? null : message.method === 'cmod/Sessions.repository' ? repositoryOf(String((message.params as readonly unknown[])[0])) : message.method === 'cmod/Sessions.send' ? { state: 'queued' } : message.method === '$/provide' || message.method === '$/listen' ? {} : message.method === '$/providers' ? (params['interface'] === 'cmod/Terminal' ? terminals : params['interface'] === 'cmod/Providers' ? [terminal] : params['interface'] === 'cmod/Database' ? [...(databasesOf.get(relay)?.values() ?? [])].map((each) => ({ mod: 'cmod', program: 'cmod', device: each.device })) : []) : undefined
     if (message.method !== undefined && message.id !== undefined) send(answer === undefined ? { jsonrpc: '2.0', id: message.id, error: { code: -32601, message: `The stand-in for cmod serve answers no ${message.method}.` } } : { jsonrpc: '2.0', id: message.id, result: answer })
     if (message.method === undefined && message.id !== undefined) answers.get(message.id)?.(message)
     changed()

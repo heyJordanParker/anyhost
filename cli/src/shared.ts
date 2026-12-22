@@ -27,6 +27,11 @@ export type Shared = {
   readonly rules: readonly Rule[]
 }
 
+export type Marks = {
+  readonly shared: () => Shared
+  readonly change: (change: (shared: Shared) => Shared) => Promise<Shared>
+}
+
 export type Rule = {
   readonly name: string
   readonly match: { readonly metadata?: Metadata; readonly hasParent?: boolean; readonly isHeadless?: boolean; readonly harness?: string }
@@ -74,7 +79,7 @@ const DAY_MS = 86_400_000
 const SUBAGENT_SETTLE_MS = 3_600_000
 export const SETTLE_MOST_DAYS = 90
 export const PURGE_AFTER_DAYS = [7, 30, 90]
-const EMPTY: Shared = { archived: {}, settled: {}, snoozed: {}, deleted: {}, purgeAsked: {}, purged: {}, settleAfterDays: 7, purgeAfterDays: 30, projectNames: {}, projectOrder: [], visited: {}, lastMachine: '', reach: {}, pinned: {}, pinOrder: [], tags: {}, stages: [], staged: {}, worktreeOrder: {}, preferences: {}, rules: [] }
+export const EMPTY: Shared = { archived: {}, settled: {}, snoozed: {}, deleted: {}, purgeAsked: {}, purged: {}, settleAfterDays: 7, purgeAfterDays: 30, projectNames: {}, projectOrder: [], visited: {}, lastMachine: '', reach: {}, pinned: {}, pinOrder: [], tags: {}, stages: [], staged: {}, worktreeOrder: {}, preferences: {}, rules: [] }
 
 const decodedOnce = new WeakMap<Read, Shared>()
 const LISTED_PREFERENCES = ['shelves', 'unfolded', 'closed']
@@ -82,20 +87,29 @@ const LISTED_PREFERENCES = ['shelves', 'unfolded', 'closed']
 const withEntries = (preferences: Readonly<Record<string, unknown>>): Record<string, unknown> =>
   Object.fromEntries(Object.entries(preferences).map(([key, value]) => [key, LISTED_PREFERENCES.includes(key) && Array.isArray(value) ? Object.fromEntries(value.map((entry, at) => [String(entry), key === 'closed' ? value.length - at : true])) : value]))
 
+export function storedShared(answer: Read | undefined): Partial<Shared> {
+  if (answer === undefined || answer.status === 404) return {}
+  const stored = without(without(without(JSON.parse(new TextDecoder().decode(answer.bytes)) as Record<string, unknown>, 'archiveAfterDays'), 'codexLabels'), 'codexMetadata') as Partial<Shared>
+  return stored.preferences === undefined ? stored : { ...stored, preferences: withEntries(stored.preferences) }
+}
 
 export function sharedIn(answer: Read | undefined): Shared {
   if (answer === undefined || answer.status === 404) return EMPTY
   const kept = decodedOnce.get(answer)
   if (kept !== undefined) return kept
-  const stored = without(without(without(JSON.parse(new TextDecoder().decode(answer.bytes)) as Record<string, unknown>, 'archiveAfterDays'), 'codexLabels'), 'codexMetadata') as Partial<Shared>
-  const shared = { ...EMPTY, ...stored, preferences: withEntries(stored.preferences ?? {}) }
+  const shared = { ...EMPTY, ...storedShared(answer) }
   decodedOnce.set(answer, shared)
   return shared
 }
 
-export const windowsIn = (answer: Read | undefined): Windows => (answer === undefined || answer.status === 404 ? {} : (JSON.parse(new TextDecoder().decode(answer.bytes)) as Windows))
+export const marksInCopy = (relay: Relay): Marks => ({
+  shared: () => sharedIn(relay.cached([SHARED_KEY])[0]),
+  change: async () => {
+    throw new Error('message' in relay.state ? relay.state.message : 'anyhost has not copied your marks from the relay yet, so it changes none. Try again in a minute.')
+  },
+})
 
-export const sharedOf = async (relay: Relay): Promise<Shared> => sharedIn((await relay.read([SHARED_KEY]))[0])
+export const windowsIn = (answer: Read | undefined): Windows => (answer === undefined || answer.status === 404 ? {} : (JSON.parse(new TextDecoder().decode(answer.bytes)) as Windows))
 
 export async function updateObject<T>(relay: Relay, key: string, decode: (answer: Read | undefined) => T, change: (value: T) => T): Promise<T> {
   for (;;) {
@@ -108,8 +122,6 @@ export async function updateObject<T>(relay: Relay, key: string, decode: (answer
     if (put.status === 200) return changed
   }
 }
-
-export const updateShared = (relay: Relay, change: (shared: Shared) => Shared): Promise<Shared> => updateObject(relay, SHARED_KEY, sharedIn, change)
 
 export type AgentState = 'working' | 'inbox' | 'snoozed' | 'settled' | 'archived' | 'deleted' | 'purged'
 export type AgentFacts = Pick<IndexedSession, 'id' | 'lastActivity' | 'parent'> & {
@@ -154,32 +166,32 @@ export function stateOf(shared: Shared, agent: AgentFacts, now = Date.now()): Pl
 
 const markedNow = (): string => new Date().toISOString()
 
-export const archive = (relay: Relay, session: string, archived: boolean): Promise<Shared> =>
-  updateShared(relay, (shared) => ({ ...shared, archived: { ...shared.archived, [session]: { archived, at: markedNow() } } }))
+export const archive = (marks: Marks, session: string, archived: boolean): Promise<Shared> =>
+  marks.change((shared) => ({ ...shared, archived: { ...shared.archived, [session]: { archived, at: markedNow() } } }))
 
-export const markDeleted = (relay: Relay, session: string, deleted: boolean): Promise<Shared> =>
-  updateShared(relay, (shared) => ({ ...shared, deleted: { ...shared.deleted, [session]: { deleted, at: markedNow() } }, ...(deleted ? unpinned(shared, session) : {}) }))
+export const markDeleted = (marks: Marks, session: string, deleted: boolean): Promise<Shared> =>
+  marks.change((shared) => ({ ...shared, deleted: { ...shared.deleted, [session]: { deleted, at: markedNow() } }, ...(deleted ? unpinned(shared, session) : {}) }))
 
-export const askPurge = (relay: Relay, session: string): Promise<Shared> =>
-  updateShared(relay, (shared) => (shared.purgeAsked[session] !== undefined || shared.purged[session] !== undefined ? shared : { ...shared, purgeAsked: { ...shared.purgeAsked, [session]: markedNow() } }))
+export const askPurge = (marks: Marks, session: string): Promise<Shared> =>
+  marks.change((shared) => (shared.purgeAsked[session] !== undefined || shared.purged[session] !== undefined ? shared : { ...shared, purgeAsked: { ...shared.purgeAsked, [session]: markedNow() } }))
 
-export const settle = (relay: Relay, session: string, settled: boolean): Promise<Shared> =>
-  updateShared(relay, (shared) => ({
+export const settle = (marks: Marks, session: string, settled: boolean): Promise<Shared> =>
+  marks.change((shared) => ({
     ...shared,
     settled: { ...shared.settled, [session]: { settled, at: markedNow() } },
     ...(settled ? unpinned(shared, session) : {}),
     snoozed: settled ? without(shared.snoozed, session) : shared.snoozed,
   }))
 
-export const snooze = (relay: Relay, session: string, until: string | null): Promise<Shared> =>
-  updateShared(relay, (shared) => ({ ...shared, snoozed: until === null ? without(shared.snoozed, session) : { ...shared.snoozed, [session]: { until, at: markedNow() } } }))
+export const snooze = (marks: Marks, session: string, until: string | null): Promise<Shared> =>
+  marks.change((shared) => ({ ...shared, snoozed: until === null ? without(shared.snoozed, session) : { ...shared.snoozed, [session]: { until, at: markedNow() } } }))
 
-export function nameProject(relay: Relay, project: string, name: string | null): Promise<Shared> {
+export function nameProject(marks: Marks, project: string, name: string | null): Promise<Shared> {
   if (name !== null && name.trim() === '') throw new Error('A project name needs a letter. Drop the custom name with null instead.')
-  return updateShared(relay, (shared) => ({ ...shared, projectNames: name === null ? without(shared.projectNames, project) : { ...shared.projectNames, [project]: name.trim() } }))
+  return marks.change((shared) => ({ ...shared, projectNames: name === null ? without(shared.projectNames, project) : { ...shared.projectNames, [project]: name.trim() } }))
 }
 
-export const visit = (relay: Relay, session: string, at: string): Promise<Shared> => updateShared(relay, (shared) => ({ ...shared, visited: { ...shared.visited, [session]: at } }))
+export const visit = (marks: Marks, session: string, at: string): Promise<Shared> => marks.change((shared) => ({ ...shared, visited: { ...shared.visited, [session]: at } }))
 
 const without = <T>(record: Readonly<Record<string, T>>, key: string): Record<string, T> => Object.fromEntries(Object.entries(record).filter(([each]) => each !== key))
 const unpinned = (shared: Shared, session: string): Pick<Shared, 'pinned' | 'pinOrder'> => ({ pinned: without(shared.pinned, session), pinOrder: shared.pinOrder.filter((each) => each !== session) })
@@ -267,28 +279,29 @@ function organized(shared: Shared, change: Exclude<Organize, { op: 'window' }>):
 const windowed = (windows: Windows, change: Extract<Organize, { op: 'window' }>): Windows =>
   change.fields === null ? without(windows, change.id) : { ...windows, [change.id]: { ...windows[change.id], ...change.fields } }
 
-export async function organize(relay: Relay, device: string, changes: readonly Organize[]): Promise<void> {
+export async function organize(relay: Relay, marks: Marks, device: string, changes: readonly Organize[]): Promise<void> {
   const windowChanges = changes.filter((change): change is Extract<Organize, { op: 'window' }> => change.op === 'window')
   const sharedChanges = changes.filter((change): change is Exclude<Organize, { op: 'window' }> => change.op !== 'window')
-  if (sharedChanges.length > 0) await updateShared(relay, (shared) => sharedChanges.reduce(organized, shared))
+  if (sharedChanges.length > 0) await marks.change((shared) => sharedChanges.reduce(organized, shared))
   if (windowChanges.length > 0) await updateObject(relay, windowsKeyOf(device), windowsIn, (windows) => windowChanges.reduce(windowed, windows))
 }
 
 const windowOf = ({ layout, zoomed }: Window): Window => ({ ...(layout === undefined ? {} : { layout }), ...(zoomed === undefined ? {} : { zoomed }) })
 
-export async function tidyWindows(relay: Relay, device: string): Promise<void> {
+export async function tidyWindows(relay: Relay, marks: Marks, device: string): Promise<void> {
   const keys = [`tabOrder@${device}`, `tabLayouts@${device}`, `windows@${device}`]
-  const [{ preferences }, [answer]] = await Promise.all([sharedOf(relay), relay.read([windowsKeyOf(device)])])
+  const { preferences } = marks.shared()
+  const [answer] = await relay.read([windowsKeyOf(device)])
   const isMoved = !keys.some((key) => key in preferences)
   if (isMoved && Object.values(windowsIn(answer)).every((window) => Object.keys(window).length === Object.keys(windowOf(window)).length)) return
   const layouts = (preferences[`windows@${device}`] ?? {}) as Record<string, Record<string, unknown>>
   const moved = Object.fromEntries(Object.entries(layouts).map(([id, { zoomed = null, ...layout }]): [string, Window] => [id, { layout, zoomed: zoomed as string | null }]))
   await updateObject(relay, windowsKeyOf(device), windowsIn, (windows) => Object.fromEntries(Object.entries({ ...moved, ...windows }).map(([id, window]): [string, Window] => [id, windowOf(window)]).filter(([, window]) => Object.keys(window).length > 0)))
-  if (!isMoved) await updateShared(relay, (shared) => ({ ...shared, preferences: Object.fromEntries(Object.entries(shared.preferences).filter(([key]) => !keys.includes(key))) }))
+  if (!isMoved) await marks.change((shared) => ({ ...shared, preferences: Object.fromEntries(Object.entries(shared.preferences).filter(([key]) => !keys.includes(key))) }))
 }
 
-export const pin = (relay: Relay, session: string, pinned: boolean): Promise<Shared> =>
-  updateShared(relay, (shared) =>
+export const pin = (marks: Marks, session: string, pinned: boolean): Promise<Shared> =>
+  marks.change((shared) =>
     pinned
       ? { ...shared, pinned: { ...shared.pinned, [session]: shared.pinned[session] ?? markedNow() }, settled: { ...shared.settled, [session]: { settled: false, at: markedNow() } }, snoozed: without(shared.snoozed, session) }
       : { ...shared, ...unpinned(shared, session) },

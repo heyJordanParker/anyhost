@@ -13,6 +13,7 @@ import { devicesOf, sessionFolders, stateFolder, type DataFolder, type Device, t
 import type { Call, Read, ReadsKept, Relay } from './relay.ts'
 import { relocate } from './relocate.ts'
 import { Replay } from './sessions.ts'
+import { marksInCopy, type Marks } from './shared.ts'
 import { cutsOf, filesOf, filesUnder, firstUuidIn, forkedTranscript, forkIn, forkStartsIn, historyOf, isTemporary, isUnkept, linesFiles, NAMED_RANK, namedIn, namesFork, oneLine, ownerOf, parentOf, piecesFrom, RENAMED_RANK, summarize, SUMMARY_RULES, transcriptOf, transcriptsOn, uuidsIn, factsOf, type Facts, type Fork, type Summary, type Tool } from './transcript.ts'
 
 export const FRAME_BYTES = 64 * 2 ** 20
@@ -92,6 +93,7 @@ export type Repository = NonNullable<ReturnType<CmodInterfaces['cmod/Sessions'][
 export type Capture = Code & {
   readonly repositoryOf: (place: { readonly session?: string; readonly folder: string }) => Promise<Repository | null | undefined>
   readonly relay: Relay
+  readonly marks: Marks
   readonly db: Database
   readonly device: Device
   readonly roots: MachineRoots
@@ -282,6 +284,7 @@ export function openCapture(
   roots: MachineRoots,
   {
     db = openDatabase(),
+    marks = marksInCopy(relay),
     code = { captureCode, restoreCode },
     repositoryOf = async () => null,
     onCode = () => undefined,
@@ -295,6 +298,7 @@ export function openCapture(
     pieceBytes = PIECE_BYTES,
   }: {
     readonly db?: Database
+    readonly marks?: Marks
     readonly code?: Code
     readonly repositoryOf?: Capture['repositoryOf']
     readonly onCode?: Capture['onCode']
@@ -312,7 +316,7 @@ export function openCapture(
     if (useRelay(db, relay.url, bucket)) onOtherRelay(relay.url, bucket)
   })
   const capture: Capture = {
-    ...code, repositoryOf, relay, db, device, roots, hashers: new Map(), codeRuns: new Map(), codeWaiting: new Map(), codeStale: new Set(), codeReadAt: new Map(), codeLater: new Map(), codeEveryMs, readsCode, compactLagMs, diskOf, pieceBytes, codeSkipped: new Set(), sealWaits: new Map(), missingFolders: new Set(), onCode, onReleased,
+    ...code, repositoryOf, relay, marks, db, device, roots, hashers: new Map(), codeRuns: new Map(), codeWaiting: new Map(), codeStale: new Set(), codeReadAt: new Map(), codeLater: new Map(), codeEveryMs, readsCode, compactLagMs, diskOf, pieceBytes, codeSkipped: new Set(), sealWaits: new Map(), missingFolders: new Set(), onCode, onReleased,
     holders: followHolders(relay, db, async (changes) => {
       onPlaced(changes)
       await releaseTaken(capture, changes).catch((error: unknown) => console.error(`${new Date().toISOString()} anyhost could not stop capturing the sessions another machine took: ${String(error)}`))

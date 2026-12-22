@@ -1,19 +1,17 @@
 import type { Database } from 'bun:sqlite'
 import { rm } from 'node:fs/promises'
 import { MAX_KEYS } from '../../relay/protocol.ts'
-import { chunksPrefix, journalPrefix, writeIndex, type Capture, type IndexedSession } from './capture.ts'
+import { chunksPrefix, journalPrefix, writeIndex, type Capture } from './capture.ts'
 import type { Relay } from './relay.ts'
-import { parentsOf, type Agent } from './sessions.ts'
-import { SHARED_KEY, sharedIn, updateShared, type Shared } from './shared.ts'
+import type { Agent } from './sessions.ts'
+import { askPurge, type Shared } from './shared.ts'
 import type { MachineRoots } from './device.ts'
 import { ownerOf } from './transcript.ts'
 
 const DAY_MS = 86_400_000
-const BACKUP_KEY = 'shared.before-deletes.json'
 
 export type PurgeReason = 'deleted' | 'aged'
 export type Purge = { readonly id: string; readonly title: string; readonly parent: string; readonly state: Agent['state']; readonly lastActivity: string; readonly machine: string; readonly reason: PurgeReason }
-export type OldDeletes<T extends IndexedSession = IndexedSession> = { readonly agents: readonly T[]; readonly subagents: readonly T[] }
 
 const isAged = (shared: Shared, agent: Agent, now: number): boolean =>
   shared.purgeAfterDays !== null && (agent.state === 'settled' || agent.state === 'archived') && Date.parse(agent.lastActivity) + shared.purgeAfterDays * DAY_MS <= now
@@ -67,40 +65,11 @@ export async function purgeSession(capture: Capture, session: string, read: () =
   const { shared, agents, onScreen } = await read()
   const refusal = purgeRefusal(shared, agents.find(({ id }) => id === session), onScreen, now)
   if (refusal !== '') throw new Error(`anyhost purges no ${session.slice(0, 8)}: ${refusal}.`)
+  await askPurge(capture.marks, session)
   await deleteUnder(capture.relay, session, journalPrefix(session))
   await deleteUnder(capture.relay, session, chunksPrefix(session))
   await capture.relay.runOne({ op: 'sealed', session, end: Number.MAX_SAFE_INTEGER })
   await purgeHere(capture, session)
-  await updateShared(capture.relay, (current) => ({ ...current, purged: { ...current.purged, [session]: new Date(now).toISOString() } }))
+  await capture.marks.change((current) => ({ ...current, purged: { ...current.purged, [session]: new Date(now).toISOString() } }))
   await writeIndex(capture)
-}
-
-export function oldDeletes<T extends IndexedSession>(shared: Shared, sessions: readonly T[]): OldDeletes<T> {
-  const removed = sessions.filter(({ id, deleted }) => deleted && shared.deleted[id] === undefined && shared.purgeAsked[id] === undefined && shared.purged[id] === undefined)
-  const parents = parentsOf(sessions)
-  const isSubagent = ({ id }: T): boolean => (parents.get(id) ?? '') !== ''
-  return { agents: removed.filter((session) => !isSubagent(session)), subagents: removed.filter(isSubagent) }
-}
-
-export function withOldDeletes(shared: Shared, { agents, subagents }: OldDeletes, at: string): Shared {
-  return {
-    ...shared,
-    deleted: { ...shared.deleted, ...Object.fromEntries(agents.map(({ id }) => [id, { deleted: true, at }])) },
-    purgeAsked: { ...shared.purgeAsked, ...Object.fromEntries(subagents.map(({ id }) => [id, at])) },
-  }
-}
-
-export async function markOldDeletesOnce(relay: Relay, listed: () => Promise<readonly IndexedSession[]>): Promise<OldDeletes> {
-  const [backup] = await relay.read([BACKUP_KEY])
-  if (backup !== undefined && backup.status !== 404) return { agents: [], subagents: [] }
-  const [current] = await relay.read([SHARED_KEY])
-  const saved = await relay.runOne({ op: 'put', key: BACKUP_KEY, bytes: current !== undefined && 'bytes' in current ? current.bytes : new TextEncoder().encode(JSON.stringify(sharedIn(current))), if: { none: '*' } })
-  if (saved.status !== 200) return { agents: [], subagents: [] }
-  const sessions = await listed()
-  let marked: OldDeletes = { agents: [], subagents: [] }
-  await updateShared(relay, (shared) => {
-    marked = oldDeletes(shared, sessions)
-    return withOldDeletes(shared, marked, new Date().toISOString())
-  })
-  return marked
 }

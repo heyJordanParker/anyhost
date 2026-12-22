@@ -6,18 +6,16 @@ import plugin from '../../.claude-plugin/plugin.json'
 import type * as Protocol from '../../relay/protocol.ts'
 import { openCapture, type Capture } from './capture.ts'
 import { connectCloudflare, join, type Connecting, type Progress } from './connect.ts'
-import { callerSession, cmodDevice, deviceFromEnvironment, devicesOf, forgetRelayLogin, inviteMachine, machinesOf, otherMachine, personOptions, relayToken, relayUrl, removeMachine, rootsHere, stateFolder } from './device.ts'
+import { callerSession, cmodDevice, deviceFromEnvironment, forgetRelayLogin, inviteMachine, machinesOf, otherMachine, personOptions, relayToken, relayUrl, removeMachine, rootsHere, stateFolder } from './device.ts'
 import { doctor } from './doctor.ts'
 import { installHerdr, uninstallHerdr } from './herdr.ts'
 import type { Moving, Told } from './move.ts'
 import { connectRelay } from './relay.ts'
 import { openSession, restoreData, resumeHere } from './resume.ts'
 import { askProgram, PROGRAM_RESTART_MS, serve, serveSocket, work, type JoinedRelay, type Status } from './serve.ts'
-import { agentsOf, indexesOf, latestSessions, type Agents, type ListedSession } from './sessions.ts'
+import { agentsOf, type Agents, type ListedSession } from './sessions.ts'
 import { shellRowOf } from './shell.ts'
-import { oldDeletes, purgesDue, withOldDeletes } from './purges.ts'
-import { claimsOf } from './claims.ts'
-import { PURGE_AFTER_DAYS, SETTLE_MOST_DAYS, sharedOf } from './shared.ts'
+import { PURGE_AFTER_DAYS, SETTLE_MOST_DAYS } from './shared.ts'
 
 const USAGE = `anyhost ${plugin.version} keeps every Claude Code session of every machine in your own Cloudflare account.
 
@@ -411,22 +409,9 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'purges' && rest.length === 0) {
     const listed = await askProgram<Agents & { readonly asleep: readonly string[] }>('/agents')
     if (listed === undefined) throw noProgram()
-    const device = await cmodDevice()
-    const relay = connectRelay({ url: relayUrl, token: relayToken, forget: forgetRelayLogin, device, roots: rootsHere(), isPatient: false })
-    try {
-      const devices = await devicesOf(relay)
-      const [indexes, claims, shared] = await Promise.all([indexesOf(relay, devices.keys()), claimsOf(relay, ''), sharedOf(relay)])
-      const sessions = latestSessions(devices, indexes, new Map([...claims].map(([session, holder]) => [session, holder.id])))
-      const now = Date.now()
-      const deletes = oldDeletes(shared, sessions)
-      const titleOf = (id: string): string => listed.agents.find((agent) => agent.id === id)?.title ?? ''
-      const parentOf = (id: string): string => listed.agents.find((agent) => agent.id === id)?.parent ?? ''
-      const describe = ({ id, machine, lastActivity }: ListedSession): object => ({ id, title: titleOf(id), parent: parentOf(id), parentTitle: titleOf(parentOf(id)), machine, lastActivity })
-      const purges = purgesDue(withOldDeletes(shared, deletes, new Date(now).toISOString()), listed.agents, new Set(listed.asleep), now).map((purge) => ({ ...purge, parentTitle: titleOf(purge.parent) }))
-      console.log(JSON.stringify({ purgeAfterDays: shared.purgeAfterDays, deletes: { agents: deletes.agents.map(describe), subagents: deletes.subagents.map(describe) }, purges }, null, 2))
-    } finally {
-      relay.close()
-    }
+    const { purges } = (await askProgram<Status>('/status')) ?? { purges: [] }
+    const rowOf = (id: string): Agents['agents'][number] | undefined => listed.agents.find((agent) => agent.id === id)
+    console.log(JSON.stringify({ purgeAfterDays: listed.purgeAfterDays, purges: purges.map((purge) => ({ ...purge, parentTitle: rowOf(purge.parent)?.title ?? '' })) }, null, 2))
     return 0
   }
   if (command === 'herdr' && rest.length === 1 && (rest[0] === 'install' || rest[0] === 'uninstall')) {

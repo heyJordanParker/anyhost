@@ -7,7 +7,7 @@ import { bytesOfChunks, indexedIn, chainOf, chunkReader, chunksIn, decompressDel
 import { devicesOf } from './device.ts'
 import { isTemporary } from './transcript.ts'
 import type { Read, Relay } from './relay.ts'
-import { pinsInOrder, ruleOf, sharedOf, stateOf, tagsOf, windowsIn, windowsKeyOf, type AgentState, type Rule, type Shared, type Stage, type Tag, type Windows, type Worktree } from './shared.ts'
+import { pinsInOrder, ruleOf, stateOf, tagsOf, windowsIn, windowsKeyOf, type AgentState, type Rule, type Shared, type Stage, type Tag, type Windows, type Worktree } from './shared.ts'
 
 export type ListedSession = IndexedSession & { readonly machine: string; readonly device: string; readonly holder: string }
 export type Segment = Pick<RecordHeader, 'device' | 'checkout' | 'path'> & { readonly offset: number; readonly size: number }
@@ -209,7 +209,7 @@ export async function agentsOf(
     known?.indexes ?? indexesOf(capture.relay, devices.keys()),
     ownIndex(capture),
     known?.holders ?? capture.holders.current(),
-    known?.shared ?? sharedOf(capture.relay),
+    known?.shared ?? capture.marks.shared(),
     known?.windows ?? capture.relay.read([windowsKeyOf(capture.device.id)]).then(([answer]) => windowsIn(answer)),
   ])
   const found = await listSessions(capture, { devices, indexes: new Map([...indexes, [capture.device.id, own]]), holders })

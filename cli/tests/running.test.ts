@@ -3,7 +3,7 @@ import { test } from './test.ts'
 import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { memoryRelay } from './memory.ts'
-import { cmodServeOf, hookOn, LAPTOP, logOf, machineFor, problemsOn, serveOn, SESSION, spawnForTest, watchList, withCmod } from './program.ts'
+import { cmodServeOf, LAPTOP, logOf, machineFor, postTo, problemsOn, serveOn, SESSION, spawnForTest, watchList, withCmod } from './program.ts'
 import { whenTestEnds } from './test.ts'
 
 const CHANGES = 20
@@ -67,7 +67,7 @@ test("the hooks a running session posts read nothing from cmod while anyhost hea
   const listed = lists().length
   const read = cmod.reads.length
 
-  for (const event of ['turnStart', 'asked', 'turnEnd', 'renamed']) await hookOn(socket, event, cwd)
+  for (const event of ['turnStart', 'asked', 'turnEnd', 'renamed']) await postTo(socket, '/sessions/changed', { session: SESSION, folder: cwd, event, at: new Date().toISOString() })
 
   expect(lists().slice(listed)).toEqual([])
   expect(cmod.reads.slice(read)).toEqual([])

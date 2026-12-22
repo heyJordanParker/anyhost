@@ -9,7 +9,7 @@ import { devicesOf, type Device, type MachineRoots } from '../src/device.ts'
 import { restore } from '../src/resume.ts'
 import { agentsOf, downloadJournal, listSessions, parentsOf, type Agent } from '../src/sessions.ts'
 import type { AgentStatus } from '../../relay/protocol.ts'
-import { organize, pin, settle, sharedOf, snooze, type Organize, type Shared } from '../src/shared.ts'
+import { organize, pin, settle, snooze, type Organize, type Shared } from '../src/shared.ts'
 import { copyT3Marks } from '../src/t3.ts'
 import { SUMMARY_RULES } from '../src/transcript.ts'
 import { test } from './test.ts'
@@ -101,7 +101,7 @@ async function listedWith(sessions: readonly { readonly lastActivity: string; re
   const { capture } = captureOn(mac, relay)
   const entry = { tool: 'claude', title: '', firstPrompt: 'Plan the trip', cwd: '/work', repo: '', repoFolder: '', entrypoint: 'cli', size: 10, lastPromptAt: '', source: '' }
   await relay.objects.put(`sessions/${mac.id}/index.json`, new TextEncoder().encode(JSON.stringify(sessions.map((session, at) => ({ ...entry, id: idOf(at + 1), ...session })))))
-  await relay.objects.put('shared.json', new TextEncoder().encode(JSON.stringify(shared)))
+  await capture.marks.change((marks) => ({ ...marks, ...shared }))
   const listed = await agentsOf(capture, { ...NOTHING_SHOWN, statuses }, undefined, new Map(), undefined, NOW)
   const byId = (field: 'state' | 'stateSince' | 'isAsking' | 'snoozedUntil') => sessions.map((_, at) => listed.agents.find(({ id }) => id === idOf(at + 1))?.[field])
   return { capture, relay, listed, byId }
@@ -168,11 +168,11 @@ test('a pin clears a settle and a snooze, and a settle clears a pin and a snooze
   const session = idOf(1)
   const stateOf = (shared: Shared) => ({ pinned: shared.pinned[session] !== undefined, settled: shared.settled[session]?.settled, snoozed: shared.snoozed[session] !== undefined })
 
-  await pin(capture.relay, session, true)
-  const pinnedAndSnoozed = stateOf(await snooze(capture.relay, session, hoursAgo(-24)))
-  const settled = stateOf(await settle(capture.relay, session, true))
-  await snooze(capture.relay, session, hoursAgo(-24))
-  const pinned = stateOf(await pin(capture.relay, session, true))
+  await pin(capture.marks, session, true)
+  const pinnedAndSnoozed = stateOf(await snooze(capture.marks, session, hoursAgo(-24)))
+  const settled = stateOf(await settle(capture.marks, session, true))
+  await snooze(capture.marks, session, hoursAgo(-24))
+  const pinned = stateOf(await pin(capture.marks, session, true))
 
   expect(pinnedAndSnoozed).toEqual({ pinned: true, settled: false, snoozed: true })
   expect(settled).toEqual({ pinned: false, settled: true, snoozed: false })
@@ -627,7 +627,7 @@ test("T3 Code's database in WAL mode reads while T3 Code is closed and left no -
   rmSync(`${t3}-shm`, { force: true })
   rmSync(`${t3}-wal`, { force: true })
 
-  await copyT3Marks(capture.relay, capture.db, t3)
+  await copyT3Marks(capture.marks, capture.db, t3)
 
   expect(existsSync(`${t3}-shm`)).toBe(false)
   expect((await agentsOf(capture)).agents.find(({ id }) => id === settledThere)?.state).toBe('settled')
@@ -642,36 +642,36 @@ test('a session follows the first rule that matches it, a rule you define before
     { ...entry, id: 'bbbbbbbb-0000-0000-0000-000000000002', isHeadless: true },
     { ...entry, id: 'cccccccc-0000-0000-0000-000000000003', isHeadless: true, metadata: { nightly: { team: 'nightly' } } },
   ])))
-  await organize(capture.relay, mac.id, [{ op: 'defineRules', rules: [{ name: 'Nightly', match: { metadata: { nightly: { team: 'nightly' } } }, list: 'hidden', open: 'peek', notify: false }] }])
+  await organize(capture.relay, capture.marks, mac.id, [{ op: 'defineRules', rules: [{ name: 'Nightly', match: { metadata: { nightly: { team: 'nightly' } } }, list: 'hidden', open: 'peek', notify: false }] }])
 
   const { agents } = await agentsOf(capture)
 
   expect(Object.fromEntries(agents.map(({ id, rule }) => [id.slice(0, 8), rule.name]))).toEqual({ aaaaaaaa: 'Agents', bbbbbbbb: 'Background', cccccccc: 'Nightly' })
-  await expect(organize(capture.relay, mac.id, [{ op: 'defineRules', rules: [{ name: 'Odd', match: {}, list: 'sideways' as 'inbox', open: 'tab', notify: true }] }])).rejects.toThrow('A rule lists a session in inbox, background or hidden, and opens it as a tab or a peek.')
+  await expect(organize(capture.relay, capture.marks, mac.id, [{ op: 'defineRules', rules: [{ name: 'Odd', match: {}, list: 'sideways' as 'inbox', open: 'tab', notify: true }] }])).rejects.toThrow('A rule lists a session in inbox, background or hidden, and opens it as a tab or a peek.')
 })
 
 test('a change of an op the program does not know, as an older pane sends, is refused and leaves shared.json as it was', async () => {
   const relay = await memoryRelay()
   const { capture } = captureOn(mac, relay)
-  await organize(capture.relay, mac.id, [{ op: 'defineTag', id: 'bug', name: 'Bug', color: 'red' }])
+  await organize(capture.relay, capture.marks, mac.id, [{ op: 'defineTag', id: 'bug', name: 'Bug', color: 'red' }])
 
-  const refused = organize(capture.relay, mac.id, [{ op: 'labelSession', session: SESSION, labels: { bug: '' } } as unknown as Organize])
+  const refused = organize(capture.relay, capture.marks, mac.id, [{ op: 'labelSession', session: SESSION, labels: { bug: '' } } as unknown as Organize])
 
   await expect(refused).rejects.toThrow('anyhost changes nothing, as it knows no change called labelSession.')
-  expect((await sharedOf(capture.relay)).tags).toEqual({ bug: { name: 'Bug', color: 'red' } })
+  expect(capture.marks.shared().tags).toEqual({ bug: { name: 'Bug', color: 'red' } })
 })
 
 test('a new pin lists on top of the pins you ordered, and a pin dropped above it lands at the very top', async () => {
   const relay = await memoryRelay()
   const { capture } = captureOn(mac, relay)
   const [dent, cmod, jarvis] = ['aaaaaaaa-0000-0000-0000-000000000001', 'bbbbbbbb-0000-0000-0000-000000000002', 'cccccccc-0000-0000-0000-000000000003']
-  await pin(capture.relay, dent, true)
-  await pin(capture.relay, cmod, true)
-  await organize(capture.relay, mac.id, [{ op: 'movePins', sessions: [dent, cmod], before: null }])
-  await pin(capture.relay, jarvis, true)
+  await pin(capture.marks, dent, true)
+  await pin(capture.marks, cmod, true)
+  await organize(capture.relay, capture.marks, mac.id, [{ op: 'movePins', sessions: [dent, cmod], before: null }])
+  await pin(capture.marks, jarvis, true)
   const pinned = (await agentsOf(capture)).pinOrder
 
-  await organize(capture.relay, mac.id, [{ op: 'movePins', sessions: [cmod], before: jarvis }])
+  await organize(capture.relay, capture.marks, mac.id, [{ op: 'movePins', sessions: [cmod], before: jarvis }])
 
   expect([pinned, (await agentsOf(capture)).pinOrder]).toEqual([
     [jarvis, dent, cmod],
