@@ -10,9 +10,6 @@ recall: project
 history: linear
 ---
 
-### Start every turn from `cmod board inbox --unread`
-Answer each item in its thread, then mark it read with `cmod board inbox mark <id>`.
-
 # Facts
 
 - anyhost has no builder, so you build each thread yourself.
