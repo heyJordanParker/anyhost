@@ -584,10 +584,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     (session, error) => problems.set(`upload ${session}`, error),
     () => relay.state.is === 'connected',
   )
-  const snapshots = keepSnapshots({ relay, device, db, problems, holders: () => capture.holders.known() })
+  const snapshots = keepSnapshots({ relay, device, db, problems, holders: () => capture.holders.known(), dataFolders: () => capture.dataFolders })
   const fileChanged = (session: string, tool: Tool, path: string): void => {
     queue.add(session, tool, path)
-    if (tool === 'claude') snapshots.changed(session, path)
+    snapshots.changed(session, path)
   }
   let isTidied = false
   relay.on('welcome', () => {

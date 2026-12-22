@@ -1,9 +1,10 @@
 import { expect } from 'bun:test'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { openBackup } from '../src/backup.ts'
+import { openBackup, type Backup } from '../src/backup.ts'
+import { openDatabase } from '../src/capture.ts'
 import { memoryRelay, until, welcomed, type MemoryRelay } from './memory.ts'
-import { HOST, LAPTOP, machineFor, OTHER_SESSION, PASS_MS, roots, serveOn, SESSION, spawnForTest, temporaryFolder } from './program.ts'
+import { dataFolderOn, HOST, LAPTOP, machineFor, OTHER_SESSION, PASS_MS, roots, serveOn, SESSION, spawnForTest, temporaryFolder } from './program.ts'
 import { test, whenTestEnds } from './test.ts'
 
 const backupOn = async (relay: MemoryRelay, device: typeof HOST) => {
@@ -19,6 +20,18 @@ const exportOf = (text: string): readonly string[] => {
   const path = join(temporaryFolder(), 'export')
   writeFileSync(path, text)
   return ['cat', path]
+}
+
+const timesOf = async (backup: Backup, session: string): Promise<string[]> => {
+  const child = spawnForTest([backup.program, 'snapshots', '--json', '--tag', `session=${session}`, '--insecure-no-password', '--no-lock'], { env: { ...process.env, ...backup.env } })
+  return (JSON.parse((await new Response(child.stdout).text()) || '[]') as { readonly time: string }[]).map(({ time }) => time).sort()
+}
+
+const withRestic = (env: Record<string, string>): Record<string, string> => {
+  const folder = join(env['XDG_DATA_HOME'] ?? '', 'anyhost')
+  mkdirSync(folder, { recursive: true })
+  symlinkSync(Bun.which('restic') ?? 'restic', join(folder, 'restic'))
+  return { ...env, ANYHOST_BACKUP_MS: PASS_MS, ANYHOST_SNAPSHOT_MS: PASS_MS }
 }
 
 test('a session snapshotted on one machine restores its newest snapshot on another, byte for byte, and R2 holds it only under backup/', async () => {
@@ -69,26 +82,19 @@ test('two machines that snapshot into an empty bucket at once share one reposito
 test('forget keeps a snapshot a day for the days it is given, counted from the newest, and always the newest', async () => {
   const relay = await memoryRelay()
   const { backup } = await backupOn(relay, HOST)
-  const snapshotAt = async (session: string, time: string): Promise<void> => {
-    const child = spawnForTest([backup.program, 'backup', '--quiet', '--insecure-no-password', '--tag', `session=${session}`, '--time', time, '--stdin-filename', session, '--stdin'], { env: { ...process.env, ...backup.env }, stdin: Buffer.from(time) })
-    if ((await child.exited) !== 0) throw new Error(await new Response(child.stderr).text())
-  }
   await backup.snapshot(OTHER_SESSION, exportOf('Fix the login\n'))
-  for (const time of ['2026-11-01 09:00:00', '2026-11-08 09:00:00', '2026-11-10 09:00:00', '2026-11-10 17:00:00', '2026-11-14 09:00:00']) await snapshotAt(SESSION, time)
+  for (const time of ['2026-11-01 09:00:00', '2026-11-08 09:00:00', '2026-11-10 09:00:00', '2026-11-10 17:00:00', '2026-11-14 09:00:00']) await backup.snapshot(SESSION, exportOf(time), Date.parse(`${time}Z`))
 
-  await backup.forget('7d')
+  await backup.forget([SESSION, OTHER_SESSION], '7d')
 
-  const child = spawnForTest([backup.program, 'snapshots', '--json', '--insecure-no-password'], { env: { ...process.env, ...backup.env } })
-  const kept = (JSON.parse(await new Response(child.stdout).text()) as { readonly time: string; readonly tags: readonly string[] }[]).filter(({ tags }) => tags.includes(`session=${SESSION}`))
-  expect(kept.map(({ time }) => time.slice(0, 13)).sort()).toEqual(['2026-11-08T09', '2026-11-10T17', '2026-11-14T09'])
+  const kept = await timesOf(backup, SESSION)
+  expect(kept.map((time) => time.slice(0, 13))).toEqual(['2026-11-08T09', '2026-11-10T17', '2026-11-14T09'])
   expect(await backup.restore(OTHER_SESSION, join(temporaryFolder(), 'other'))).toBe(true)
 }, 60_000)
 
 test('the program snapshots a session as it changes, and again once it changed and the interval passed', async () => {
   const relay = await memoryRelay()
   const host = await machineFor(relay, HOST)
-  mkdirSync(join(host.env['XDG_DATA_HOME'] ?? '', 'anyhost'), { recursive: true })
-  symlinkSync(Bun.which('restic') ?? 'restic', join(host.env['XDG_DATA_HOME'] ?? '', 'anyhost', 'restic'))
   const laptop = await backupOn(relay, LAPTOP)
   const transcript = join(host.env['HOME'] ?? '', '.claude', 'projects', '-work', `${SESSION}.jsonl`)
   const line = (text: string): string => `{"type":"user","message":{"role":"user","content":"${text}"},"sessionId":"${SESSION}"}\n`
@@ -97,10 +103,44 @@ test('the program snapshots a session as it changes, and again once it changed a
   const restored = join(laptop.folder, 'restored')
   const holds = async (text: string): Promise<boolean> => (await laptop.backup.restore(SESSION, restored)) && readFileSync(restored, 'utf8').includes(text)
 
-  await serveOn({ ...host.env, ANYHOST_BACKUP_MS: PASS_MS, ANYHOST_SNAPSHOT_MS: PASS_MS })
+  await serveOn(withRestic(host.env))
   await until(() => holds('Plan the trip'), 'the first snapshot', 60_000)
   appendFileSync(transcript, line('Book the train'))
   await until(() => holds('Book the train'), 'the next snapshot', 60_000)
 
   expect(readFileSync(restored, 'utf8')).toBe(readFileSync(transcript, 'utf8'))
+}, 120_000)
+
+test("the program forgets a session's snapshots past its own backup.keep, and any other session's past 30 days", async () => {
+  const relay = await memoryRelay()
+  const host = await machineFor(relay, HOST)
+  const { backup } = await backupOn(relay, LAPTOP)
+  const daysAgo = (days: number): number => Date.now() - days * 86_400_000
+  for (const session of [SESSION, OTHER_SESSION]) for (const days of [40, 10, 1]) await backup.snapshot(session, exportOf(`${days} days ago`), daysAgo(days))
+  const db = openDatabase(join(host.env['XDG_STATE_HOME'] ?? '', 'anyhost'))
+  db.query("insert into sessions (id, tool, metadata) values (?, 'claude', ?), (?, 'claude', '')").run(SESSION, JSON.stringify({ metadata: { anyhost: { backup: { keep: '7d' } } } }), OTHER_SESSION)
+  db.close()
+
+  await serveOn(withRestic(host.env))
+  await until(async () => (await timesOf(backup, OTHER_SESSION)).length === 2 && (await timesOf(backup, SESSION)).length === 1, 'the forget', 60_000)
+
+  const daysOf = async (session: string): Promise<number[]> => (await timesOf(backup, session)).map((time) => Math.round((Date.now() - Date.parse(time)) / 86_400_000))
+  expect(await daysOf(SESSION)).toEqual([1])
+  expect(await daysOf(OTHER_SESSION)).toEqual([10, 1])
+}, 120_000)
+
+test("the program snapshots each mod's data folder with its files", async () => {
+  const relay = await memoryRelay()
+  const host = await machineFor(relay, HOST)
+  const { backup, folder } = await backupOn(relay, LAPTOP)
+  const data = dataFolderOn(host, 'dent')
+  mkdirSync(data)
+  writeFileSync(join(data, 'settings.json'), '{"theme":"dark"}')
+
+  await serveOn(withRestic(host.env))
+  await until(async () => (await backup.newest()).has(`dent@${HOST.id}`), "the snapshot of the mod's data", 60_000)
+
+  const restored = join(folder, 'restored')
+  await spawnForTest([backup.program, 'restore', 'latest', '--tag', `session=dent@${HOST.id}`, '--target', restored, '--insecure-no-password', '--quiet'], { env: { ...process.env, ...backup.env } }).exited
+  expect(readFileSync(join(restored, 'settings.json'), 'utf8')).toBe('{"theme":"dark"}')
 }, 120_000)

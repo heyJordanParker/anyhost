@@ -6,6 +6,8 @@ import type { Relay } from './relay.ts'
 export const BACKUP = 'backup/'
 const LIST_TYPE = 'application/vnd.x.restic.rest.v2'
 const LARGEST_PACK_BYTES = 256 * 2 ** 20
+const SNAPSHOT_DEADLINE_MS = 30 * 60_000
+const LOCK_WAIT = '10m'
 const NO_REPOSITORY = 10
 const NO_SNAPSHOT = 1
 
@@ -13,9 +15,11 @@ export type Backup = {
   readonly program: string
   readonly env: Readonly<Record<string, string>>
   snapshot(session: string, command: readonly string[], at?: number): Promise<void>
+  snapshotFolder(session: string, folder: string, at?: number): Promise<void>
   newest(): Promise<Map<string, number>>
   restore(session: string, path: string): Promise<boolean>
-  forget(keep: string): Promise<void>
+  forget(sessions: readonly string[], keep: string): Promise<void>
+  prune(): Promise<void>
   close(): void
 }
 
@@ -93,18 +97,20 @@ export function openBackup({ relay, device, folder, program }: { readonly relay:
   })
   const env = { RESTIC_REPOSITORY: `rest:http+unix://${socket}:/`, RESTIC_CACHE_DIR: join(folder, 'restic'), TZ: 'UTC' }
 
-  const run = async ([command = '', ...args]: readonly string[], files: { readonly stdout?: string } = {}): Promise<Ran> => {
-    const child = Bun.spawn([program, command, '--quiet', '--insecure-no-password', ...args], {
+  const run = async ([command = '', ...args]: readonly string[], options: { readonly stdout?: string; readonly cwd?: string; readonly timeout?: number } = {}): Promise<Ran> => {
+    const child = Bun.spawn([program, command, '--quiet', '--insecure-no-password', '--retry-lock', LOCK_WAIT, ...args], {
       env: { ...process.env, ...env },
       stdin: 'ignore',
-      stdout: files.stdout === undefined ? 'ignore' : Bun.file(files.stdout),
+      stdout: options.stdout === undefined ? 'ignore' : Bun.file(options.stdout),
+      ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+      ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
       stderr: 'pipe',
     })
     const [error, code] = await Promise.all([new Response(child.stderr).text(), child.exited])
     return { code, error: error.trim() }
   }
-  const succeed = async (args: readonly string[]): Promise<void> => {
-    const { code, error } = await run(args)
+  const succeed = async (args: readonly string[], options?: { readonly cwd?: string; readonly timeout?: number }): Promise<void> => {
+    const { code, error } = await run(args, options)
     if (code !== 0) throw new Error(`restic ${args[0]} failed with ${code}: ${error}`)
   }
   const hasRepository = async (): Promise<boolean> => {
@@ -124,13 +130,16 @@ export function openBackup({ relay, device, folder, program }: { readonly relay:
       throw error
     }))
 
+  const take = async (session: string, source: readonly string[], at?: number, cwd?: string): Promise<void> => {
+    await repository()
+    await succeed(['backup', '--host', device.id, '--tag', tagOf(session), ...(at === undefined ? [] : ['--time', timeOf(at)]), ...source], { timeout: SNAPSHOT_DEADLINE_MS, ...(cwd === undefined ? {} : { cwd }) })
+  }
+
   return {
     program,
     env,
-    async snapshot(session, command, at) {
-      await repository()
-      await succeed(['backup', '--host', device.id, '--tag', tagOf(session), ...(at === undefined ? [] : ['--time', timeOf(at)]), '--stdin-filename', session, '--stdin-from-command', '--', ...command])
-    },
+    snapshot: (session, command, at) => take(session, ['--stdin-filename', session, '--stdin-from-command', '--', ...command], at),
+    snapshotFolder: (session, path, at) => take(session, ['.'], at, path),
     async newest() {
       await repository()
       const path = join(folder, 'snapshots.json')
@@ -148,9 +157,14 @@ export function openBackup({ relay, device, folder, program }: { readonly relay:
       if (code === NO_SNAPSHOT && error.includes('no snapshot found')) return false
       throw new Error(`restic dump of ${session} failed with ${code}: ${error}`)
     },
-    async forget(keep) {
+    async forget(sessions, keep) {
       await repository()
-      await succeed(['forget', '--group-by', 'tags', '--keep-last', '1', '--keep-within-hourly', '24h', '--keep-within-daily', keep, '--prune'])
+      await succeed(['unlock'])
+      await succeed(['forget', ...sessions.flatMap((session) => ['--tag', tagOf(session)]), '--group-by', 'tags', '--keep-last', '1', '--keep-within-hourly', '24h', '--keep-within-daily', keep])
+    },
+    async prune() {
+      await repository()
+      await succeed(['prune'])
     },
     close() {
       void server.stop(true)
