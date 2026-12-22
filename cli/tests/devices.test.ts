@@ -1,9 +1,9 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
-import { memoryRelay } from './memory.ts'
+import { memoryRelay, until } from './memory.ts'
 import { cmodServeOf, freePort, LAPTOP, machineFor, serveOn, tailnetOf, withCmod, WORKER } from './program.ts'
 
-type Machine = { readonly id: string; readonly name: string }
+type Machine = { readonly id: string; readonly name: string; readonly isOnline?: boolean }
 
 function devicesOn(machine: { readonly env: Record<string, string> }) {
   const { heard, once, provides, listen, call } = cmodServeOf(machine)
@@ -67,20 +67,24 @@ test("cmod/Devices lists each other machine whose relay link is up, carries cmod
   await expect(here.send(LAPTOP.id, messages[0])).rejects.toThrow(/^(anyhost-a is still connecting to its relay\.|The relay at http:\/\/127\.0\.0\.1:\d+ .*)$/)
 }, 60_000)
 
-test("cmod/Devices lists a machine of the same tailnet linked directly, and carries cmod serve's messages to it while neither machine reaches the relay", async () => {
+test("cmod/Devices lists a machine of the same tailnet linked directly, and carries cmod serve's messages to it while neither machine reaches the relay, and says what Tailscale says of it: on, off, or nothing", async () => {
   const relay = await memoryRelay()
   const [worker, laptop] = [await machineFor(relay, WORKER), await machineFor(relay, LAPTOP)]
-  tailnetOf([
+  const tailnet = [
     { folder: worker.folder, port: freePort() },
     { folder: laptop.folder, port: freePort() },
-  ])
+  ]
+  tailnetOf(tailnet)
   relay.disconnect(WORKER.id)
   relay.disconnect(LAPTOP.id)
   const [here, there] = [devicesOn(worker), devicesOn(laptop)]
   const [workerServe, laptopServe] = await Promise.all([serveOn(withCmod(worker.env)), serveOn(withCmod(laptop.env))])
   await Promise.all([here.provides(), there.provides()])
   await Promise.all([here.listen('Change'), here.listen('Message'), there.listen('Change'), there.listen('Message')])
-  await Promise.all([here.listing([laptopMachine]), there.listing([workerMachine])])
+  await Promise.all([
+    until(async () => Bun.deepEquals(await here.devices(), [{ ...laptopMachine, isOnline: true }]), 'the worker listing the laptop'),
+    until(async () => Bun.deepEquals(await there.devices(), [{ ...workerMachine, isOnline: true }]), 'the laptop listing the worker'),
+  ])
   expect([workerServe.logged(), laptopServe.logged()].join('')).not.toContain('could not read the tailnet')
 
   const messages = [
@@ -90,4 +94,9 @@ test("cmod/Devices lists a machine of the same tailnet linked directly, and carr
   for (const message of messages) await here.send(LAPTOP.id, message)
   await there.messages(messages.length)
   expect(there.heard.filter(({ event }) => event === 'Message')).toEqual(messages.map((message) => ({ event: 'Message', payload: { device: WORKER.id, message } })))
+
+  tailnetOf(tailnet.map((machine) => ({ ...machine, isOnline: machine.folder !== laptop.folder })))
+  expect(await here.devices()).toEqual([{ ...laptopMachine, isOnline: false }])
+  tailnetOf(tailnet.slice(0, 1))
+  expect(await here.devices()).toEqual([laptopMachine])
 }, 60_000)

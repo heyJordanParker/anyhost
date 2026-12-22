@@ -24,8 +24,9 @@ const PROMPT_LINE = /^[\s│]*[❯›>](\s|$)/
 const PASTED = /\[Pasted (text #\d+|Content \d+ chars)/
 const LIST_MS = 5000
 
+type Ended = { readonly promise: Promise<void>; readonly resolve: () => void }
 type MoveStep = 'waiting' | 'uploading' | 'moving' | 'moved' | 'failed'
-export type Moving = { readonly session: string; readonly to: string; readonly wanted: string; step: MoveStep; line: string; readonly keeping: AbortController; handedAt: number }
+export type Moving = { readonly session: string; readonly to: string; readonly wanted: string; step: MoveStep; line: string; readonly keeping: AbortController; readonly ended: Ended; readonly isHeldHere: boolean; handedAt: number }
 export type MoveHere = {
   readonly moves: Map<string, Moving>
   readonly placing: Map<string, Promise<void>>
@@ -220,22 +221,46 @@ export async function move(capture: Capture, asked: string, machine: string, her
   const [session, ...more] = held.length === 0 && isWhole ? [asked] : held
   if (session === undefined) throw new Error(`${device.name} holds no session ${asked}. anyhost list shows every session.`)
   if (more.length > 0) throw new Error(`${held.length} sessions' ids begin with ${asked}. Give more of it.`)
-  const { holder = '', tool = 'claude' } = journalOf(db, session) ?? {}
-  if (holder !== '') throw new Error(`This session continues on ${holder}.`)
+  const { tool = 'claude' } = journalOf(db, session) ?? {}
   if (tool !== 'claude') throw new Error(`anyhost moves Claude Code sessions, and ${session.slice(0, 8)} is a mod history.`)
-  const target = await otherMachine(relay, device, machine, 'The session runs here already.')
   const running = here.moves.get(session)
   if (running !== undefined && !isFinal(running)) throw new Error(`This session is moving to ${running.to} already.`)
+  const holder = (await claimsOf(relay, session)).get(session)
+  if (holder !== undefined && holder.id !== device.id) return await moveElsewhere(capture, session, holder, machine, here)
+  const target = await otherMachine(relay, device, machine, 'The session runs here already.')
   if (!target.connected) throw new Error(`${machine} is offline, so the session keeps running here.`)
   await want(relay, session, target.id, { spec: { kind: 'move' } })
   return await drainTo(capture, session, target, here)
+}
+
+async function moveElsewhere(capture: Capture, session: string, holder: DeviceRef, machine: string, here: MoveHere): Promise<Moving> {
+  const { relay } = capture
+  const id = session.slice(0, 8)
+  const devices = await devicesOf(relay)
+  const target = [...devices.values()].find(({ name, removedAt }) => name === machine && removedAt === undefined)
+  if (target === undefined) throw new Error(`No machine joined to your relay is named ${machine}. anyhost machines lists them.`)
+  if (target.id === holder.id) throw new Error(`The session runs on ${holder.name} already.`)
+  if (!target.connected && target.id !== capture.device.id) throw new Error(`${machine} is offline, so the session stays on ${holder.name}.`)
+  const moving = newMoving(session, target, false)
+  here.moves.set(session, moving)
+  if (devices.get(holder.id)?.connected === true) sayOn(moving, 'waiting', `${holder.name} hands ${id} to ${target.name} once its turn ends.`)
+  else sayOn(moving, 'moving', `${holder.name} is offline, so ${target.name} continues ${id} from its last backup.`)
+  void untilPlaced(capture, session, target, here, { kind: 'move' }).then(
+    (placement) => {
+      if (placement === undefined) return sayOn(moving, 'failed', `${target.name} went offline before it took ${id}, so the session stays on ${holder.name}.`)
+      if (placement.device === target.id) return sayOn(moving, 'moved', `${target.name} runs ${id}.`)
+      sayOn(moving, 'failed', placement.error === undefined ? `The move of ${id} to ${target.name} was called off, so it stays on ${holder.name}.` : `${target.name} could not take the session: ${reasonOf(placement.error)}. It stays on ${holder.name}.`)
+    },
+    (error: unknown) => sayOn(moving, 'failed', `anyhost could not move the session to ${target.name}: ${reasonOf(error)}. It stays on ${holder.name}.`),
+  )
+  return moving
 }
 
 export async function keepHere(capture: Capture, session: string, here: MoveHere): Promise<boolean> {
   const moving = here.moves.get(session)
   if (moving === undefined || isFinal(moving)) return false
   moving.keeping.abort()
-  await want(capture.relay, session, capture.device.id)
+  await want(capture.relay, session, moving.isHeldHere ? capture.device.id : '')
   return true
 }
 
@@ -248,8 +273,13 @@ async function resumedHere(capture: Capture, session: string, here: MoveHere, li
   )
 }
 
+const newMoving = (session: string, target: DeviceRef, isHeldHere: boolean): Moving => ({ session, to: target.name, wanted: target.id, step: 'waiting', line: '', keeping: new AbortController(), ended: Promise.withResolvers<void>(), isHeldHere, handedAt: 0 })
+
 const sayOn = (moving: Moving | undefined, step: MoveStep, line: string): void => {
-  if (moving !== undefined) Object.assign(moving, { step, line })
+  if (moving !== undefined) {
+    Object.assign(moving, { step, line })
+    if (isFinal(moving)) moving.ended.resolve()
+  }
   console.error(`${stamp()} ${line}`)
 }
 
@@ -258,7 +288,7 @@ async function drainTo(capture: Capture, session: string, target: DeviceRef, her
   if (draining !== undefined && !isFinal(draining)) return draining
   const { relay } = capture
   const id = session.slice(0, 8)
-  const moving: Moving = { session, to: target.name, wanted: target.id, step: 'waiting', line: '', keeping: new AbortController(), handedAt: 0 }
+  const moving = newMoving(session, target, true)
   here.moves.set(session, moving)
   const say = (step: MoveStep, line: string): void => sayOn(moving, step, line)
   const { signal } = moving.keeping
@@ -400,7 +430,7 @@ async function takeSession(capture: Capture, session: string, here: MoveHere): P
 }
 
 export async function startNew(capture: Capture, machine: string, cwd: string, prompt: string, here: MoveHere, task?: Task, session: string = crypto.randomUUID()): Promise<string> {
-  const { relay, device, holders } = capture
+  const { relay, device } = capture
   if (machine === '' || machine === device.name) return await startIn(capture, cwd, prompt, task, session)
   const target = await otherMachine(relay, device, machine, 'Run claude here.')
   if (!target.connected) throw new Error(`${machine} is offline, so no session starts there.`)
@@ -409,24 +439,34 @@ export async function startNew(capture: Capture, machine: string, cwd: string, p
   const branch = place === undefined || found?.isGuarded === true ? '' : (await run(['git', '-C', cwd, 'branch', '--show-current'])).trim()
   const where = place === undefined ? { repo: '', folder: cwd } : { repo: place.repo, repoUrl: place.repoUrl, folder: place.repoFolder }
   const spec: StartSpec = { kind: 'start', from: { id: device.id, name: device.name }, ...where, branch, prompt, ...(task === undefined ? {} : { task }) }
-  return await new Promise<string>((resolve, reject) => {
+  const placement = await untilPlaced(capture, session, target, here, spec)
+  if (placement === undefined) throw new Error(`${machine} went offline before it answered. anyhost list shows whether a session started there.`)
+  if (placement.error !== undefined) throw new Error(`${machine} could not start a session: ${reasonOf(placement.error)}.`)
+  if (placement.device !== target.id) throw new Error(`The start of a session on ${machine} was called off.`)
+  return session
+}
+
+async function untilPlaced(capture: Capture, session: string, target: DeviceRef, here: MoveHere, spec: Spec): Promise<Placement | undefined> {
+  const { relay, device, holders } = capture
+  return await new Promise<Placement | undefined>((resolve, reject) => {
+    let isWanted = false
     const stop = (): void => {
       here.placed.delete(placed)
       clearInterval(watching)
     }
     const placed = (changed: string): void => {
+      if (changed !== session) return
       const now = holders.placementOf(changed)
-      if (changed !== session || now.wanted !== '') return
+      if (now.wanted !== '') isWanted = true
+      if (now.wanted !== '' || !isWanted) return
       stop()
-      if (now.error !== undefined) reject(new Error(`${machine} could not start a session: ${reasonOf(now.error)}.`))
-      else if (now.device === target.id) resolve(session)
-      else reject(new Error(`The start of a session on ${machine} was called off.`))
+      resolve(now)
     }
     const watching = setInterval(() => {
       void devicesOf(relay).then(async (devices) => {
-        if (devices.get(target.id)?.connected === true || !here.placed.has(placed)) return
+        if (target.id === device.id || devices.get(target.id)?.connected === true || !here.placed.has(placed)) return
         stop()
-        await want(relay, session, '', { if: target.id }).then(() => reject(new Error(`${machine} went offline before it answered. anyhost list shows whether a session started there.`)), reject)
+        await want(relay, session, '', { if: target.id }).then(() => resolve(undefined), reject)
       }, () => undefined)
     }, CONNECTED_MS)
     here.placed.add(placed)

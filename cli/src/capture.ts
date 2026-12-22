@@ -225,6 +225,7 @@ function makeTables(db: Database): void {
   db.run("create table if not exists relay_reads (key text primary key, status integer not null, etag text not null default '', bytes blob not null default x'')")
   db.run('create table if not exists kept_answers (name text primary key, json text not null)')
   db.run('create table if not exists key_values (store text not null, key text not null, value text not null, at integer not null, device text not null, removed integer not null default 0, pushed integer not null default 0, primary key (store, key))')
+  db.run('create table if not exists tailnet_nodes (device text primary key, address text not null)')
   db.run('insert into holders_changed (changed) select 0 where not exists (select 1 from holders_changed)')
   db.run('create table if not exists index_changed (changed integer not null)')
   db.run('insert into index_changed (changed) select 0 where not exists (select 1 from index_changed)')
@@ -606,6 +607,13 @@ export function framesOf(session: string, listed: readonly Listed[], batched: re
 export async function journalIn(relay: Relay, session: string): Promise<{ readonly listed: readonly Listed[]; readonly frames: Frame[]; readonly sealedEnd: number; readonly stale: string[] }> {
   const [listed, batched] = await Promise.all([relay.list(journalPrefix(session)), relay.runOne({ op: 'hot', session })])
   return { listed, ...framesOf(session, listed, batched.frames) }
+}
+
+export async function backupOf(relay: Relay, session: string): Promise<{ readonly takenAt: string } | null> {
+  if (relay.state.is !== 'connected') throw new Error('message' in relay.state ? relay.state.message : `anyhost connects to the relay at ${relay.url}.`)
+  const [listed, { frames }] = await Promise.all([relay.list(journalPrefix(session)), relay.runOne({ op: 'hot', session })])
+  const takenAt = Math.max(0, ...listed.map(({ uploaded = 0 }) => uploaded), ...frames.map(({ written }) => written))
+  return takenAt > 0 ? { takenAt: new Date(takenAt).toISOString() } : null
 }
 
 export const spoolOf = (db: Database, session: string): string => join(dirname(db.filename), 'spool', session)

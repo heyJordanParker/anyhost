@@ -629,9 +629,9 @@ export function freePort(): number {
   return port ?? 0
 }
 
-export function tailnetOf(machines: readonly { readonly folder: string; readonly port: number; readonly user?: number }[]): void {
+export function tailnetOf(machines: readonly { readonly folder: string; readonly port: number; readonly user?: number; readonly isOnline?: boolean }[]): void {
   for (const machine of machines) {
-    const peers = Object.fromEntries(machines.filter((other) => other !== machine).map((other, index) => [`peer-${index}`, { UserID: other.user ?? 1, Online: true, OS: 'linux', TailscaleIPs: [`127.0.0.1:${other.port}`] }]))
+    const peers = Object.fromEntries(machines.filter((other) => other !== machine).map((other, index) => [`peer-${index}`, { UserID: other.user ?? 1, Online: other.isOnline ?? true, OS: 'linux', TailscaleIPs: [`127.0.0.1:${other.port}`] }]))
     const status = JSON.stringify({ Self: { UserID: machine.user ?? 1, TailscaleIPs: [`127.0.0.1:${machine.port}`] }, Peer: peers })
     script(join(machine.folder, 'bin', 'tailscale'), `#!/bin/sh\ncase "$1" in\n  status) printf '%s' '${status}' ;;\n  whois) printf '%s' '{"UserProfile":{"ID":${machine.user ?? 1}}}' ;;\n  *) exit 1 ;;\nesac\n`)
   }

@@ -1,4 +1,5 @@
 import type { Server, ServerWebSocket } from 'bun'
+import type { Database } from 'bun:sqlite'
 import { run } from './claude.ts'
 import type { Device } from './device.ts'
 
@@ -6,6 +7,7 @@ export const NETWORK_PORT = Number(process.env['ANYHOST_NETWORK_PORT'] ?? 47_320
 const SCAN_MS = Number(process.env['ANYHOST_NETWORK_SCAN_MS'] ?? 60_000)
 const PING_MS = Number(process.env['ANYHOST_PING_MS'] ?? 10_000)
 const SILENT_MS = Number(process.env['ANYHOST_LIVE_MS'] ?? 30_000)
+const STATUS_MS = 2000
 const PATH = '/anyhost/link'
 
 type Frame = { readonly t: 'hello'; readonly device: Device } | { readonly t: 'cmod'; readonly message: unknown } | { readonly t: 'ping' }
@@ -23,6 +25,7 @@ type Link = {
 
 export type Network = {
   readonly devices: () => Device[]
+  readonly online: () => Promise<ReadonlyMap<string, boolean>>
   readonly send: (to: string, message: unknown) => boolean
   readonly scan: () => Promise<void>
   readonly stop: () => void
@@ -45,8 +48,9 @@ async function statusOf(program: string): Promise<Status> {
   return JSON.parse(await run([program, 'status', '--json'])) as Status
 }
 
-export async function startNetwork({ here, linked, dropped, heard, failed }: {
+export async function startNetwork({ here, db, linked, dropped, heard, failed }: {
   readonly here: Device
+  readonly db: Database
   readonly linked: (device: Device) => void
   readonly dropped: (device: Device) => void
   readonly heard: (device: Device, message: unknown) => void
@@ -60,11 +64,23 @@ export async function startNetwork({ here, linked, dropped, heard, failed }: {
   const links = new Set<Link>()
   const dialing = new Set<string>()
   let isStopped = false
+  let peers: NonNullable<Status['Peer']> = {}
+
+  const keepNodes = (): void => {
+    const addresses = new Set(Object.values(peers).flatMap(({ TailscaleIPs = [] }) => TailscaleIPs.map(hostOf)))
+    for (const { address, device } of links) if (device !== undefined && addresses.has(hostOf(address))) db.query('insert into tailnet_nodes (device, address) values (?, ?) on conflict (device) do update set address = excluded.address').run(device.id, hostOf(address))
+  }
+  const readPeers = async (): Promise<NonNullable<Status['Peer']>> => {
+    peers = (await statusOf(program)).Peer ?? {}
+    keepNodes()
+    return peers
+  }
 
   const current = (id: string): Link | undefined => [...links].find((link) => link.device?.id === id)
   const hello = (link: Link, device: Device): void => {
     const isLinked = current(device.id) !== undefined
     link.device = device
+    keepNodes()
     if (!isLinked) linked(device)
   }
   const receive = (link: Link, data: string | Buffer): void => {
@@ -127,8 +143,7 @@ export async function startNetwork({ here, linked, dropped, heard, failed }: {
   }
 
   const scan = async (): Promise<void> => {
-    const status = await statusOf(program)
-    for (const peer of Object.values(status.Peer ?? {})) {
+    for (const peer of Object.values(await readPeers())) {
       const address = ipv4Of(peer.TailscaleIPs)
       if (address === undefined || peer.Online !== true || peer.UserID !== self.UserID || (peer.OS !== 'linux' && peer.OS !== 'macOS')) continue
       dial(address)
@@ -147,6 +162,16 @@ export async function startNetwork({ here, linked, dropped, heard, failed }: {
 
   return {
     devices: () => [...links].flatMap((link) => (link.device !== undefined && current(link.device.id) === link ? [link.device] : [])),
+    online: async () => {
+      const now = await Promise.race([readPeers(), Bun.sleep(STATUS_MS).then(() => peers)]).catch((): typeof peers => ({}))
+      const nodes = db.query<{ device: string; address: string }, []>('select device, address from tailnet_nodes').all()
+      return new Map(
+        nodes.flatMap(({ device, address }) => {
+          const peer = Object.values(now).find(({ TailscaleIPs = [] }) => TailscaleIPs.map(hostOf).includes(address))
+          return peer === undefined ? [] : [[device, peer.Online === true] as const]
+        }),
+      )
+    },
     send: (to, message) => {
       const link = current(to)
       if (link === undefined) return false

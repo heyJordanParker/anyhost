@@ -7,6 +7,7 @@
 - A person can start a session on any of their machines.
 - A person can continue a session on any of their machines.
 - A person can move a session to another machine.
+- A person can move a session off a machine that is off, from its last backup in Cloudflare.
 - A person can fork a session.
 - A person can add a machine, and remove one.
 - A person can restore a session whose machine is gone.

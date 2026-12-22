@@ -9,7 +9,7 @@ import { provide, providers, type BoardTasks, type BoardThread, type BoardThread
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
 import { DeviceId } from '@cmodjs/core/ids.js'
 import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './activity.ts'
-import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordInstance, recordParent, recordPlace, unkeyedSessions, recordSource, type Repository, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Problems } from './capture.ts'
+import { backupOf, changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordInstance, recordParent, recordPlace, unkeyedSessions, recordSource, type Repository, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Problems } from './capture.ts'
 import { pausedSessions, resumeStops } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
 import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, type SessionChange, sessionFolders, endSession, listedInCmod, stateFolder, type Running, type SessionRead, type DataFolder, type Device } from './device.ts'
@@ -1765,6 +1765,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   relay.on('welcome', () => void releaseHeld().then(placeAll).catch(readFailed('the sessions to place')))
   void releaseHeld().then(placeAll).catch(readFailed('the sessions to place'))
+  relay.on('presence', ({ device: { id }, connected }) => {
+    if (connected) return
+    for (const [session, placement] of capture.holders.wanted()) if (placement.device === id && placement.wanted === device.id) place(session)
+  })
   resumeStops(capture, mover)
   void settle('fork starts', () => indexForkStarts(capture))
   const importRepositories = async (connection: Awaited<ReturnType<typeof connect>>, unkeyed: ReturnType<typeof unkeyedSessions>): Promise<void> => {
@@ -1796,7 +1800,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           const relayed = relay.connectedMachines().filter(({ id }) => !ids.has(id))
           const joined = relayed.length === 0 ? new Map<string, Device>() : await devicesOf(relay)
           const known = relayed.flatMap(({ id }) => joined.get(id) ?? [])
-          return [...direct, ...known].map(({ id, name, os, arch }) => ({ id, name, os: osOf(os), arch: archOf(arch), isReachable: true }))
+          const online = (await network?.online()) ?? new Map<string, boolean>()
+          return [...direct, ...known].map(({ id, name, os, arch }) => {
+            const isOnline = online.get(id)
+            return { id, name, os: osOf(os), arch: archOf(arch), isReachable: true, ...(isOnline === undefined ? {} : { isOnline }) }
+          })
         },
         send: (to: string, message: unknown) => {
           if (network?.send(to, message) === true) return
@@ -1805,6 +1813,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       })
       void startNetwork({
         here: device,
+        db: capture.db,
         linked: (linked) => devices.tell('Change', { device: linked.id }),
         dropped: (dropped) => devices.tell('Change', { device: dropped.id }),
         heard: (from, message) => devices.tell('Message', { device: from.id, message }),
@@ -1824,6 +1833,16 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         if (found === undefined) throw new Error(`No machine joined to your relay is named ${named}. anyhost/Machines machines() lists them.`)
         return found
       }
+      const sessionMoves = {
+        move: async (session: string, to: { readonly id: string; readonly name: string }) => {
+          const moving = await joinedOnly(async () => await move(capture, session, (await machineNamed(to.id)).name, mover))
+          await moving.ended.promise
+          if (moving.step === 'failed') throw new Error(moving.line)
+          return null
+        },
+        backup: async (session: string) => await backupOf(relay, session),
+      }
+      provide('cmod/Move', sessionMoves)
       const machinesProvided = provide('anyhost/Machines', {
         machines: () => joinedOnly(async () => (await machinesListed()).machines.map(({ id, name, os, arch, connected, seenAt }) => ({ id, name, os, arch, isReached: connected, seenAt, isHere: id === device.id }))),
         candidates: () => joinedOnly(async () => (await machinesNow()).candidates.map(({ target, os, online }) => ({ target, os, isOnline: online }))),
