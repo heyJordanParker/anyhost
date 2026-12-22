@@ -6,7 +6,7 @@ import { basename, dirname, join } from 'node:path'
 import type * as Protocol from '../../relay/protocol.ts'
 import { basesOf, checkoutOfEntry, continueJournal, isCodePart, journalIn, journalOf, linesOf, recordForkStarts, recordSource, recordSummary, saveFile, sha256, stopJournal, tailOf, workingFolderOf, writeIndex, type Capture, type FileState, type IndexedSession, type RecordHeader } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim } from './claims.ts'
-import { checkoutPlaced, cloneRemote, isUnfinishedCheckout, placeCheckout } from './code.ts'
+import { checkoutPlaced, cloneRemote, isCheckout, isUnfinishedCheckout, placeCheckout } from './code.ts'
 import { boardData, cmod, cmodPath, dataFolders, devicesOf, runningHere, type MachineRoots } from './device.ts'
 import { relocate, rewritesContent, type Roots } from './relocate.ts'
 import { downloadJournal, indexesOf, listSessions, titleOfPrompt, type ListedSession, type Replayed, type ReplayedFile } from './sessions.ts'
@@ -20,11 +20,15 @@ const VIEW_PIECE_BYTES = 4 * 2 ** 20
 
 const isFolder = (path: string): Promise<boolean> => stat(path).then((found) => found.isDirectory(), () => false)
 
-const knownCheckouts = (capture: Capture): string[] =>
-  capture.db
+async function realCheckouts(capture: Capture): Promise<string[]> {
+  const known = capture.db
     .query<{ cwd: string; repo_folder: string }, []>("select distinct cwd, repo_folder from sessions where repo != ''")
     .all()
     .map(({ cwd, repo_folder }) => (repo_folder === '' ? cwd : cwd.slice(0, -repo_folder.length - 1)))
+  const folders = [...new Set(known)]
+  const areReal = await Promise.all(folders.map(async (folder) => (await capture.repositoryOf({ folder }))?.isGuarded !== true && (await isCheckout(folder))))
+  return folders.filter((_, index) => areReal[index])
+}
 
 function sharedFolder(a: string, b: string): string {
   const [left, right] = [a.split('/'), b.split('/')]
@@ -32,10 +36,9 @@ function sharedFolder(a: string, b: string): string {
   return left.slice(0, same < 0 ? left.length : same).join('/') || '/'
 }
 
-function checkoutsOf(capture: Capture, chosen: string): string {
-  if (chosen !== '') return chosen
-  const shared = knownCheckouts(capture).map((root) => dirname(root)).reduce<string | undefined>((folder, parent) => (folder === undefined ? parent : sharedFolder(folder, parent)), undefined)
-  return shared === undefined || shared === '/' ? capture.roots.home : shared
+function checkoutsOf(real: readonly string[], home: string): string {
+  const shared = real.map((root) => dirname(root)).reduce<string | undefined>((folder, parent) => (folder === undefined ? parent : sharedFolder(folder, parent)), undefined)
+  return shared === undefined || shared === '/' ? home : shared
 }
 
 async function isCheckoutOf(capture: Capture, folder: string, repository: string): Promise<boolean> {
@@ -43,9 +46,9 @@ async function isCheckoutOf(capture: Capture, folder: string, repository: string
   return found?.isGuarded !== true && found?.root === folder && found.repository === repository
 }
 
-async function findCheckout(capture: Capture, repository: string, checkouts: string): Promise<string | undefined> {
+async function findCheckout(capture: Capture, repository: string, real: readonly string[], checkouts: string): Promise<string | undefined> {
   const names = (await isFolder(checkouts)) ? (await readdir(checkouts)).filter((name) => !isUnfinishedCheckout(name)) : []
-  for (const root of [...knownCheckouts(capture), ...names.map((name) => join(checkouts, name))]) if (await isCheckoutOf(capture, root, repository)) return root
+  for (const root of [...real, ...names.map((name) => join(checkouts, name))]) if (await isCheckoutOf(capture, root, repository)) return root
   return undefined
 }
 
@@ -73,8 +76,9 @@ export async function localFolder(capture: Capture, session: Pick<IndexedSession
   const { home } = capture.roots
   if (session.repo !== '' && ranHere !== '' && (await capture.repositoryOf({ folder: ranHere }))?.repository === session.repo) return ranHere
   if (session.repo !== '') {
-    const checkouts = checkoutsOf(capture, chosen)
-    return join((await findCheckout(capture, session.repo, checkouts)) ?? join(checkouts, basename(session.repo)), session.repoFolder)
+    const real = await realCheckouts(capture)
+    const checkouts = chosen === '' ? checkoutsOf(real, home) : chosen
+    return join((await findCheckout(capture, session.repo, real, checkouts)) ?? join(checkouts, basename(session.repo)), session.repoFolder)
   }
   if (session.cwd === '') return home
   return relocate(NOTHING, session.cwd, { ...writer, checkout: writer.home }, { ...capture.roots, checkout: home }).path

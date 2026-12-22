@@ -548,7 +548,7 @@ test('resume puts a repository this machine lacks beside the checkouts it has, o
   }
   const checkoutsOf = async (capture: Capture, named: Map<string, Repository>, checkouts: readonly (readonly [folder: string, repository: string, session: string])[]): Promise<void> => {
     for (const [folder, repository, id] of checkouts) {
-      mkdirSync(join(folder, '.git'), { recursive: true })
+      Bun.spawnSync(['git', 'init', '-q', folder])
       named.set(folder, keyOf(repository, folder))
       await recordSummary(capture, id, 'claude', [`{"type":"user","cwd":${JSON.stringify(folder)}}\n`], 1, new Date().toISOString())
     }

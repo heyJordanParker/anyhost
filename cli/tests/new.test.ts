@@ -2,6 +2,7 @@ import { expect } from 'bun:test'
 import { test } from './test.ts'
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { openDatabase } from '../src/capture.ts'
 import { memoryRelay, until } from './memory.ts'
 import { anyhostOn, cmodServeOf, holdClones, programRun, killMachine, LAPTOP, logOf, machineFor, runsOn, serveOn, spawnForTest, startedOn, tripOn, withCmod, WORKER, workerOn } from './program.ts'
 
@@ -122,4 +123,41 @@ test('two starts on a worker that still clones the repository each run once in t
   expect(runs.map(({ cwd }) => realpathSync(cwd))).toEqual([realpathSync(join(place, 'plans')), realpathSync(join(place, 'plans'))])
   expect(readFileSync(join(place, 'plans', 'route.md'), 'utf8')).toBe('Lisbon, then Porto\n')
   expect(clones.cloned()).toHaveLength(1)
+}, 90_000)
+
+test('two starts at once on a worker whose deleted checkout still lists sessions, one of them now in the home folder, share one clone beside the real checkout', async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const worker = await machineFor(relay, WORKER)
+  const home = worker.env['HOME'] ?? ''
+  const blog = join(home, 'code', 'blog')
+  const deleted = join(home, 'elsewhere', 'trip')
+  Bun.spawnSync(['git', 'init', '-q', blog])
+  const db = openDatabase(join(worker.env['XDG_STATE_HOME'] ?? '', 'anyhost'))
+  for (const [cwd, repo] of [[blog, 'example.com/ada/blog'], [deleted, 'example.com/ada/trip'], [home, 'example.com/ada/trip']] as const)
+    db.query("insert into sessions (id, tool, cwd, repo, repo_url, repo_folder, last_activity) values (?, 'claude', ?, ?, ?, '', ?)").run(crypto.randomUUID(), cwd, repo, `git@${repo}.git`, new Date().toISOString())
+  db.close()
+  const clones = holdClones(worker)
+  const [here, there] = [cmodServeOf(laptop), cmodServeOf(worker)]
+  there.keys.set(blog, { repository: 'example.com/ada/blog', root: blog })
+  await serveOn(withCmod(laptop.env))
+  await serveOn(withCmod(worker.env))
+  await until(() => relay.isConnected(LAPTOP.id) && relay.isConnected(WORKER.id), 'both machines connecting')
+  const checkout = tripOn(laptop)
+  const origin = new TextDecoder().decode(Bun.spawnSync(['git', '-C', checkout, 'config', '--get', 'remote.origin.url']).stdout).trim()
+  here.keys.set(checkout, { repository: 'example.com/ada/trip', repositoryUrl: origin, root: checkout })
+  there.remembered.set(deleted, { repository: 'example.com/ada/trip', repositoryUrl: origin, root: deleted })
+
+  const starts = ['Book the hotel', 'Book the train'].map((prompt) => {
+    const run = programRun(laptop.env, 'new', WORKER.name, checkout, prompt)
+    return spawnForTest(run.argv, { env: run.env, stdout: 'pipe', stderr: 'pipe' })
+  })
+  await until(() => clones.cloned().length > 0, 'the worker cloning', 30_000)
+  clones.release()
+
+  expect(await Promise.all(starts.map((start) => start.exited))).toEqual([0, 0])
+  const place = join(home, 'code', 'trip')
+  expect(runsOn(worker.folder).map(({ cwd }) => realpathSync(cwd))).toEqual([realpathSync(place), realpathSync(place)])
+  expect(clones.cloned()).toHaveLength(1)
+  expect(existsSync(deleted)).toBe(false)
 }, 90_000)

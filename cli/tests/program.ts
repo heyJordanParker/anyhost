@@ -715,10 +715,13 @@ function startCmodServe(machine: { readonly env: Record<string, string> }, relay
     return isKilledAtTestEnd ? [] : (JSON.parse(listed) as { readonly id: string; readonly process?: unknown }[])
   }
   const keys = new Map<string, Repository>()
+  const remembered = new Map<string, Repository>()
   const given = new Set<string>()
   const guarded = new Set<string>()
   const updated: unknown[] = []
   const repositoryOf = (folder: string): Repository | null => {
+    const first = remembered.get(folder)
+    if (remembered.delete(folder) && first !== undefined) return first
     const isGuarded = [...guarded].some((each) => folder === each || folder.startsWith(`${each}/`))
     return isGuarded ? { ...keys.get(folder), isGuarded: true } : (keys.get(folder) ?? null)
   }
@@ -819,6 +822,7 @@ function startCmodServe(machine: { readonly env: Record<string, string> }, relay
     sent,
     reads,
     keys,
+    remembered,
     guarded,
     updated,
     update,

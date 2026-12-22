@@ -684,6 +684,8 @@ async function checkoutHere(root: string): Promise<Repository | undefined> {
   return found !== undefined && (await realpath(found.cwd)) === (await realpath(root)) ? found : undefined
 }
 
+export const isCheckout = (folder: string): Promise<boolean> => checkoutHere(folder).then((found) => found !== undefined, () => false)
+
 async function cloneAtBranch(record: CodeRecord & { readonly remote: Remote }, root: string): Promise<void> {
   const { url, name } = record.remote
   if (record.branch !== null) {
