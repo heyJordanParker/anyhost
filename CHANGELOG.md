@@ -2,6 +2,19 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.29.0] - 2026-12-22
+
+### Added
+- Each Claude Code session is backed up as a snapshot in R2 within 15 minutes of a change, and so is each mod's data folder. A session keeps one snapshot an hour for a day, then one a day for 30 days, or for the time its `backup.keep` names, and always its newest. Installing anyhost also installs restic, which takes the snapshots. This needs cmod 32.
+- A session only R2 holds gets a snapshot too, made from its journal.
+- A session started on another machine can run as the agent you pick.
+
+### Changed
+- A session of a machine that is off reads from its newest snapshot, and from its journal only while it has none.
+
+### Fixed
+- Compacting a session's journal no longer fills the disk. The check for free space left out the code snapshots it writes, which were 97 GB for one session.
+
 ## [0.28.3] - 2026-12-22
 
 ### Fixed
