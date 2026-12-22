@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.30.1] - 2026-12-22
+
+### Fixed
+- Sessions only R2 holds get their snapshot while busy sessions are backed up. Before, about 1,500 of them waited behind the busy ones and never got a turn.
+- `anyhost doctor` no longer reports a failed snapshot for a session that has no history to back up.
+
 ## [0.30.0] - 2026-12-22
 
 ### Added

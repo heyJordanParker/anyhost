@@ -62,6 +62,11 @@ const killSession = (session: number): void => {
   for (const { pid } of processes()) if (sessionOf(pid) === session) kill(pid)
 }
 
+export const holdExports = (env: Readonly<Record<string, string>>): void => {
+  const held = join(dirname(env['HOME'] ?? ''), 'exports.held')
+  if (Bun.spawnSync(['mkfifo', held]).exitCode !== 0) throw new Error(`mkfifo made no ${held}`)
+}
+
 export const killMachine = (machine: { readonly child: Subprocess }): void => kill(-machine.child.pid)
 
 export const childrenOf = (pid: number): number[] => processes().flatMap((each) => (each.parent === pid ? [each.pid] : []))
@@ -105,7 +110,7 @@ if [ "$1 $2 $4" = "sessions update --pinned" ]; then
 fi
 if [ "$1 $2" = "sessions list" ]; then echo "$*" >> "$faked/lists.log"; fi
 case "$1 $2 $3" in
-  "sessions export "*) cat "$HOME"/.claude/projects/*/"$3.jsonl" > "$5" && head -c 200000 /dev/zero | tr '\\0' 0; exit ;;
+  "sessions export "*) if [ -p "$faked/exports.held" ]; then cat "$faked/exports.held"; fi; cat "$HOME"/.claude/projects/*/"$3.jsonl" > "$5" && head -c 200000 /dev/zero | tr '\\0' 0; exit ;;
   "sessions list --every-project")
     cat "$faked/cmod.ended" 2>/dev/null || echo '[]'
     exit 0 ;;

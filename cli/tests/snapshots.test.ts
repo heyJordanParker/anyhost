@@ -1,11 +1,11 @@
 import { expect } from 'bun:test'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Backup } from '../src/backup.ts'
 import { openDatabase } from '../src/capture.ts'
 import { backupOn, exportOf, installRestic } from './backups.ts'
 import { memoryRelay, until } from './memory.ts'
-import { anyhostOn, databasesOn, dataFolderOn, HOST, isIndexed, isUploaded, LAPTOP, machineFor, OTHER_SESSION, PASS_MS, serveOn, SESSION, spawnForTest, temporaryFolder, whenUploaded, WORKER } from './program.ts'
+import { anyhostOn, databasesOn, dataFolderOn, holdExports, HOST, isIndexed, isUploaded, LAPTOP, machineFor, OTHER_SESSION, PASS_MS, serveOn, SESSION, spawnForTest, temporaryFolder, whenUploaded, WORKER } from './program.ts'
 import { test } from './test.ts'
 
 const timesOf = async (backup: Backup, session: string): Promise<string[]> => {
@@ -154,6 +154,47 @@ test('a session whose transcript left this machine is snapshotted from its journ
   expect(JSON.parse(header)).toMatchObject({ format: 'cmod-export', version: 2, harness: 'claude-code', session: SESSION, cwd: join(home, 'work'), roots: { home, claude: join(home, '.claude') } })
   expect(JSON.parse(entry)).toEqual({ name: `claude/${name}`, from: 0, length: text.length })
   expect(content.join('\n')).toBe(text)
+}, 120_000)
+
+test('a session only R2 holds is snapshotted while the export of a session here is still running', async () => {
+  const relay = await memoryRelay()
+  const host = await machineFor(relay, HOST)
+  const projects = join(host.env['HOME'] ?? '', '.claude', 'projects', '-work')
+  const line = (session: string, text: string): string => `{"type":"user","cwd":"${host.env['HOME']}/work","message":{"role":"user","content":"${text}"},"sessionId":"${session}"}\n`
+  mkdirSync(projects, { recursive: true })
+  writeFileSync(join(projects, `${SESSION}.jsonl`), line(SESSION, 'Plan the trip'))
+  utimesSync(join(projects, `${SESSION}.jsonl`), new Date(), new Date(Date.now() - 3_600_000))
+  writeFileSync(join(projects, `${OTHER_SESSION}.jsonl`), line(OTHER_SESSION, 'Fix the login'))
+  const writer = await serveOn({ ...host.env, ANYHOST_BACKUP_MS: PASS_MS })
+  await whenUploaded(relay, () => isUploaded(relay, SESSION, 'Plan the trip') && isUploaded(relay, OTHER_SESSION, 'Fix the login'))
+  await until(() => isIndexed(relay, HOST, SESSION), 'the index', 60_000)
+  writer.child.kill()
+  await writer.child.exited
+  rmSync(join(projects, `${SESSION}.jsonl`))
+  holdExports(host.env)
+  const { backup } = await backupOn(relay, LAPTOP)
+
+  await serveOn(withRestic(host.env))
+  await until(async () => (await backup.newest()).has(SESSION), 'the snapshot from the journal', 60_000)
+
+  expect((await backup.newest()).has(OTHER_SESSION)).toBe(false)
+}, 120_000)
+
+test('a session that left files and no transcript is no failed snapshot', async () => {
+  const relay = await memoryRelay()
+  const host = await machineFor(relay, HOST)
+  const claude = join(host.env['HOME'] ?? '', '.claude')
+  mkdirSync(join(claude, 'projects', '-work'), { recursive: true })
+  mkdirSync(join(claude, 'session-env', SESSION), { recursive: true })
+  writeFileSync(join(claude, 'projects', '-work', `${OTHER_SESSION}.jsonl`), `{"type":"user","message":{"role":"user","content":"Fix the login"},"sessionId":"${OTHER_SESSION}"}\n`)
+  utimesSync(join(claude, 'projects', '-work', `${OTHER_SESSION}.jsonl`), new Date(), new Date(Date.now() - 3_600_000))
+  writeFileSync(join(claude, 'session-env', SESSION, 'start.sh'), 'export TRIP=Lisbon\n')
+  const { backup } = await backupOn(relay, LAPTOP)
+
+  const { logged } = await serveOn(withRestic(host.env))
+  await until(async () => (await backup.newest()).has(OTHER_SESSION), 'the snapshot of the session with a transcript', 60_000)
+
+  expect(logged()).not.toContain(`snapshot ${SESSION}`)
 }, 120_000)
 
 test('a new machine that is alone shows the project names another machine backed up', async () => {
