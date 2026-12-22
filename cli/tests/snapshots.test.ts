@@ -1,11 +1,11 @@
 import { expect } from 'bun:test'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Backup } from '../src/backup.ts'
 import { openDatabase } from '../src/capture.ts'
 import { backupOn, exportOf, installRestic } from './backups.ts'
 import { memoryRelay, until } from './memory.ts'
-import { dataFolderOn, HOST, LAPTOP, machineFor, OTHER_SESSION, PASS_MS, serveOn, SESSION, spawnForTest, temporaryFolder } from './program.ts'
+import { dataFolderOn, HOST, isIndexed, isUploaded, LAPTOP, machineFor, OTHER_SESSION, PASS_MS, serveOn, SESSION, spawnForTest, temporaryFolder, whenUploaded } from './program.ts'
 import { test } from './test.ts'
 
 const timesOf = async (backup: Backup, session: string): Promise<string[]> => {
@@ -127,4 +127,31 @@ test("the program snapshots each mod's data folder with its files", async () => 
   const restored = join(folder, 'restored')
   await spawnForTest([backup.program, 'restore', 'latest', '--tag', `session=dent@${HOST.id}`, '--target', restored, '--insecure-no-password', '--quiet', '--retry-lock', '1m'], { env: { ...process.env, ...backup.env } }).exited
   expect(readFileSync(join(restored, 'settings.json'), 'utf8')).toBe('{"theme":"dark"}')
+}, 120_000)
+
+test('a session whose transcript left this machine is snapshotted from its journal, as the export cmod imports', async () => {
+  const relay = await memoryRelay()
+  const host = await machineFor(relay, HOST)
+  const home = host.env['HOME'] ?? ''
+  const name = `projects/-work/${SESSION}.jsonl`
+  const transcript = join(home, '.claude', name)
+  const text = `{"type":"user","cwd":"${home}/work","message":{"role":"user","content":"Plan the trip"},"sessionId":"${SESSION}"}\n`
+  mkdirSync(dirname(transcript), { recursive: true })
+  writeFileSync(transcript, text)
+  const writer = await serveOn({ ...host.env, ANYHOST_BACKUP_MS: PASS_MS })
+  await whenUploaded(relay, () => isUploaded(relay, SESSION, 'Plan the trip'))
+  await until(() => isIndexed(relay, HOST, SESSION), 'the index', 60_000)
+  writer.child.kill()
+  await writer.child.exited
+  rmSync(transcript)
+  const { backup, folder } = await backupOn(relay, LAPTOP)
+  const restored = join(folder, 'restored')
+
+  await serveOn(withRestic(host.env))
+  await until(() => backup.restore(SESSION, restored), 'the snapshot from the journal', 60_000)
+
+  const [header = '', entry = '', ...content] = readFileSync(restored, 'utf8').split('\n')
+  expect(JSON.parse(header)).toMatchObject({ format: 'cmod-export', version: 2, harness: 'claude-code', session: SESSION, cwd: join(home, 'work'), roots: { home, claude: join(home, '.claude') } })
+  expect(JSON.parse(entry)).toEqual({ name: `claude/${name}`, from: 0, length: text.length })
+  expect(content.join('\n')).toBe(text)
 }, 120_000)

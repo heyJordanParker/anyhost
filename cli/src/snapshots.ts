@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { DeviceRef } from '../../relay/protocol.ts'
 import { openBackup, type Backup } from './backup.ts'
@@ -11,6 +11,7 @@ import { historyOf } from './transcript.ts'
 const SNAPSHOT_MS = Number(process.env['ANYHOST_SNAPSHOT_MS'] ?? 15 * 60_000)
 const FORGET_MS = 86_400_000
 const KEEP = '30d'
+const NEVER_RAN = 'names no working folder'
 const isKeep = (keep: unknown): keep is string => typeof keep === 'string' && /^(\d+[ymdh])+$/.test(keep)
 const EXPORT_TO_STDOUT = 'rm -f "$3"; mkfifo "$3"; { "$1" sessions export "$2" --output "$3" >&2 || { : 1<>"$3"; exit 1; }; } & cat "$3"; wait $!'
 const keepIn = (facts: string): string => {
@@ -26,9 +27,10 @@ export type Snapshots = {
   restore(session: string, path: string): Promise<boolean>
 }
 
-export function keepSnapshots({ relay, device, db, problems, holders, dataFolders }: { readonly relay: Relay; readonly device: DeviceRef; readonly db: Database; readonly problems: Problems; readonly holders: () => ReadonlyMap<string, string>; readonly dataFolders: () => readonly DataFolder[] }): Snapshots {
+export function keepSnapshots({ relay, device, db, problems, holders, dataFolders, exportJournal }: { readonly relay: Relay; readonly device: DeviceRef; readonly db: Database; readonly problems: Problems; readonly holders: () => ReadonlyMap<string, string>; readonly dataFolders: () => readonly DataFolder[]; readonly exportJournal: (session: string, path: string) => Promise<void> }): Snapshots {
   const folder = join(stateFolder(), 'backup')
   const pipe = join(folder, 'export')
+  const journalExport = join(folder, 'journal-export')
   const changedAt = new Map(
     db
       .query<{ session: string; mtime: number }, [string]>("select session, max(mtime) as mtime from files left join sessions on sessions.id = files.session where (tool = 'claude' or session like '%@' || ?1) and path not like '%/subagents/%' group by session")
@@ -51,6 +53,16 @@ export function keepSnapshots({ relay, device, db, problems, holders, dataFolder
     } catch (error) {
       backup.close()
       throw error
+    }
+  }
+  const hasTranscriptHere = (session: string): boolean =>
+    db.query<{ path: string }, [string]>('select path from files where session = ?1').all(session).some(({ path }) => path.endsWith(`/${session}.jsonl`) && existsSync(path))
+  const snapshotJournal = async (backup: Backup, session: string, at: number): Promise<void> => {
+    try {
+      await exportJournal(session, journalExport)
+      await backup.snapshot(session, ['cat', journalExport], at)
+    } finally {
+      rmSync(journalExport, { force: true })
     }
   }
   const isHere = (session: string, held: ReadonlyMap<string, string>): boolean => (held.get(session) ?? device.id) === device.id
@@ -82,11 +94,13 @@ export function keepSnapshots({ relay, device, db, problems, holders, dataFolder
       try {
         const data = dataFolders().find(({ mod }) => historyOf(mod, device.id) === session)
         if (data !== undefined) await backup.snapshotFolder(session, data.folder, at)
+        else if (!hasTranscriptHere(session)) await snapshotJournal(backup, session, at)
         else await backup.snapshot(session, ['sh', '-c', EXPORT_TO_STDOUT, 'sh', await cmodPath(), session, pipe], at)
         takenAt.set(session, at)
         problems.clear(`snapshot ${session}`)
       } catch (error) {
-        problems.set(`snapshot ${session}`, error)
+        if (error instanceof Error && error.message.includes(NEVER_RAN)) takenAt.set(session, at)
+        else problems.set(`snapshot ${session}`, error)
       }
     }
     if (Date.now() - forgottenAt >= FORGET_MS && relay.state.is === 'connected') await forgetOld(backup, takenAt)
