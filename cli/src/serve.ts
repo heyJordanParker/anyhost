@@ -24,7 +24,7 @@ import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, type Agen
 import { serveShell } from './shell.ts'
 import { keepSnapshots } from './snapshots.ts'
 import { startSync, type Sync } from './sync.ts'
-import { followMarks } from './marks.ts'
+import { followMarks, MARKS_DATABASE } from './marks.ts'
 import { startNetwork, type Network } from './network.ts'
 import { profiled, PROFILE_MOST_SECONDS } from './profile.ts'
 import { hasCopyHere, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
@@ -425,11 +425,13 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     db,
     changed: () => {
       sessionsChanged()
+      archivesChanged()
       closeEndedNow()
       reconcileNow()
     },
     keyValueChanged: (store, keys) => keyValueChanged(store, keys),
     failed: readFailed('the marks'),
+    restore: (history, path) => snapshots.restore(history, path),
   })
   const sharedNow = async (): Promise<Shared> => {
     await marks.opened
@@ -603,7 +605,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     (session, error) => problems.set(`upload ${session}`, error),
     () => relay.state.is === 'connected',
   )
-  const snapshots = keepSnapshots({ relay, device, db, problems, holders: () => capture.holders.known(), dataFolders: () => capture.dataFolders, exportJournal: (session, path) => exportJournal(capture, session, path) })
+  const snapshots = keepSnapshots({ database: marks.backup, relay, device, db, problems, holders: () => capture.holders.known(), dataFolders: () => capture.dataFolders, exportJournal: (session, path) => exportJournal(capture, session, path) })
   const fileChanged = (session: string, tool: Tool, path: string): void => {
     queue.add(session, tool, path)
     snapshots.changed(session, path)
@@ -761,7 +763,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     isArchivingQuits = true
     void settle('quit sessions', () => archiveQuits()).finally(() => (isArchivingQuits = false))
   }
+  let archivesChanged = (): void => undefined
+  const archivedNow = async (): Promise<ReadonlySet<string>> => new Set((await listedAgents()).filter(({ state }) => state === 'archived').map(({ id }) => id))
   const runningChanged = (): void => {
+    archivesChanged()
     activityChanged()
     noteChildren(runningNow)
     labelNow()
@@ -773,17 +778,18 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     for (const read of runningHeard) read()
     for (const wake of [...runnerWaits]) wake()
   }
-  const archiveSession = async (asked: string, archived: boolean): Promise<void> => void (await archive(marks, await sessionOf(capture, asked), archived))
+  const sessionNamed = (asked: string): Promise<string> => sessionOf(capture, asked, listedAgents)
+  const archiveSession = async (asked: string, archived: boolean): Promise<void> => void (await archive(marks, await sessionNamed(asked), archived))
   const deleteSession = async (asked: string): Promise<string> => {
-    const session = await sessionOf(capture, asked)
-    const parent = (await agentsOf(capture)).agents.find(({ id }) => id === session)?.parent ?? ''
+    const session = await sessionNamed(asked)
+    const parent = (await listedAgents()).find(({ id }) => id === session)?.parent ?? ''
     await (parent !== '' ? askPurge(marks, session) : markDeleted(marks, session, true))
     if (runningNow.some(({ id }) => id === session)) await endSession(session)
     sessionsChanged()
     return session
   }
   const restoreDeleted = async (asked: string): Promise<void> => {
-    const session = await sessionOf(capture, asked)
+    const session = await sessionNamed(asked)
     const shared = await sharedNow()
     if (shared.purged[session] !== undefined || shared.purgeAsked[session] !== undefined) throw new Error(`${session.slice(0, 8)} is purged: its history is gone, and only its row stays.`)
     if (shared.deleted[session]?.deleted === true) await markDeleted(marks, session, false)
@@ -1254,7 +1260,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       if (isAll) sweptAllAt = started
     })
     void keepRelayCurrent()
-    marks.read()
+    void marks.read().catch(readFailed('the marks'))
     if (relay.state.is !== 'connected') return
     if (queue.uploadEvery === 0) queue.drain()
     await settle('index', () => writeIndex(capture))
@@ -1498,13 +1504,27 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     const [listed, shared] = await Promise.all([agentsEverywhere(), sharedNow()])
     return { shared, agents: listed.agents, onScreen: new Set(listed.asleep) }
   }
+  let databaseSync: Sync | undefined
+  const pullMarks = async (): Promise<boolean> => {
+    if (databaseSync === undefined || !marks.isImported()) return false
+    const others = (await machinesForList()).machines.map(({ id }) => id).filter((id) => id !== device.id)
+    if (!(await databaseSync.pullFrom(others, MARKS_DATABASE))) return false
+    await marks.read()
+    return true
+  }
   const purgesNext = async (): Promise<void> => {
-    const listed = await agentsEverywhere()
-    const shared = await sharedNow()
-    const due = purgesDue(shared, listed.agents, new Set(listed.asleep), Date.now())
+    const dueNow = async (): Promise<Purge[]> => {
+      const listed = await agentsEverywhere()
+      return purgesDue(await sharedNow(), listed.agents, new Set(listed.asleep), Date.now())
+    }
+    const isMine = ({ machine }: Purge): boolean => machine === device.name
+    let due = await dueNow()
     nextPurges = due
-    for (const { id } of due.filter(({ machine }) => machine === device.name)) await purgeSession(capture, id, purgeRead)
-    for (const session of Object.keys(shared.purged)) if (hasCopyHere(capture.db, session)) await purgeHere(capture, session)
+    const isFresh = !due.some((purge) => isMine(purge) && purge.reason === 'aged') || (await pullMarks())
+    if (isFresh) due = await dueNow()
+    for (const { id } of due.filter((purge) => isMine(purge) && (isFresh || purge.reason === 'deleted'))) await purgeSession(capture, id, purgeRead)
+    for (const session of Object.keys((await sharedNow()).purged)) if (hasCopyHere(capture.db, session)) await purgeHere(capture, session)
+    if (!isFresh) return
     nextPurges = due.filter(({ machine }) => machine !== device.name)
   }
   const throughRelay = async (work: () => Promise<unknown>): Promise<Response> => {
@@ -1603,6 +1623,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         if (transcript !== undefined) {
           summarized(await followSummary(capture, session, 'claude', transcript))
           sessionsChanged()
+          archivesChanged()
         }
         if (event === 'ended') archiveQuitsNow()
         const isMoved = (await recordFolder(capture, session, folder, at)) || isPlaced
@@ -1618,11 +1639,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         return Response.json({})
       }
       case '/agents/pin':
-        return await answered(async () => void (await pin(marks, await sessionOf(capture, session), pinned)))
+        return await answered(async () => void (await pin(marks, await sessionNamed(session), pinned)))
       case '/organize':
         return await answered(async () => {
-          const resolved = await Promise.all(changes.map(async (change) => ('session' in change ? { ...change, session: await sessionOf(capture, change.session) } : change)))
-        const { agents } = await agentsOf(capture)
+          const resolved = await Promise.all(changes.map(async (change) => ('session' in change ? { ...change, session: await sessionNamed(change.session) } : change)))
+        const agents = await listedAgents()
         const metadata = new Map(agents.map(({ id, metadata: each }) => [id, each]))
         const dropped = resolved.flatMap((change) => (change.op === 'dropTag' ? [change.id] : []))
         const untagged = dropped.flatMap((tag) => agents.filter((agent) => tagsOf(agent.metadata).includes(tag)).map(({ id }): Organize => ({ op: 'tagSession', session: id, tags: { [tag]: false } })))
@@ -1637,7 +1658,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         }).catch((error: unknown) => failed(400, error))
       case '/agents/visit':
         if (Number.isNaN(Date.parse(at))) return failed(400, `/agents/visit takes at, an ISO time, not ${at}.`)
-        return await answered(async () => void (await visit(marks, await sessionOf(capture, session), at)))
+        return await answered(async () => void (await visit(marks, await sessionNamed(session), at)))
       case '/agents/delete':
         return await answered(async () => ({ session: await deleteSession(session) })).catch((error: unknown) => failed(400, error))
       case '/agents/fork':
@@ -1649,10 +1670,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           (error: unknown) => failed(400, error),
         )
       case '/agents/settle':
-        return await answered(async () => void (await settleSession(marks, await sessionOf(capture, session), settled)))
+        return await answered(async () => void (await settleSession(marks, await sessionNamed(session), settled)))
       case '/agents/snooze':
         if (until === undefined || (until !== null && Number.isNaN(Date.parse(until)))) return failed(400, `/agents/snooze takes until, the ISO time the session wakes, or null to wake it now, not ${String(until)}.`)
-        return await answered(async () => void (await snooze(marks, await sessionOf(capture, session), until === null ? null : new Date(until).toISOString())))
+        return await answered(async () => void (await snooze(marks, await sessionNamed(session), until === null ? null : new Date(until).toISOString())))
       case '/projects/name':
         if (project === '' || name === undefined) return failed(400, '/projects/name takes project, the key of a project, and name, its new name, or null to drop the custom name.')
         return await answered(async () => void (await nameProject(marks, project, name))).catch((error: unknown) => failed(400, error))
@@ -1817,6 +1838,29 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       relay.on('cmod', ({ from, message }) => devices.tell('Message', { device: from.id, message }))
       showToCmod = (session) => connection.call('cmod/UI', 'show', [session, 'anyhost', [], { isVisible: true }])
     mailToCmod = (session, text, mail) => connection.call('cmod/Sessions', 'send', [session, { text, ...mail }]) as Promise<Mailed>
+      const archives = provide('cmod/Archive', {
+        archive: async (session) => {
+          await archiveSession(session, true)
+          return null
+        },
+        unarchive: async (session) => {
+          await archiveSession(session, false)
+          return null
+        },
+        archived: async () => [...(await archivedNow())],
+      })
+      let toldArchived: ReadonlySet<string> | undefined
+      let telling = Promise.resolve()
+      archivesChanged = () => {
+        telling = telling.then(async () => {
+          const [was, now] = [toldArchived, await archivedNow()]
+          toldArchived = now
+          if (was === undefined) return
+          for (const session of now) if (!was.has(session)) archives.tell('Change', { session, isArchived: true })
+          for (const session of was) if (!now.has(session)) archives.tell('Change', { session, isArchived: false })
+        }).catch(readFailed('the archived sessions'))
+      }
+      void marks.opened.then(() => archivesChanged())
       provide('cmod/Repository', {
         list: async (prefix) => (await relay.list(`${REPOSITORY}${prefix}`)).map(({ key, size, etag = '' }) => ({ name: key.slice(REPOSITORY.length), size, etag })),
         read: async (name, { path, range }) => {
@@ -2111,7 +2155,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       )
       isHearingCmod = true
       followRunning()
-      let databaseSync: Sync | undefined
       const syncFailed = readFailed('the databases of other devices')
       const refreshSync = (): void => void databaseSync?.refresh().catch(syncFailed)
       connection.listen('cmod/Providers', 'Change', (told) => {

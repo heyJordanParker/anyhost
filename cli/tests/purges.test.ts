@@ -1,13 +1,14 @@
 import { expect } from 'bun:test'
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { writeIndex, type Capture } from '../src/capture.ts'
 import type { Device, MachineRoots } from '../src/device.ts'
 import { purgeSession } from '../src/purges.ts'
 import { agentsOf } from '../src/sessions.ts'
 import { askPurge } from '../src/shared.ts'
-import { memoryRelay, type MemoryRelay } from './memory.ts'
-import { captureOn, metadataLine, OTHER_SESSION, SESSION, uploadFiles } from './program.ts'
+import { MARKS_DATABASE } from '../src/marks.ts'
+import { memoryRelay, statusOn, until, type MemoryRelay } from './memory.ts'
+import { captureOn, databasesOn, machineFor, metadataLine, OTHER_SESSION, PASS_MS, serveOn, SESSION, uploadFiles, WORKER } from './program.ts'
 import { test } from './test.ts'
 
 const mac: Device = { id: 'device-mac', name: 'mac', os: 'darwin', arch: 'arm64' }
@@ -63,3 +64,38 @@ test("a deleted subagent's purge removes its journal, chunks and files, keeps it
   expect({ title: listed?.title, parent: listed?.parent, state: listed?.state }).toEqual({ title: 'Book the hotel', parent: PARENT, state: 'purged' })
   expect([await relay.journal(PARENT), existsSync(parent)]).toEqual([parentJournal, true])
 })
+
+test('a subagent settled past the purge days keeps its history while another machine cannot be read, also after a restart, and goes once every machine was read', async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, mac)
+  await machineFor(relay, WORKER)
+  const theirs = databasesOn(relay, WORKER)
+  await theirs.create({ name: MARKS_DATABASE, isReplicated: true })
+  theirs.fail(new Error('asleep'))
+  const folder = join(laptop.env['HOME'] ?? '', '.claude', 'projects', '-work')
+  mkdirSync(folder, { recursive: true })
+  const child = join(folder, `${CHILD}.jsonl`)
+  const longAgo = new Date(Date.now() - 60 * 86_400_000)
+  writeFileSync(child, `${JSON.stringify({ type: 'user', timestamp: longAgo.toISOString(), cwd: '/work', sessionId: CHILD, message: { role: 'user', content: 'Book the hotel' } })}\n${metadataLine({ parent: PARENT })}`)
+  utimesSync(child, longAgo, longAgo)
+  const env = { ...laptop.env, ANYHOST_BACKUP_MS: PASS_MS }
+  const isDue = async (): Promise<boolean> => (await statusOn(laptop.socket)).purges.some(({ id }) => id === CHILD)
+  const asked = (): number => theirs.calls.filter((call) => call === 'changes').length
+  const refusedTwice = async (): Promise<void> => {
+    await until(isDue, 'the subagent coming due', 20_000)
+    const before = asked()
+    await until(() => asked() >= before + 2, 'two passes asking the other machine', 20_000)
+  }
+
+  const first = await serveOn(env)
+  await refusedTwice()
+  first.child.kill('SIGKILL')
+  await first.child.exited
+  await serveOn(env)
+  await refusedTwice()
+  const isKept = existsSync(child)
+  theirs.fail(undefined)
+  await until(() => !existsSync(child), 'the purge', 30_000)
+
+  expect(isKept).toBe(true)
+}, 120_000)

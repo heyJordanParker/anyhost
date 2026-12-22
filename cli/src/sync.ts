@@ -47,7 +47,11 @@ type Peer = {
   readonly retries: Map<string, ReturnType<typeof setTimeout>>
 }
 
-export type Sync = { readonly refresh: () => Promise<void>; readonly stop: () => void }
+export type Sync = {
+  readonly refresh: () => Promise<void>
+  readonly pullFrom: (devices: readonly string[], database: string) => Promise<boolean>
+  readonly stop: () => void
+}
 
 export function startSync({ here, to, listDatabases, copied, failed }: {
   readonly here: Databases
@@ -134,6 +138,20 @@ export function startSync({ here, to, listDatabases, copied, failed }: {
   }
   return {
     refresh,
+    pullFrom: async (devices, database) => {
+      const sources = new Map((await listDatabases()).map((each) => [each.device.id, each]))
+      for (const device of devices) {
+        const source = sources.get(device)
+        if (source === undefined) return false
+        try {
+          await pull(source, here, database, to)
+        } catch (error) {
+          failed(database, source.device, error)
+          return false
+        }
+      }
+      return true
+    },
     stop: () => {
       isStopped = true
       for (const id of [...peers.keys()]) drop(id)

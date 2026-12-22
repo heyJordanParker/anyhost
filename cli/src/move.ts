@@ -463,9 +463,9 @@ async function startIn(capture: Capture, cwd: string, prompt: string, task: Task
 
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
-export async function sessionOf(capture: Capture, asked: string): Promise<string> {
+export async function sessionOf(capture: Capture, asked: string, listed: () => Promise<readonly { readonly id: string }[]> = async () => (await agentsOf(capture)).agents): Promise<string> {
   if (SESSION_ID.test(asked)) return asked
-  const known = (await agentsOf(capture)).agents.map(({ id }) => id).filter((id) => id.startsWith(asked))
+  const known = (await listed()).map(({ id }) => id).filter((id) => id.startsWith(asked))
   const [session, ...more] = known
   if (session === undefined) throw new Error(`No session's id begins with ${asked}. anyhost list shows every session.`)
   if (more.length > 0) throw new Error(`${known.length} sessions' ids begin with ${asked}. Give more of it.`)

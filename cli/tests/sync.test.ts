@@ -153,3 +153,23 @@ test('a sync drops a device the list no longer holds, and copies nothing it tell
   expect(two.calls).toEqual([])
   expect(one.get('board', 'later')).toBeNull()
 })
+
+test('a pull from every device named copies what each has, and answers false when one is off or its pull fails', async () => {
+  const [one, two, three] = await devicesWith('mod:anyhost')
+  two.put('mod:anyhost', { id: 'session/a', body: { pinned: 'on worker' }, base: null })
+  three.put('mod:anyhost', { id: 'session/b', body: { pinned: 'on studio' }, base: null })
+  let on = [one, two, three]
+  const sync = startSync({ here: one, to: laptop, listDatabases: async () => on, copied: () => undefined, failed: () => undefined })
+  whenTestEnds(sync.stop)
+  const pulled = () => sync.pullFrom([two.device.id, three.device.id], 'mod:anyhost')
+
+  const all = await pulled()
+  const copied = ['session/a', 'session/b'].map((id) => one.get('mod:anyhost', id)?.body)
+  three.fail(new Error('asleep'))
+  const failing = await pulled()
+  on = [one, two]
+  const off = await pulled()
+
+  expect([all, failing, off]).toEqual([true, false, false])
+  expect(copied).toEqual([{ pinned: 'on worker' }, { pinned: 'on studio' }])
+})

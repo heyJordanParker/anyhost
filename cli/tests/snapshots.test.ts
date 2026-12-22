@@ -5,7 +5,7 @@ import type { Backup } from '../src/backup.ts'
 import { openDatabase } from '../src/capture.ts'
 import { backupOn, exportOf, installRestic } from './backups.ts'
 import { memoryRelay, until } from './memory.ts'
-import { dataFolderOn, HOST, isIndexed, isUploaded, LAPTOP, machineFor, OTHER_SESSION, PASS_MS, serveOn, SESSION, spawnForTest, temporaryFolder, whenUploaded } from './program.ts'
+import { anyhostOn, databasesOn, dataFolderOn, HOST, isIndexed, isUploaded, LAPTOP, machineFor, OTHER_SESSION, PASS_MS, serveOn, SESSION, spawnForTest, temporaryFolder, whenUploaded, WORKER } from './program.ts'
 import { test } from './test.ts'
 
 const timesOf = async (backup: Backup, session: string): Promise<string[]> => {
@@ -154,4 +154,23 @@ test('a session whose transcript left this machine is snapshotted from its journ
   expect(JSON.parse(header)).toMatchObject({ format: 'cmod-export', version: 2, harness: 'claude-code', session: SESSION, cwd: join(home, 'work'), roots: { home, claude: join(home, '.claude') } })
   expect(JSON.parse(entry)).toEqual({ name: `claude/${name}`, from: 0, length: text.length })
   expect(content.join('\n')).toBe(text)
+}, 120_000)
+
+test('a new machine that is alone shows the project names another machine backed up', async () => {
+  const relay = await memoryRelay()
+  const host = await machineFor(relay, HOST)
+  const laptop = await backupOn(relay, LAPTOP)
+  const copy = join(laptop.folder, 'marks')
+  const isBackedUp = async (): Promise<boolean> => (await laptop.backup.restore(`database@mod:anyhost@${HOST.id}`, copy)) && readFileSync(copy, 'utf8').includes('Lisbon')
+  const first = await serveOn(withRestic(host.env))
+  await until(async () => (await anyhostOn(host.env, ['project-name', 'acme/trip', 'Lisbon'])).code === 0, 'the name', 20_000)
+  await until(isBackedUp, 'the backup of the marks', 40_000)
+  first.child.kill('SIGKILL')
+  await first.child.exited
+  databasesOn(relay, HOST).fail(new Error('gone'))
+
+  const server = await machineFor(relay, WORKER)
+  await serveOn(withRestic(server.env))
+  const nameThere = async (): Promise<string | undefined> => ((await (await fetch('http://localhost/agents', { unix: server.socket })).json()) as { readonly projectNames?: Record<string, string> }).projectNames?.['acme/trip']
+  await until(async () => (await nameThere()) === 'Lisbon', 'the name on the new machine', 40_000)
 }, 120_000)

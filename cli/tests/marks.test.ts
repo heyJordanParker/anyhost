@@ -2,7 +2,13 @@ import { expect } from 'bun:test'
 import { test } from './test.ts'
 import { memoryRelay, until } from './memory.ts'
 import { readFileSync } from 'node:fs'
-import { anyhostOn, LAPTOP, metadataOn, runningOn, serveOn, SESSION, workerOn } from './program.ts'
+import { Database } from 'bun:sqlite'
+import { deviceNamed, memoryDatabases, providerOf } from './database.ts'
+import { followMarks, importMarks, keyValueId, MARKS_DATABASE, sharedFrom } from '../src/marks.ts'
+import { openDocuments } from '../src/documents.ts'
+import { pin } from '../src/shared.ts'
+import type { Read, Relay } from '../src/relay.ts'
+import { anyhostOn, LAPTOP, metadataOn, runningOn, serveOn, SESSION, WORKER, workerOn } from './program.ts'
 
 test('an archive, a visit, a pin, a settle, a snooze, a project name, tags, stages, the project order and the pin order one machine sets reach every machine, and --undo takes each back', async () => {
   const relay = await memoryRelay()
@@ -149,3 +155,96 @@ test('a worktree order and a preference one machine sets reach every machine thr
   expect(there).toMatchObject({ worktreeOrder: { 'acme/trip': worktrees }, preferences: { shelves: { working: true } } })
   expect([twice.code, twice.err]).toEqual([1, expect.stringContaining('A move names each item once.')])
 }, 90_000)
+
+test('with both machines cut off from the relay, each kind of mark set on one shows on the other, and so does its undo', async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay)
+  metadataOn(laptop)
+  const worker = await workerOn(relay)
+  type Listed = { readonly projectNames: Record<string, string>; readonly tags: object; readonly preferences: Record<string, unknown>; readonly purgeAfterDays: number | null; readonly agents: { id: string; state: string; pinned: string; stage: string }[] }
+  const there = async (): Promise<object> => {
+    const { projectNames, tags, preferences, purgeAfterDays, agents } = (await (await fetch('http://localhost/agents', { unix: worker.socket })).json()) as Listed
+    const agent = agents.find(({ id }) => id === SESSION)
+    return { name: projectNames['acme/trip'] ?? '', tags: Object.keys(tags), shelves: preferences['shelves'] ?? null, purgeAfterDays, state: agent?.state, isPinned: agent?.pinned !== '', stage: agent?.stage }
+  }
+  const shows = async (wanted: object): Promise<void> => await until(async () => Bun.deepEquals(await there(), wanted), `the worker listing ${JSON.stringify(wanted)}`)
+  const none = { name: '', tags: [], shelves: null, purgeAfterDays: 30, state: 'inbox', isPinned: false, stage: '' }
+  await shows(none)
+  await (await fetch('http://localhost/agents', { unix: laptop.socket })).json()
+  relay.disconnect(LAPTOP.id)
+  relay.disconnect(WORKER.id)
+  const asked = async (path: string, body: object): Promise<void> => {
+    const answer = await fetch(`http://localhost${path}`, { unix: laptop.socket, method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(10_000) })
+    if (answer.status !== 200) throw new Error(`${path} ${answer.status} ${await answer.text()}`)
+  }
+
+  await asked('/organize', { changes: [{ op: 'defineTag', id: 'bug', name: 'Bug', color: 'red' }, { op: 'defineStages', stages: [{ id: 'todo', name: 'To do' }] }, { op: 'prefer', key: 'shelves', entry: 'working', value: true }] })
+  await asked('/organize', { changes: [{ op: 'stageSession', session: SESSION, stage: 'todo' }] })
+  await asked('/projects/name', { project: 'acme/trip', name: 'Lisbon' })
+  await asked('/settings', { purgeAfterDays: 90 })
+  await asked('/agents/pin', { session: SESSION })
+  await asked('/agents/archive', { session: SESSION })
+  await shows({ name: 'Lisbon', tags: ['bug'], shelves: { working: true }, purgeAfterDays: 90, state: 'archived', isPinned: true, stage: 'todo' })
+
+  await asked('/organize', { changes: [{ op: 'dropTag', id: 'bug' }, { op: 'defineStages', stages: [] }, { op: 'prefer', key: 'shelves', value: null }] })
+  await asked('/projects/name', { project: 'acme/trip', name: null })
+  await asked('/settings', { purgeAfterDays: 30 })
+  await asked('/agents/pin', { session: SESSION, pinned: false })
+  await asked('/agents/archive', { session: SESSION, archived: false })
+  await shows(none)
+}, 60_000)
+
+const OTHER = '22222222-3333-4444-5555-666666666666'
+const AT = '2026-12-20T10:00:00.000Z'
+const read = (value: object): Read => ({ status: 200, etag: 'one', bytes: new TextEncoder().encode(JSON.stringify(value)) }) as unknown as Read
+const keyValues = (): Database => {
+  const db = new Database(':memory:')
+  db.run('create table key_values (store text, key text, value text, at integer, device text, removed integer, pushed integer)')
+  return db
+}
+async function documentsHere() {
+  const databases = memoryDatabases(deviceNamed('laptop'))
+  await databases.create({ name: MARKS_DATABASE, isReplicated: true })
+  return { databases, documents: await openDocuments({ databases: providerOf(databases), name: MARKS_DATABASE, changed: () => undefined, failed: () => undefined }) }
+}
+const FILES: Readonly<Record<string, object>> = {
+  'shared.json': { pinned: { [SESSION]: AT }, archived: { [SESSION]: { archived: false, at: AT } }, pinOrder: [SESSION], purgeAfterDays: null, projectNames: { 'acme/trip': 'Lisbon' }, preferences: { shelves: { working: true }, theme: 'dark' } },
+  'state/web.json': { draft: { value: 'Hello', at: Date.parse(AT), device: 'laptop' }, gone: { value: null, at: Date.parse(AT), device: 'laptop', removed: true } },
+}
+const relayWith = (files: Readonly<Record<string, object>>): Pick<Relay, 'read' | 'list'> => ({ list: async () => Object.keys(files).filter((key) => key.startsWith('state/')).map((key) => ({ key, size: 1 })), read: async (keys: readonly string[]) => keys.map((key) => (files[key] === undefined ? ({ status: 404 } as Read) : read(files[key]))) }) as unknown as Pick<Relay, 'read' | 'list'>
+
+test('an import killed halfway finishes at the next start, with every mark and value as R2 held it', async () => {
+  const { databases, documents } = await documentsHere()
+  let writes = 0
+  const killed = { ...documents, merge: async (id: string, values: Parameters<typeof documents.merge>[1]): Promise<void> => {
+    if ((writes += 1) > 2) throw new Error('killed')
+    await documents.merge(id, values)
+  } }
+  await expect(importMarks(killed, relayWith(FILES), keyValues())).rejects.toThrow('killed')
+  const isImported = documents.get('imported')['shared'] !== undefined
+  await importMarks(documents, relayWith(FILES), keyValues())
+
+  expect(isImported).toBe(false)
+  expect(sharedFrom(documents)).toMatchObject({ pinned: { [SESSION]: AT }, pinOrder: [SESSION], archived: { [SESSION]: { archived: false, at: AT } }, settleAfterDays: 7, purgeAfterDays: null, projectNames: { 'acme/trip': 'Lisbon' }, preferences: { shelves: { working: true }, theme: 'dark' } })
+  expect([documents.get(keyValueId('web', 'draft'))['value']?.value, documents.get(keyValueId('web', 'gone'))['value']?.value]).toEqual(['Hello', null])
+  expect(databases.get(MARKS_DATABASE, 'imported')?.body).toMatchObject({ shared: { value: true } })
+})
+
+test('until R2 is read, the marks this machine kept show and none changes, and a pin gone from R2 stays gone after', async () => {
+  const databases = memoryDatabases(deviceNamed('laptop'))
+  let welcome = (): void => undefined
+  const state = { is: 'offline', message: 'The relay is off.' }
+  const relay = { ...relayWith({ 'shared.json': { pinned: {} } }), state, cached: () => [read({ pinned: { [SESSION]: AT } })], on: (_kind: string, heard: () => void) => void (welcome = heard), runOne: async () => ({ devices: [] }) } as unknown as Relay
+  const marks = followMarks({ relay, db: keyValues(), changed: () => undefined, keyValueChanged: () => undefined, failed: (error) => { throw error } })
+  await marks.open(providerOf(databases))
+  const before = marks.shared().pinned
+  const refused = await pin(marks, OTHER, true).then(() => '', (error: unknown) => (error as Error).message)
+
+  state.is = 'connected'
+  welcome()
+  await until(marks.isImported, 'the import')
+
+  expect(before).toEqual({ [SESSION]: AT })
+  expect(refused).toBe('The relay is off.')
+  expect(marks.shared().pinned).toEqual({})
+})
