@@ -2,6 +2,16 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.31.0] - 2026-12-22
+
+### Added
+- `cmod sessions move` moves a session to another of your computers, from whichever computer you run it on. It answers once the session runs there, or says why it does not.
+- A session of a computer that is off moves too. It continues from its last backup in Cloudflare, and `anyhost move` and "Move to" do the same.
+- An app can read when a session's last backup was, and whether Tailscale sees each of your computers as on.
+
+### Fixed
+- A session that waits to move off a computer moves as soon as that computer goes off.
+
 ## [0.30.3] - 2026-12-22
 
 ### Fixed
