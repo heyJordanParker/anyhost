@@ -4,7 +4,8 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
 import { createHash } from 'node:crypto'
 import { join, relative } from 'node:path'
 import { captureCode, cloneRemote, restoreCode } from '../src/code.ts'
-import { temporaryFolder } from './program.ts'
+import { until } from './memory.ts'
+import { script, spawnForTest, temporaryFolder } from './program.ts'
 
 const SESSION = '0a1b2c3d-1111-2222-3333-444455556666'
 const kept: Record<string, string | undefined> = {}
@@ -382,4 +383,33 @@ test("a session in a bare repository's folder, as a checkout's root that holds o
   sh(root, ['config', 'core.bare', 'true'])
 
   expect(await captureCode(root, SESSION)).toBeUndefined()
+})
+
+test('a clone past its limit leaves no folder and no process it started', async () => {
+  const folder = temporaryFolder()
+  const pids = join(folder, 'pids')
+  script(join(folder, 'bin', 'git-remote-hangs'), `#!/bin/sh\nsleep 600 &\necho "$$ $!" >> '${pids}'\nwait\n`)
+  const root = join(folder, 'home', 'trip')
+  const code = `import { cloneRemote, placeCheckout } from ${JSON.stringify(join(import.meta.dir, '..', 'src', 'code.ts'))}\nawait placeCheckout(${JSON.stringify(root)}, (unfinished) => cloneRemote('hangs://trip', unfinished)).catch((error) => console.log(error.message))`
+
+  const child = spawnForTest(['bun', '-e', code], { env: { ...process.env, PATH: `${join(folder, 'bin')}:${process.env['PATH'] ?? ''}`, ANYHOST_NETWORK_MS: '3000' }, stdout: 'pipe', stderr: 'inherit' })
+  const said = await new Response(child.stdout).text()
+
+  expect(said).toContain('ended at its limit of 0.05 minutes')
+  const started = readFileSync(pids, 'utf8').trim().split(/\s+/)
+  expect(started).toHaveLength(2)
+  await until(() => started.every((pid) => Bun.spawnSync(['kill', '-0', pid], { stderr: 'ignore' }).exitCode !== 0), 'every process of the clone ending', 5000)
+  expect(readdirSync(join(folder, 'home'))).toEqual([])
+}, 30_000)
+
+test('an open whose place holds files and no checkout leaves them as they are', async () => {
+  const { base, work } = repository()
+  const target = join(base, 'restored')
+  write(join(target, 'mine.txt'), 'mine\n')
+  const journal = journalOf()
+
+  await expect(journal.restore(await journal.capture(work), target, false)).rejects.toThrow(`${target} holds files and no checkout of its own`)
+
+  expect(readdirSync(target)).toEqual(['mine.txt'])
+  expect(readFileSync(join(target, 'mine.txt'), 'utf8')).toBe('mine\n')
 })

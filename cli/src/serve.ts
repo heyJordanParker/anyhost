@@ -3,7 +3,7 @@ import type { CmodInterfaces } from 'claude-code'
 import { once } from 'node:events'
 import { rmSync } from 'node:fs'
 import { mkdir, rm, stat } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { provide, providers, type BoardTasks, type BoardThread, type BoardThreads, type Usage } from '@cmodjs/core/mod.js'
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
@@ -34,6 +34,7 @@ import { filesUnder, ownerOf, transcriptOf, watchedFolders, type Tool } from './
 
 const BACKUP_MS = Number(process.env['ANYHOST_BACKUP_MS'] ?? 60_000)
 const SWEEP_ALL_MS = 60 * 60_000
+const START_ANSWER_MS = Number(process.env['ANYHOST_START_ANSWER_MS'] ?? 25_000)
 const LIST_EVERY_MS = Number(process.env['ANYHOST_LIST_EVERY_MS'] ?? 1000)
 const READ_MS = 1000
 const readFailed = (what: string) => (error: unknown) => console.error(`${new Date().toISOString()} anyhost could not read ${what}: ${error instanceof Error ? error.message : String(error)}`)
@@ -1336,10 +1337,20 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     await removeMachine(relay, id)
     machinesChanged('machines')
   }
-  const startOn = async (machine: string, folder: string, prompt: string, task?: Task): Promise<{ readonly session: string; readonly machine: string }> => {
-    const session = await startNew(capture, machine, folder, prompt, mover, task)
+  const startOn = async (machine: string, folder: string, prompt: string, task?: Task, id?: string): Promise<{ readonly session: string; readonly machine: string }> => {
+    const session = await startNew(capture, machine, folder, prompt, mover, task, id)
     await marks.change((shared) => ({ ...shared, lastMachine: machine || device.name }))
     return { session, machine: machine || device.name }
+  }
+  const answeredInTime = async <T,>(machine: string, folder: string, start: (session: string) => Promise<T>, session: string = crypto.randomUUID()): Promise<T> => {
+    let project = basename(folder) || 'its folder'
+    void capture.repositoryOf({ folder }).then((found) => void (project = found?.repository === undefined ? project : basename(found.repository)), () => undefined)
+    const late = Promise.withResolvers<never>()
+    const timer = setTimeout(
+      () => late.reject(new Error(`${machine} is still getting ${project} ready. Session ${session.slice(0, 8)} starts there by itself once it is, so do not start it again. If it is not listed in 30 minutes, its start failed.`)),
+      START_ANSWER_MS,
+    )
+    return await Promise.race([start(session), late.promise]).finally(() => clearTimeout(timer))
   }
   type Revalidated<T> = { readonly last?: T | undefined; readonly keep?: (value: T) => void; readonly unknown?: T }
   const resyncs: (() => void)[] = []
@@ -1824,7 +1835,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           }),
         invite: () => joinedOnly(() => inviteMachine(relay)),
         remove: (machine) => joinedOnly(async () => await removeOther((await machineNamed(machine)).id)),
-        start: (machine, folder, prompt = '', { agentType } = {}) => joinedOnly(async () => await startOn((await machineNamed(machine)).name, folder, prompt, agentType === undefined ? undefined : { agentType })),
+        start: (machine, folder, prompt = '', { agentType } = {}) =>
+          joinedOnly(async () => {
+            const { name } = await machineNamed(machine)
+            return await answeredInTime(name, folder, (session) => startOn(name, folder, prompt, agentType === undefined ? undefined : { agentType }, session))
+          }),
         move: (session, machine) =>
           joinedOnly(async () => {
             const moving = await move(capture, session, (await machineNamed(machine)).name, mover)
@@ -1908,7 +1923,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       const startOff = async (named: string | undefined, notHeld: () => Error, cwd: string, prompt: string, task: Task | undefined, id?: string): Promise<string> => {
         const target = isJoined() ? (await machinesForList()).devices.find(({ id, name }) => id === named || name === named) : undefined
         if (target === undefined || target.id === device.id || relay.connectedMachines().some(({ id }) => id === target.id)) throw notHeld()
-        return await startNew(capture, target.name, cwd, prompt, mover, task, id)
+        return await answeredInTime(target.name, cwd, (session) => startNew(capture, target.name, cwd, prompt, mover, task, session), id)
       }
       const readOff = async (session: string, part: string, options: Readonly<Record<string, unknown>>): Promise<unknown> => await readSession(capture, (await offSession(session)).agent, part, options, snapshots.restore)
       const listedOf = ({ agent, machine }: { readonly agent: Agent; readonly machine: DeviceRef }) => ({

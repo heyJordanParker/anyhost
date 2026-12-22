@@ -1,9 +1,9 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
-import { claimOn, isUploaded, LAPTOP, logOf, postTo, roots, runningOn, runsOn, serveOn, SESSION, stepsOf, stopsOf, uploadsOf, WORKER, workerOn } from './program.ts'
+import { claimOn, cmodServeOf, holdClones, isUploaded, LAPTOP, logOf, postTo, programRun, roots, runningOn, runsOn, serveOn, SESSION, spawnForTest, stepsOf, temporaryFolder, stopsOf, uploadsOf, withCmod, WORKER, workerOn } from './program.ts'
 
 test("a move waits for the turn to end, releases the laptop's copy through cmod, uploads and seals the session, and the worker restores it and opens it through cmod, which resumes it as the same agent", async () => {
   const relay = await memoryRelay()
@@ -113,3 +113,43 @@ test('a program that restarts while a move released its copy opens that session 
   await until(() => runsOn(laptop.folder).some((run) => run.session === SESSION), 'the program opening the released session again', 15_000)
   expect(logOf(laptop.folder, 'cmod.log').filter((line) => line.startsWith('sessions open'))).toEqual([`sessions open ${SESSION}`])
 }, 60_000)
+
+test("while a move fills a new checkout no folder is in its place, and a start there waits, then finds the moved session's commits and files", async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay, LAPTOP, {}, ['sleep', '600'], withCmod({}))
+  const worker = await workerOn(relay)
+  const clones = holdClones(worker)
+  const origin = join(temporaryFolder(), 'work.git')
+  const git = (...args: string[]): void => void Bun.spawnSync(['git', '-C', laptop.cwd, '-c', 'user.name=Ada', '-c', 'user.email=ada@example.com', ...args], { stderr: 'ignore' })
+  git('init', '-q', '--bare', '-b', 'main', origin)
+  git('init', '-q', '-b', 'main')
+  git('remote', 'add', 'origin', origin)
+  git('add', '.')
+  git('commit', '-q', '-m', 'Plan the trip')
+  git('push', '-q', 'origin', 'main')
+  writeFileSync(join(laptop.cwd, 'hotel.txt'), 'booked\n')
+  git('add', '.')
+  git('commit', '-q', '-m', 'Book the hotel')
+  writeFileSync(join(laptop.cwd, 'train.txt'), 'not yet\n')
+  cmodServeOf(laptop).keys.set(laptop.cwd, { repository: 'example.com/ada/work', repositoryUrl: origin, root: laptop.cwd })
+  const place = join(worker.env['HOME'] ?? '', 'work')
+
+  expect((await postTo(laptop.socket, '/move', { session: SESSION, machine: WORKER.name })).status).toBe(200)
+  await until(() => clones.cloned().length > 0, 'the worker cloning', 30_000)
+  const run = programRun(laptop.env, 'new', WORKER.name, laptop.cwd, 'Pack')
+  const started = spawnForTest(run.argv, { env: run.env, stdout: 'pipe', stderr: 'inherit' })
+  await until(async () => (await relay.wanted()).size === 2, 'the start being wanted', 15_000)
+  await Bun.sleep(2000)
+
+  expect(existsSync(place)).toBe(false)
+  expect(runsOn(worker.folder)).toEqual([])
+
+  clones.release()
+  expect(await started.exited).toBe(0)
+  expect((await stepsOf(laptop.socket)).last.step).toBe('moved')
+  expect(runsOn(worker.folder).map(({ cwd }) => realpathSync(cwd))).toEqual([realpathSync(place), realpathSync(place)])
+  expect(readFileSync(join(place, 'hotel.txt'), 'utf8')).toBe('booked\n')
+  expect(readFileSync(join(place, 'train.txt'), 'utf8')).toBe('not yet\n')
+  expect(Bun.spawnSync(['git', '-C', place, 'log', '-1', '--format=%s']).stdout.toString().trim()).toBe('Book the hotel')
+  expect(clones.cloned()).toHaveLength(1)
+}, 90_000)

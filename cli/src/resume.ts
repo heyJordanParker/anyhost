@@ -6,7 +6,7 @@ import { basename, dirname, join } from 'node:path'
 import type * as Protocol from '../../relay/protocol.ts'
 import { basesOf, checkoutOfEntry, continueJournal, isCodePart, journalIn, journalOf, linesOf, recordForkStarts, recordSource, recordSummary, saveFile, sha256, stopJournal, tailOf, workingFolderOf, writeIndex, type Capture, type FileState, type IndexedSession, type RecordHeader } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim } from './claims.ts'
-import { cloneRemote } from './code.ts'
+import { checkoutPlaced, cloneRemote, isUnfinishedCheckout, placeCheckout } from './code.ts'
 import { boardData, cmod, cmodPath, dataFolders, devicesOf, runningHere, type MachineRoots } from './device.ts'
 import { relocate, rewritesContent, type Roots } from './relocate.ts'
 import { downloadJournal, indexesOf, listSessions, titleOfPrompt, type ListedSession, type Replayed, type ReplayedFile } from './sessions.ts'
@@ -44,7 +44,7 @@ async function isCheckoutOf(capture: Capture, folder: string, repository: string
 }
 
 async function findCheckout(capture: Capture, repository: string, checkouts: string): Promise<string | undefined> {
-  const names = (await isFolder(checkouts)) ? await readdir(checkouts) : []
+  const names = (await isFolder(checkouts)) ? (await readdir(checkouts)).filter((name) => !isUnfinishedCheckout(name)) : []
   for (const root of [...knownCheckouts(capture), ...names.map((name) => join(checkouts, name))]) if (await isCheckoutOf(capture, root, repository)) return root
   return undefined
 }
@@ -82,9 +82,12 @@ export async function localFolder(capture: Capture, session: Pick<IndexedSession
 
 export async function cloneMissing(session: Pick<IndexedSession, 'repo' | 'repoUrl' | 'repoFolder'>, cwd: string, home: string, branch = ''): Promise<void> {
   const checkout = checkoutOfEntry({ ...session, cwd }, home)
-  if (session.repoUrl === undefined || (await isFolder(checkout))) return
-  console.log(`Cloning ${session.repoUrl} into ${checkout}`)
-  await cloneRemote(session.repoUrl, checkout, { branch })
+  const { repoUrl } = session
+  if (repoUrl === undefined) return
+  await checkoutPlaced(checkout)
+  if (await isFolder(checkout)) return
+  console.log(`Cloning ${repoUrl} into ${checkout}`)
+  await placeCheckout(checkout, (unfinished) => cloneRemote(repoUrl, unfinished, { branch }))
 }
 
 async function readStaged(file: ReplayedFile, offset: number, size: number): Promise<Uint8Array> {

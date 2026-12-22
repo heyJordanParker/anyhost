@@ -16,6 +16,8 @@ anyhost copies one established system for each of its parts.
 - Marks, pins, tag names, rules, project names, preferences and `anyhost/KeyValue` are documents of the replicated database `mod:anyhost`, as CouchDB leaves a conflict to the application. Changes made apart merge value by value, and the later one wins. A mark holds until the person prompts the session or it waits for them. Only Restore clears Deleted.
 - Deviation: each value in a document carries its time <- a pin and an archive of one session, made apart, both count.
 - A session's parent copies Kubernetes' `ownerReferences`: the one cmod records in its transcript, or names while it runs. The list follows each parent up to the agent at the top, and a fork with no parent lists under its source's parent.
+- A checkout anyhost makes copies how pnpm puts a package in place: made in a temporary folder beside its place, filled there, then renamed, so anyhost never leaves a half-made checkout in a project's place.
+- Deviation: pnpm overwrites what is in place, and anyhost keeps it <- a checkout holds the person's own work.
 - A copy of a session another machine holds copies Dropbox's conflicted copy: a turn the Pool refused becomes a fork titled `<title> (conflicted copy from <machine>)`, so no turn is lost.
 - Undo copies Gmail's Undo Send: an action with an undo toast waits in `anyhost.outbox` until the toast hides, and undo drops it.
 - cmod's Board travels with its machine and sessions: anyhost journals `board/` as the history `cmod-board@<device>` and `sessions/<session>/` in that session's journal, so a move carries them, and answers Board reads for a machine that is off from its copy in `boards/<device>`.

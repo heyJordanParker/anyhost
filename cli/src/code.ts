@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto'
-import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { stateFolder } from './device.ts'
-import { chanceOf } from './transcript.ts'
+import { chanceOf, familyOf } from './transcript.ts'
 
 const PUSH_GAP_MS = 10_000
 const LARGEST_CODE_FILE = 100 * 1024 * 1024
-const NETWORK_MS = 10 * 60_000
+const NETWORK_MS = Number(process.env['ANYHOST_NETWORK_MS'] ?? 10 * 60_000)
+const UNFINISHED = '.anyhost-'
 const PART_LIMIT = 64 * 1024
 const GROUP_BYTES = 2 ** 20
 const LARGEST_GROUP = 4 * GROUP_BYTES
@@ -67,13 +68,27 @@ type Repository = {
   readonly emptyTree: string
 }
 
-type Ran = { readonly code: number | null; readonly out: Uint8Array; readonly err: string }
+type Ran = { readonly code: number | null; readonly out: Uint8Array; readonly err: string; readonly isPastLimit?: boolean }
 type RunOptions = { readonly input?: Uint8Array | string; readonly env?: Readonly<Record<string, string>>; readonly deadline?: number }
 
 const textOf = (bytes: Uint8Array): string => new TextDecoder().decode(bytes)
 const linesOf = (bytes: Uint8Array): string[] => textOf(bytes).split('\n').filter((line) => line !== '')
 const sha256 = (bytes: Uint8Array | string): string => createHash('sha256').update(bytes).digest('hex')
 const exists = (path: string): Promise<boolean> => stat(path).then(() => true, () => false)
+
+class PastLimit extends Error {}
+
+function endFamily(child: { readonly pid: number; kill(): void }): void {
+  const [, ...started] = familyOf(child.pid)
+  child.kill()
+  for (const pid of started) {
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') console.error(`${new Date().toISOString()} anyhost could not end ${pid}, which git started: ${String(error)}`)
+    }
+  }
+}
 
 async function run(repo: Pick<Repository, 'cwd' | 'env'>, args: readonly string[], options: RunOptions = {}): Promise<Ran> {
   const child = Bun.spawn(['git', ...args], {
@@ -82,16 +97,27 @@ async function run(repo: Pick<Repository, 'cwd' | 'env'>, args: readonly string[
     stdin: options.input === undefined ? 'ignore' : typeof options.input === 'string' ? new TextEncoder().encode(options.input) : options.input,
     stdout: 'pipe',
     stderr: 'pipe',
-    ...(options.deadline === undefined ? {} : { timeout: options.deadline }),
   })
-  const [out, err, code] = await Promise.all([new Response(child.stdout).bytes(), new Response(child.stderr).text(), child.exited])
-  if (child.signalCode !== null) return { code: null, out, err: `ended by ${child.signalCode}${options.deadline === undefined ? '' : `, its limit being ${options.deadline / 60_000} minutes`}` }
+  let isPastLimit = false
+  const limit =
+    options.deadline === undefined
+      ? undefined
+      : setTimeout(() => {
+          isPastLimit = true
+          endFamily(child)
+        }, options.deadline)
+  const [out, err, code] = await Promise.all([new Response(child.stdout).bytes(), new Response(child.stderr).text(), child.exited]).finally(() => clearTimeout(limit))
+  if (isPastLimit) return { code: null, out, err: `ended at its limit of ${(options.deadline ?? 0) / 60_000} minutes`, isPastLimit }
+  if (child.signalCode !== null) return { code: null, out, err: `ended by ${child.signalCode}` }
   return { code, out, err: err.trim() }
 }
 
 async function git(repo: Pick<Repository, 'cwd' | 'env'>, args: readonly string[], options: RunOptions = {}): Promise<Uint8Array> {
   const done = await run(repo, args, options)
-  if (done.code !== 0) throw new Error(`git ${args.join(' ')} in ${repo.cwd} ${done.code === null ? done.err : `exited ${done.code}: ${done.err}`}`)
+  if (done.code !== 0) {
+    const reason = `git ${args.join(' ')} in ${repo.cwd} ${done.code === null ? done.err : `exited ${done.code}: ${done.err}`}`
+    throw done.isPastLimit === true ? new PastLimit(reason) : new Error(reason)
+  }
   return done.out
 }
 
@@ -608,12 +634,46 @@ export function httpsRemoteOf(url: string): string | undefined {
 async function readRemote<T>(url: string, read: (from: string, env: Readonly<Record<string, string>>) => Promise<T>): Promise<T> {
   const https = httpsRemoteOf(url)
   if (https === undefined) return await read(url, {})
-  return await read(https, { GIT_CONFIG_GLOBAL: '/dev/null' }).catch(() => read(url, {}))
+  return await read(https, { GIT_CONFIG_GLOBAL: '/dev/null' }).catch((error: unknown) => {
+    if (error instanceof PastLimit) throw error
+    return read(url, {})
+  })
+}
+
+export const isUnfinishedCheckout = (name: string): boolean => name.startsWith('.') && name.includes(UNFINISHED)
+
+const filling = new Map<string, Promise<boolean>>()
+
+export const checkoutPlaced = async (root: string): Promise<void> => void (await filling.get(root))
+
+export async function placeCheckout(root: string, fill: (unfinished: string) => Promise<void>): Promise<boolean> {
+  const other = filling.get(root)
+  if (other !== undefined) {
+    await other
+    return false
+  }
+  const placed = fillCheckout(root, fill).finally(() => filling.delete(root))
+  filling.set(root, placed)
+  return await placed
+}
+
+async function fillCheckout(root: string, fill: (unfinished: string) => Promise<void>): Promise<boolean> {
+  const unfinished = join(dirname(root), `.${basename(root)}${UNFINISHED}${crypto.randomUUID().slice(0, 8)}`)
+  try {
+    await mkdir(dirname(root), { recursive: true })
+    await fill(unfinished)
+    await rename(unfinished, root)
+    return true
+  } catch (error) {
+    await rm(unfinished, { recursive: true, force: true })
+    const { code = '', syscall = '' } = error as NodeJS.ErrnoException
+    if (syscall === 'rename' && ['ENOTEMPTY', 'EEXIST'].includes(code)) return false
+    throw error
+  }
 }
 
 export async function cloneRemote(url: string, root: string, options: { readonly origin?: string; readonly branch?: string; readonly noCheckout?: boolean } = {}): Promise<void> {
   const { origin = 'origin', branch = '', noCheckout = false } = options
-  await mkdir(dirname(root), { recursive: true })
   const flags = ['--origin', origin, ...(branch === '' ? [] : ['--branch', branch]), ...(noCheckout ? ['--no-checkout'] : [])]
   await readRemote(url, (from, env) => git({ cwd: dirname(root), env }, ['clone', '-q', ...flags, from, root], { deadline: NETWORK_MS }))
   await git({ cwd: root, env: {} }, ['remote', 'set-url', origin, url])
@@ -626,31 +686,29 @@ async function checkoutHere(root: string): Promise<Repository | undefined> {
 
 async function cloneAtBranch(record: CodeRecord & { readonly remote: Remote }, root: string): Promise<void> {
   const { url, name } = record.remote
-  console.log(`Cloning ${url} into ${root}`)
   if (record.branch !== null) {
     const isCloned = await cloneRemote(url, root, { origin: name, branch: record.branch }).then(
       () => true,
-      () => false,
+      (error: unknown) => {
+        if (error instanceof PastLimit) throw error
+        return false
+      },
     )
     if (isCloned) return
-    await rm(root, { recursive: true, force: true })
   }
   await cloneRemote(url, root, { origin: name })
 }
 
-async function checkoutAt(root: string, record: CodeRecord): Promise<{ repo: Repository; fresh: boolean }> {
-  const found = await checkoutHere(root)
-  if (found !== undefined) return { repo: found, fresh: false }
-  if (!(await isEmptyFolder(root))) throw new Error(`${root} holds files and no checkout of its own, so session ${record.session}'s code does not restore there.`)
-  await mkdir(dirname(root), { recursive: true })
+async function startCheckout(root: string, record: CodeRecord): Promise<Repository> {
   if (record.remote === null) await git({ cwd: dirname(root), env: {} }, ['init', '-q', root])
-  else {
-    console.log(`Cloning ${record.remote.url} into ${root}`)
-    await cloneRemote(record.remote.url, root, { origin: record.remote.name, noCheckout: true })
-  }
+  else await cloneRemote(record.remote.url, root, { origin: record.remote.name, noCheckout: true })
+  return await checkoutIn(root)
+}
+
+async function checkoutIn(root: string): Promise<Repository> {
   const repo = await openRepository(root, 'repo')
   if (repo === undefined) throw new Error(`git made ${root}, and it is not a checkout.`)
-  return { repo, fresh: true }
+  return repo
 }
 
 async function fetchCommits(repo: Repository, record: CodeRecord, parts: ReadonlyMap<string, Uint8Array>, fresh: boolean): Promise<void> {
@@ -751,24 +809,46 @@ export async function restoreCode(header: Uint8Array, readPart: (path: string) =
   const { subfolder } = record
   if (subfolder !== '' && !target.endsWith(`${sep}${subfolder}`)) throw new Error(`${target} does not end in ${subfolder}, the folder session ${record.session} worked in under its checkout.`)
   const root = subfolder === '' ? target : target.slice(0, -subfolder.length - 1)
-  if (!isMove && (await checkoutHere(root)) !== undefined) return target
-  if (!isMove && record.remote !== null) {
-    await cloneAtBranch({ ...record, remote: record.remote }, root)
-    return target
+  const found = await checkoutHere(root)
+  if (found === undefined) {
+    const holdsOther = `${root} holds files and no checkout of its own, so session ${record.session}'s code does not restore there.`
+    if (!(await isEmptyFolder(root))) throw new Error(holdsOther)
+    const { remote } = record
+    if (remote !== null) console.log(`Cloning ${remote.url} into ${root}`)
+    const isOpen = !isMove && remote !== null
+    const isPlaced = await placeCheckout(root, (unfinished) => (isOpen ? cloneAtBranch({ ...record, remote }, unfinished) : fillWithSession(unfinished, record, parts)))
+    if ((await checkoutHere(root)) === undefined) throw new Error(holdsOther)
+    if (isPlaced && !isOpen) await rememberJournaled(await checkoutIn(root), record)
+    if (isPlaced) return target
   }
-  const { repo, fresh } = await checkoutAt(root, record)
-  const here = fresh ? 'none' : await workIn(repo, record)
+  if (!isMove) return target
+  const repo = found ?? (await checkoutIn(root))
+  const here = await workIn(repo, record)
   if (here === 'own') {
     console.log(`${root} holds uncommitted changes of its own, so session ${record.session}'s uncommitted code stays in R2 and was not applied there.`)
     return target
   }
+  await applySession(repo, record, parts, false, here)
+  await rememberJournaled(repo, record)
+  return target
+}
+
+async function fillWithSession(unfinished: string, record: CodeRecord, parts: ReadonlyMap<string, Uint8Array>): Promise<void> {
+  const repo = await startCheckout(unfinished, record)
+  await applySession(repo, record, parts, true, 'none')
+  const kept = keptIndexOf(repo)
+  await rm(kept, { force: true })
+  checkedIgnores.delete(kept)
+}
+
+async function applySession(repo: Repository, record: CodeRecord, parts: ReadonlyMap<string, Uint8Array>, fresh: boolean, here: 'session' | 'none'): Promise<void> {
   await fetchCommits(repo, record, parts, fresh)
   if (record.head !== null && (await commitOf(repo, record.head)) === null) {
     throw new Error(`Session ${record.session}'s HEAD ${record.head.slice(0, 8)} is on neither ${record.remote?.url ?? 'a remote'} nor refs/anyhost/${record.session}.`)
   }
   const localHead = fresh ? null : await commitOf(repo, 'HEAD')
   if (localHead !== null && record.head !== null && (await run(repo, ['merge-base', localHead, record.head])).code !== 0) {
-    throw new Error(`${root} holds a checkout that shares no history with session ${record.session}'s ${record.head.slice(0, 8)}.`)
+    throw new Error(`${repo.cwd} holds a checkout that shares no history with session ${record.session}'s ${record.head.slice(0, 8)}.`)
   }
   await moveBranches(repo, record, fresh)
   if (here !== 'session') {
@@ -784,6 +864,4 @@ export async function restoreCode(header: Uint8Array, readPart: (path: string) =
     console.log(`${record.branch} tracked ${record.upstream}, which this checkout does not have.`)
   }
   await check(repo, record)
-  await rememberJournaled(repo, record)
-  return target
 }

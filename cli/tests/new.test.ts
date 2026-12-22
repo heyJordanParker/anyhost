@@ -1,9 +1,9 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
-import { anyhostOn, cmodServeOf, programRun, killMachine, LAPTOP, logOf, machineFor, runsOn, serveOn, spawnForTest, startedOn, tripOn, withCmod, WORKER, workerOn } from './program.ts'
+import { anyhostOn, cmodServeOf, holdClones, programRun, killMachine, LAPTOP, logOf, machineFor, runsOn, serveOn, spawnForTest, startedOn, tripOn, withCmod, WORKER, workerOn } from './program.ts'
 
 test('anyhost new starts a session on the worker in a terminal of herdr-core in its clone of the same repository, as the machine the session wants', async () => {
   const relay = await memoryRelay()
@@ -87,3 +87,39 @@ test('anyhost new run by an agent starts the session as its task, so it lists un
   expect(code).toBe(0)
   expect(logOf(worker.folder, 'cmod.log').filter((line) => line.startsWith('sessions start'))).toEqual([`sessions start Book the train --parent ${agent} --cwd ${run?.cwd} --id ${run?.session}`])
 }, 60_000)
+
+test('two starts on a worker that still clones the repository each run once in the whole checkout, an app told its session starts by itself and anyhost new waiting', async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const worker = await workerOn(relay)
+  const clones = holdClones(worker)
+  const cmod = cmodServeOf(laptop)
+  await serveOn({ ...withCmod(laptop.env), ANYHOST_START_ANSWER_MS: '2000' })
+  await cmod.provides('anyhost/Machines')
+  await until(() => relay.isConnected(LAPTOP.id), 'the laptop connecting')
+  const checkout = tripOn(laptop)
+  const plans = join(checkout, 'plans')
+  const origin = new TextDecoder().decode(Bun.spawnSync(['git', '-C', checkout, 'config', '--get', 'remote.origin.url']).stdout).trim()
+  cmod.keys.set(plans, { repository: 'example.com/ada/trip', repositoryUrl: origin, root: checkout })
+  const place = join(worker.env['HOME'] ?? '', 'trip')
+
+  const run = programRun(laptop.env, 'new', WORKER.name, plans, 'Book the hotel')
+  const waiting = spawnForTest(run.argv, { env: run.env, stdout: 'pipe', stderr: 'pipe' })
+  await until(() => clones.cloned().length > 0, 'the worker cloning', 30_000)
+  const told = await cmod.call('anyhost/Machines', 'start', WORKER.id, plans, 'Book the train').then(() => 'started', (error: unknown) => (error as Error).message)
+
+  expect(told).toMatch(new RegExp(`${WORKER.name} is still getting trip ready\\. Session [0-9a-f]{8} starts there by itself once it is, so do not start it again\\. If it is not listed in 30 minutes, its start failed\\.$`))
+  expect(waiting.exitCode).toBe(null)
+  expect(runsOn(worker.folder)).toEqual([])
+  expect(existsSync(place)).toBe(false)
+
+  clones.release()
+  expect(await waiting.exited).toBe(0)
+  await until(() => runsOn(worker.folder).length === 2, 'both sessions running', 30_000)
+  const runs = runsOn(worker.folder)
+  expect(runs.map(({ command }) => command.replace(/^.* /, '')).toSorted()).toEqual(['hotel', 'train'])
+  expect(runs.some(({ session }) => session.startsWith(/Session (\w+)/.exec(told)?.[1] ?? '-'))).toBe(true)
+  expect(runs.map(({ cwd }) => realpathSync(cwd))).toEqual([realpathSync(join(place, 'plans')), realpathSync(join(place, 'plans'))])
+  expect(readFileSync(join(place, 'plans', 'route.md'), 'utf8')).toBe('Lisbon, then Porto\n')
+  expect(clones.cloned()).toHaveLength(1)
+}, 90_000)

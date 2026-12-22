@@ -564,6 +564,15 @@ export function tripOn(laptop: { readonly env: Record<string, string> }): string
   git('-C', checkout, 'push', 'origin', 'main')
   return checkout
 }
+export function holdClones(machine: { readonly folder: string }): { readonly cloned: () => string[]; readonly release: () => void } {
+  const held = join(machine.folder, 'clones.held')
+  writeFileSync(held, '')
+  script(
+    join(machine.folder, 'bin', 'git'),
+    `#!/bin/sh\n${Bun.which('git')} "$@"\nended=$?\nif [ "$1" = clone ]; then\n  for last; do :; done\n  echo "$last" >> '${join(machine.folder, 'clones.log')}'\n  while [ -f '${held}' ]; do sleep 0.05; done\nfi\nexit $ended\n`,
+  )
+  return { cloned: () => logOf(machine.folder, 'clones.log'), release: () => rmSync(held) }
+}
 export const sentOn = (folder: string): string[] => logOf(folder, 'sent.log')
 export const terminalIn = (address: string, argv: readonly string[], labels: Readonly<Record<string, string>>, running: readonly string[] = argv) => ({ address, argv, state: 'live', pid: 4000, labels, foreground: { argv: running, pid: 4000 } })
 export const coreEvent = (type: string, terminal: string, data: object) => ({ jsonrpc: '2.0', method: 'event', params: { type, terminal, data, seq: 0 } })
