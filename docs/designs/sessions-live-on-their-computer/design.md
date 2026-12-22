@@ -130,7 +130,7 @@ Computers with no direct path are linked by Tailscale's own relays. A Cloudflare
 Each step is one release, sent only while every computer is on, so two versions never run beside each other.
 1. **Backup.** The 1,484 sessions with no file on Jordans-M2-MBP, only an old copy in R2, are first put back on its disk. Each computer takes its first whole snapshot. Then `snapshots.ts`'s pass over sessions goes. #th_ofzlchejknpd
 2. **Move.** `restore`, `backup` and `isOnline`, then cmod's window. 0.31.0 is not published. #th_7vku54julwhu
-3. **The old copies stop.** Journals, batches, chunks, claims, code copies and their code go from `capture.ts`, `claims.ts`, `code.ts`, `move.ts` and `relay/`. **R2 is emptied of all but the backup only after** every session in the list is in a snapshot, 50 picked at random restore byte for byte, and Jordan's 20 newest do too. The list of what goes is posted first.
+3. **The old copies stop.** `shared.json`, `state/`, journals, batches, chunks, claims, code copies and their code go from `capture.ts`, `claims.ts`, `code.ts`, `move.ts` and `relay/`. **R2 is emptied of all but the backup only after** every session in the list is in a snapshot, 50 picked at random restore byte for byte, and Jordan's 20 newest do too. The list of what goes is posted first.
 4. **The relay goes,** once Jordan agrees to the two changes above.
 
 Threads this replaces, closed on acceptance: #th_l3snkq4hhrto, #th_o2o5xm33q77g, #th_zfjbi7mpc6cl, #th_da7prv4vcakn, #th_oz76c7o6m76z, #th_rprnokcilxcr.
@@ -149,4 +149,4 @@ With `bun test --cwd cli ./tests/<file>`:
 - After step 4, no Worker runs in Jordan's account for anyhost.
 
 ## Revisions
-1. The first.
+1. First.
