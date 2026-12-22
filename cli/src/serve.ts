@@ -1992,7 +1992,8 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         linked.set(changed.id, { device: changed, connected })
         if (was === undefined || was === connected) return
         void heldSessions().then((held) => {
-          for (const each of held) if (each.machine.id === changed.id) sessions.tell('Change', { session: each.agent.id, part: 'running', data: listedOf(each) })
+          // @ts-expect-error @cmodjs/core 29 types data with no null, which cmod 32 takes to drop a row
+          for (const each of held) if (each.machine.id === changed.id) sessions.tell('Change', { session: each.agent.id, part: 'running', data: connected ? null : listedOf(each) })
         }, readFailed(`the sessions of ${changed.name}`))
       }
       let isSyncing = true

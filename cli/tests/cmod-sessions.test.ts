@@ -8,7 +8,7 @@ import { openDatabase } from '../src/capture.ts'
 
 type Listed = { readonly id: string; readonly title: string; readonly cwd: string; readonly isRunning: boolean; readonly visitedAt?: string; readonly device?: { readonly id: string; readonly name: string } }
 type Refused = { readonly code: number; readonly message: string }
-type Change = { readonly session: string; readonly part: string; readonly data?: Listed }
+type Change = { readonly session: string; readonly part: string; readonly data?: Listed | null }
 
 const NOT_HELD = -32098
 const MESSAGES = [{ id: 'm1', role: 'user', text: 'Plan the trip' }]
@@ -174,7 +174,7 @@ test("cmod/Sessions answers each action on a session of a machine that is off as
   expect(claims.get(SESSION)).toBe(LAPTOP.id)
 }, 120_000)
 
-test("a machine going offline or back tells cmod each session it holds once, with the session's data so no listener reads it back, and this machine's own relay reconnect, with every other machine as it was, tells nothing", async () => {
+test("a machine going offline tells cmod each session it holds once, with the session's data so no listener reads it back, its return takes each out of the answer with null data, and this machine's own relay reconnect, with every other machine as it was, tells nothing", async () => {
   const { relay, cmod, changes, reconnect } = await laptopOff()
   const told = (from: number): Change[] => changes().slice(from).filter(({ session, part }) => session === SESSION && part === 'running')
   const nextTold = (from: number): Promise<void> => cmod.once(() => told(from).length > 0)
@@ -183,6 +183,7 @@ test("a machine going offline or back tells cmod each session it holds once, wit
   const beforeBack = changes().length
   reconnect()
   await nextTold(beforeBack)
+  const cameBack = told(beforeBack)
   const beforeOwn = changes().length
   relay.disconnect(WORKER.id)()
   await until(() => relay.isConnected(WORKER.id), 'the worker connecting again')
@@ -191,6 +192,7 @@ test("a machine going offline or back tells cmod each session it holds once, wit
   await nextTold(reconnected)
 
   expect(wentOff.map(({ data }) => data?.device)).toEqual([{ id: LAPTOP.id, name: LAPTOP.name }])
+  expect(cameBack.map(({ data }) => data)).toEqual([null])
   expect(told(beforeOwn).map(({ data }) => ({ id: data?.id, device: data?.device }))).toEqual([{ id: SESSION, device: { id: LAPTOP.id, name: LAPTOP.name } }])
 }, 120_000)
 

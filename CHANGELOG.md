@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.28.3] - 2026-12-22
+
+### Fixed
+
+- When a machine connects again, its sessions no longer stay in the other machines' lists as those of a machine that is off, so a deleted one leaves them too. This needs cmod 32.
+
 ## [0.28.2] - 2026-12-22
 
 ### Fixed

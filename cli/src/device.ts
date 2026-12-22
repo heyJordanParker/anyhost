@@ -71,7 +71,7 @@ type WaitCondition = SessionProcess['status'] | 'ended'
 
 export type SessionRead = (session: string) => Promise<Listing | undefined>
 type CmodChange = CmodInterfaces['cmod/Sessions']['events']['Change']
-export type SessionChange = Omit<CmodChange, 'status'> & { readonly status?: NonNullable<CmodChange['status']> & Pick<Listed, 'activity'> }
+export type SessionChange = Omit<CmodChange, 'status' | 'data'> & { readonly data?: CmodChange['data'] | null; readonly status?: NonNullable<CmodChange['status']> & Pick<Listed, 'activity'> }
 export type RunningReader = {
   readonly all: () => Promise<readonly Running[]>
   readonly one: (session: string) => Promise<readonly Running[]>
@@ -120,6 +120,7 @@ export function runningReader(device: string, sessionRead: () => SessionRead | u
   const heard = (change: SessionChange): Promise<readonly Running[]> => {
     const { session, part, data, status } = change
     const process = status?.process
+    if (data === null) return inTurn(async () => known)
     if (part === 'running' && data !== undefined) return inTurn(async () => (known = [...known.filter(({ id }) => id !== session), ...runsOn(device)(data)].sort(byId)))
     if (part === 'status' && process !== undefined && known.some(({ id }) => id === session)) return inTurn(async () => (known = known.map((each) => (each.id === session ? ({ ...each, process, activity: status?.activity } as Running) : each))))
     return one(session)
