@@ -4,6 +4,9 @@ import type { ByteRange, DeviceRef } from '../../relay/protocol.ts'
 import type { Relay } from './relay.ts'
 
 export const BACKUP = 'backup/'
+const REMOVED = `${BACKUP}removed`
+const LISTED_ONCE = ['keys/', 'snapshots/', 'index/']
+const ADDS_ONLY = '/adds'
 const LIST_TYPE = 'application/vnd.x.restic.rest.v2'
 const LARGEST_PACK_BYTES = 256 * 2 ** 20
 const SNAPSHOT_DEADLINE_MS = 30 * 60_000
@@ -41,6 +44,24 @@ async function readObject(relay: Relay, key: string, range?: ByteRange): Promise
 
 const answerRestic = (relay: Relay): ((request: Request) => Promise<Response>) => {
   let newKey: { readonly key: string; readonly bytes: Uint8Array } | undefined
+  const known = new Map<string, Map<string, number>>()
+  let removedSeen: string | undefined
+  let isRemovalTold = false
+  const removedNow = async (): Promise<string> => {
+    const answer = await relay.runOne({ op: 'get', key: REMOVED })
+    return answer.status === 200 ? answer.etag : ''
+  }
+  const list = async (name: string): Promise<Map<string, number>> => new Map((await relay.list(`${BACKUP}${name}`)).map(({ key, size }) => [key.slice(BACKUP.length + name.length), size]))
+  const listKnown = async (name: string): Promise<Map<string, number>> => {
+    const removed = await removedNow()
+    if (removed !== removedSeen) known.clear()
+    removedSeen = removed
+    const kept = known.get(name)
+    if (kept !== undefined) return kept
+    const listed = await list(name)
+    known.set(name, listed)
+    return listed
+  }
   const put = async (key: string, bytes: Uint8Array): Promise<boolean> => (await relay.runOne({ op: 'put', key, bytes, if: { none: '*' } })).status === 200
   const createConfig = async (key: string, bytes: Uint8Array): Promise<Response> => {
     const isCreated = await put(key, bytes)
@@ -50,23 +71,31 @@ const answerRestic = (relay: Relay): ((request: Request) => Promise<Response>) =
   }
   return async (request) => {
     const { pathname, searchParams } = new URL(request.url, 'http://backup')
-    const name = pathname.slice(1)
+    const isAdding = pathname.startsWith(`${ADDS_ONLY}/`)
+    const name = pathname.slice(isAdding ? ADDS_ONLY.length + 1 : 1)
+    const folder = name.slice(0, name.indexOf('/') + 1)
     const key = `${BACKUP}${name}`
     if (request.method === 'POST' && searchParams.get('create') === 'true') return new Response()
     if (name.endsWith('/')) {
-      const listed = await relay.list(key)
-      return Response.json(listed.map((object) => ({ name: object.key.slice(key.length), size: object.size })), { headers: { 'content-type': LIST_TYPE } })
+      const listed = await (isAdding && LISTED_ONCE.includes(name) ? listKnown(name) : list(name))
+      return Response.json([...listed].map(([file, size]) => ({ name: file, size })), { headers: { 'content-type': LIST_TYPE } })
     }
     switch (request.method) {
       case 'POST': {
         const bytes = await request.bytes()
         if (name === 'config') return await createConfig(key, bytes)
+        if (folder === 'locks/') isRemovalTold = false
         if (name.startsWith('keys/')) newKey = { key, bytes }
         else await put(key, bytes)
+        known.get(folder)?.set(name.slice(folder.length), bytes.length)
         return new Response()
       }
       case 'DELETE':
         if (name === 'config') return new Response(null, { status: 403 })
+        if (LISTED_ONCE.includes(folder) && !isRemovalTold) {
+          await relay.runOne({ op: 'put', key: REMOVED, bytes: new TextEncoder().encode(crypto.randomUUID()) })
+          isRemovalTold = true
+        }
         await relay.runOne({ op: 'delete', keys: [key] })
         return new Response()
       case 'HEAD': {
@@ -97,9 +126,9 @@ export function openBackup({ relay, device, folder, program }: { readonly relay:
   })
   const env = { RESTIC_REPOSITORY: `rest:http+unix://${socket}:/`, RESTIC_CACHE_DIR: join(folder, 'restic'), TZ: 'UTC' }
 
-  const run = async ([command = '', ...args]: readonly string[], options: { readonly stdout?: string; readonly cwd?: string; readonly timeout?: number } = {}): Promise<Ran> => {
+  const run = async ([command = '', ...args]: readonly string[], options: { readonly stdout?: string; readonly cwd?: string; readonly timeout?: number; readonly repository?: string } = {}): Promise<Ran> => {
     const child = Bun.spawn([program, command, '--quiet', '--insecure-no-password', '--retry-lock', LOCK_WAIT, ...args], {
-      env: { ...process.env, ...env },
+      env: { ...process.env, ...env, ...(options.repository === undefined ? {} : { RESTIC_REPOSITORY: options.repository }) },
       stdin: 'ignore',
       stdout: options.stdout === undefined ? 'ignore' : Bun.file(options.stdout),
       ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
@@ -109,7 +138,7 @@ export function openBackup({ relay, device, folder, program }: { readonly relay:
     const [error, code] = await Promise.all([new Response(child.stderr).text(), child.exited])
     return { code, error: error.trim() }
   }
-  const succeed = async (args: readonly string[], options?: { readonly cwd?: string; readonly timeout?: number }): Promise<void> => {
+  const succeed = async (args: readonly string[], options?: { readonly cwd?: string; readonly timeout?: number; readonly repository?: string }): Promise<void> => {
     const { code, error } = await run(args, options)
     if (code !== 0) throw new Error(`restic ${args[0]} failed with ${code}: ${error}`)
   }
@@ -132,7 +161,7 @@ export function openBackup({ relay, device, folder, program }: { readonly relay:
 
   const take = async (session: string, source: readonly string[], at?: number, cwd?: string): Promise<void> => {
     await repository()
-    await succeed(['backup', '--host', device.id, '--tag', tagOf(session), ...(at === undefined ? [] : ['--time', timeOf(at)]), ...source], { timeout: SNAPSHOT_DEADLINE_MS, ...(cwd === undefined ? {} : { cwd }) })
+    await succeed(['backup', '--host', device.id, '--tag', tagOf(session), ...(at === undefined ? [] : ['--time', timeOf(at)]), ...source], { timeout: SNAPSHOT_DEADLINE_MS, repository: `rest:http+unix://${socket}:${ADDS_ONLY}/`, ...(cwd === undefined ? {} : { cwd }) })
   }
 
   return {

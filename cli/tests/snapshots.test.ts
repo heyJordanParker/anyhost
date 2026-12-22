@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync
 import { dirname, join } from 'node:path'
 import type { Backup } from '../src/backup.ts'
 import { openDatabase } from '../src/capture.ts'
+import { EXPORT_TO_STDOUT } from '../src/snapshots.ts'
 import { backupOn, exportOf, installRestic } from './backups.ts'
 import { memoryRelay, until } from './memory.ts'
 import { anyhostOn, databasesOn, dataFolderOn, holdExports, HOST, isIndexed, isUploaded, LAPTOP, machineFor, OTHER_SESSION, PASS_MS, serveOn, SESSION, spawnForTest, temporaryFolder, whenUploaded, WORKER } from './program.ts'
@@ -51,6 +52,51 @@ test('an export that fails part way leaves no snapshot', async () => {
   await expect(backup.snapshot(SESSION, ['sh', '-c', 'echo Plan; exit 1'])).rejects.toThrow('restic backup failed')
 
   expect(await backup.restore(SESSION, join(folder, 'restored'))).toBe(false)
+}, 60_000)
+
+test('an export that fails before its reader opens fails its snapshot at once, and leaves nothing that waits', async () => {
+  const relay = await memoryRelay()
+  const { backup, folder } = await backupOn(relay, HOST)
+  const slowCat = join(folder, 'cat')
+  const failing = join(folder, 'cmod')
+  writeFileSync(slowCat, '#!/bin/sh\n/bin/sleep 0.3\nexec /bin/cat "$@"\n', { mode: 0o755 })
+  writeFileSync(failing, '#!/bin/sh\nexit 3\n', { mode: 0o755 })
+
+  await expect(backup.snapshot(SESSION, ['env', `PATH=${folder}:${process.env['PATH']}`, 'sh', '-c', EXPORT_TO_STDOUT, 'sh', failing, SESSION, join(folder, 'pipe')])).rejects.toThrow('restic backup failed')
+
+  expect(await backup.restore(SESSION, join(folder, 'restored'))).toBe(false)
+}, 15_000)
+
+test("a machine's later snapshots list only the locks in R2, also once another machine added some", async () => {
+  const relay = await memoryRelay()
+  const { backup } = await backupOn(relay, HOST)
+  const laptop = await backupOn(relay, LAPTOP)
+  await backup.snapshot(SESSION, exportOf('Plan the trip\n'))
+  await laptop.backup.snapshot(OTHER_SESSION, exportOf('Fix the login\n'))
+  const listed: string[] = []
+  relay.before = (op) => (op.op === 'list' ? void listed.push(op.prefix) : undefined)
+
+  await backup.snapshot(SESSION, exportOf('Plan the trip\nBook the train\n'))
+
+  expect(listed).toEqual(['backup/locks/', 'backup/locks/'])
+}, 60_000)
+
+test('a snapshot never counts on a file another machine removed since this one listed the backup', async () => {
+  const relay = await memoryRelay()
+  const { backup, folder } = await backupOn(relay, HOST)
+  const laptop = await backupOn(relay, LAPTOP)
+  const removed = `${'Fix the login '.repeat(2000)}\n`
+  await laptop.backup.snapshot(OTHER_SESSION, exportOf(removed), Date.parse('2026-11-01T09:00:00Z'))
+  await laptop.backup.snapshot(OTHER_SESSION, exportOf('Fix the logout\n'), Date.parse('2026-11-20T09:00:00Z'))
+  await backup.snapshot(SESSION, exportOf('Plan the trip\n'))
+  await laptop.backup.forget([OTHER_SESSION], '7d')
+  await laptop.backup.prune()
+
+  await backup.snapshot(SESSION, exportOf(removed))
+
+  const restored = join(folder, 'restored')
+  expect(await laptop.backup.restore(SESSION, restored)).toBe(true)
+  expect(readFileSync(restored, 'utf8')).toBe(removed)
 }, 60_000)
 
 test('two machines that snapshot into an empty bucket at once share one repository', async () => {
