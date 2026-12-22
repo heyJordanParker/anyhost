@@ -1,9 +1,9 @@
 import { expect } from 'bun:test'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { openBackup } from '../src/backup.ts'
-import { memoryRelay, welcomed, type MemoryRelay } from './memory.ts'
-import { HOST, LAPTOP, OTHER_SESSION, roots, SESSION, spawnForTest, temporaryFolder } from './program.ts'
+import { memoryRelay, until, welcomed, type MemoryRelay } from './memory.ts'
+import { HOST, LAPTOP, machineFor, OTHER_SESSION, PASS_MS, roots, serveOn, SESSION, spawnForTest, temporaryFolder } from './program.ts'
 import { test, whenTestEnds } from './test.ts'
 
 const backupOn = async (relay: MemoryRelay, device: typeof HOST) => {
@@ -74,3 +74,24 @@ test('forget keeps a snapshot a day for the days it is given, counted from the n
   expect(kept.map(({ time }) => time.slice(0, 13)).sort()).toEqual(['2026-11-08T09', '2026-11-10T17', '2026-11-14T09'])
   expect(await backup.restore(OTHER_SESSION, join(temporaryFolder(), 'other'))).toBe(true)
 }, 60_000)
+
+test('the program snapshots a session as it changes, and again once it changed and the interval passed', async () => {
+  const relay = await memoryRelay()
+  const host = await machineFor(relay, HOST)
+  mkdirSync(join(host.env['XDG_DATA_HOME'] ?? '', 'anyhost'), { recursive: true })
+  symlinkSync(Bun.which('restic') ?? 'restic', join(host.env['XDG_DATA_HOME'] ?? '', 'anyhost', 'restic'))
+  const laptop = await backupOn(relay, LAPTOP)
+  const transcript = join(host.env['HOME'] ?? '', '.claude', 'projects', '-work', `${SESSION}.jsonl`)
+  const line = (text: string): string => `{"type":"user","message":{"role":"user","content":"${text}"},"sessionId":"${SESSION}"}\n`
+  mkdirSync(dirname(transcript), { recursive: true })
+  writeFileSync(transcript, line('Plan the trip'))
+  const restored = join(laptop.folder, 'restored')
+  const holds = async (text: string): Promise<boolean> => (await laptop.backup.restore(SESSION, restored)) && readFileSync(restored, 'utf8').includes(text)
+
+  await serveOn({ ...host.env, ANYHOST_BACKUP_MS: PASS_MS, ANYHOST_SNAPSHOT_MS: PASS_MS })
+  await until(() => holds('Plan the trip'), 'the first snapshot', 60_000)
+  appendFileSync(transcript, line('Book the train'))
+  await until(() => holds('Book the train'), 'the next snapshot', 60_000)
+
+  expect(readFileSync(restored, 'utf8')).toBe(readFileSync(transcript, 'utf8'))
+}, 120_000)

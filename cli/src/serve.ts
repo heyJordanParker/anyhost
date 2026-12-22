@@ -23,6 +23,7 @@ import { placeBoard, readSession } from './resume.ts'
 import { HOOK_EVENTS, MAX_KEYS, type Device as Machine, type DeviceRef, type Mail, type Mailed, type Routed } from '../../relay/protocol.ts'
 import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, listSessions, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
 import { serveShell } from './shell.ts'
+import { keepSnapshots } from './snapshots.ts'
 import { startSync, type Sync } from './sync.ts'
 import { startNetwork, type Network } from './network.ts'
 import { profiled, PROFILE_MOST_SECONDS } from './profile.ts'
@@ -583,6 +584,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     (session, error) => problems.set(`upload ${session}`, error),
     () => relay.state.is === 'connected',
   )
+  const snapshots = keepSnapshots({ relay, device, db, problems, holders: () => capture.holders.known() })
+  const fileChanged = (session: string, tool: Tool, path: string): void => {
+    queue.add(session, tool, path)
+    if (tool === 'claude') snapshots.changed(session, path)
+  }
   let isTidied = false
   relay.on('welcome', () => {
     joining = undefined
@@ -662,7 +668,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     get checkouts() {
       return checkouts
     },
-    queue: (session, tool, path) => queue.add(session, tool, path),
+    queue: fileChanged,
     flush: (session, signal, onRelay) => queue.flush(session, signal, onRelay),
     running: readRunningNow,
     shown: shownNow,
@@ -960,7 +966,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     void sessionsOf(capture, path).then(
       (owners) => {
         for (const { session, tool } of owners) {
-          queue.add(session, tool, changed)
+          fileChanged(session, tool, changed)
           void followSummary(capture, session, tool, changed).then(summarized, readFailed(`the summary of ${session.slice(0, 8)}`))
         }
       },
@@ -1133,7 +1139,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   const queueFiles = (files: ReadonlyMap<string, ReadonlySet<string>>): void => {
     for (const [session, paths] of files) {
       const tool = journalOf(capture.db, session)?.tool ?? 'claude'
-      for (const path of paths) queue.add(session, tool, path)
+      for (const path of paths) fileChanged(session, tool, path)
     }
   }
   const sweepsAgain = new Map<string, boolean>()
@@ -1239,6 +1245,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     await settle('purges', () => purgesNext())
     await settle('t3', () => copyT3Marks(relay, capture.db))
     if (!isHearingCmod) refreshRunning()
+    void settle('snapshots', () => snapshots.takeDue())
     await settle('upkeep', upkeepInJob)
     await settle('herdr machines', () => keepHerdrReaching(relay, device))
   }
@@ -1600,7 +1607,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         if (source !== '') sourcesWaiting.set(session, source)
         placeSource(session)
         if (event === 'started') void releaseHeld(new Set([session])).catch(readFailed('the machine that holds a session started here'))
-        if (transcript !== undefined) queue.add(session, 'claude', transcript)
+        if (transcript !== undefined) fileChanged(session, 'claude', transcript)
         sweepSoon(session, event === 'turnEnd' || event === 'ended')
         return Response.json({})
       }

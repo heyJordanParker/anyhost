@@ -12,7 +12,8 @@ const NO_SNAPSHOT = 1
 export type Backup = {
   readonly program: string
   readonly env: Readonly<Record<string, string>>
-  snapshot(session: string, path: string): Promise<void>
+  snapshot(session: string, path: string, at?: number): Promise<void>
+  newest(): Promise<Map<string, number>>
   restore(session: string, path: string): Promise<boolean>
   forget(keep: string): Promise<void>
   close(): void
@@ -20,7 +21,9 @@ export type Backup = {
 
 type Ran = { readonly code: number; readonly error: string }
 
-const tagOf = (session: string): string => `session=${session}`
+const SESSION_TAG = 'session='
+const tagOf = (session: string): string => `${SESSION_TAG}${session}`
+const timeOf = (at: number): string => new Date(at).toISOString().slice(0, -1).replace('T', ' ')
 
 const rangeOf = (header: string | null): ByteRange | undefined => {
   const [, first, last] = /^bytes=(\d+)-(\d+)$/.exec(header ?? '') ?? []
@@ -88,7 +91,7 @@ export function openBackup({ relay, device, folder, program }: { readonly relay:
       return answer(request)
     },
   })
-  const env = { RESTIC_REPOSITORY: `rest:http+unix://${socket}:/`, RESTIC_CACHE_DIR: join(folder, 'restic') }
+  const env = { RESTIC_REPOSITORY: `rest:http+unix://${socket}:/`, RESTIC_CACHE_DIR: join(folder, 'restic'), TZ: 'UTC' }
 
   const run = async (args: readonly string[], files: { readonly stdin?: string; readonly stdout?: string } = {}): Promise<Ran> => {
     const child = Bun.spawn([program, ...args, '--quiet', '--insecure-no-password'], {
@@ -124,9 +127,18 @@ export function openBackup({ relay, device, folder, program }: { readonly relay:
   return {
     program,
     env,
-    async snapshot(session, path) {
+    async snapshot(session, path, at) {
       await repository()
-      await succeed(['backup', '--host', device.id, '--tag', tagOf(session), '--stdin-filename', session, '--stdin'], { stdin: path })
+      await succeed(['backup', '--host', device.id, '--tag', tagOf(session), ...(at === undefined ? [] : ['--time', timeOf(at)]), '--stdin-filename', session, '--stdin'], { stdin: path })
+    },
+    async newest() {
+      await repository()
+      const path = join(folder, 'snapshots.json')
+      const { code, error } = await run(['snapshots', '--json', '--latest', '1', '--group-by', 'tags'], { stdout: path })
+      if (code !== 0) throw new Error(`restic snapshots failed with ${code}: ${error}`)
+      const groups = (await Bun.file(path).json()) as readonly { readonly snapshots: readonly { readonly time: string; readonly tags?: readonly string[] }[] }[]
+      rmSync(path, { force: true })
+      return new Map(groups.flatMap(({ snapshots }) => snapshots.flatMap(({ time, tags = [] }) => tags.filter((tag) => tag.startsWith(SESSION_TAG)).map((tag): [string, number] => [tag.slice(SESSION_TAG.length), Date.parse(time)]))))
     },
     async restore(session, path) {
       await repository()

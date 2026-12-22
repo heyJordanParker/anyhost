@@ -13,6 +13,7 @@ export type MachineRoots = Omit<Roots, 'checkout'>
 
 export const stateFolder = (): string => join(process.env['XDG_STATE_HOME'] || join(homedir(), '.local', 'state'), 'anyhost')
 const dataHome = (): string => process.env['XDG_DATA_HOME'] || join(homedir(), '.local', 'share')
+export const resticProgram = (): string => join(dataHome(), 'anyhost', 'restic')
 const cmodStore = (): string => join(dataHome(), 'cmod')
 const cmodProgram = (): string => join(cmodStore(), 'programs', 'cmod')
 export const dataRoot = (): string => join(cmodStore(), 'data')

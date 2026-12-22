@@ -21,6 +21,7 @@ export const TIMES: Record<string, string> = {
   ANYHOST_WAIT_HOLD_MS: String(WAIT_HOLD_MS),
   ANYHOST_TOLD_LANDS_MS: String(TOLD_LANDS_MS),
   ANYHOST_SYNC_RETRY_MS: String(SYNC_RETRY_MS),
+  ANYHOST_SNAPSHOT_MS: 'Infinity',
 }
 
 Object.assign(process.env, TIMES)
