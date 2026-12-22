@@ -2,6 +2,14 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.30.2] - 2026-12-22
+
+### Fixed
+- A session started, moved or opened on a computer without the project runs only once the whole checkout is there. Before, a second start took the unfinished folder, and git deleted it under the session when the clone ran past its limit.
+- A clone past its limit leaves no folder and no git process.
+- Opening a session whose folder holds files but no checkout says so and leaves the files alone.
+- When a clone takes more than 25 seconds, an app is told that the computer is still getting the project ready, and the session starts by itself once it is.
+
 ## [0.30.1] - 2026-12-22
 
 ### Fixed
