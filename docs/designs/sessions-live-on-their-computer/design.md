@@ -3,7 +3,7 @@
 Board thread th_t2pzmc4hizny. cmod's part is what anyone can call, and how the Board is stored: [what you can call in cmod](https://github.com/heyJordanParker/cmod/blob/7ee4d818/docs/designs/what-you-can-call/design.md).
 
 ## Problem
-A relay in Cloudflare decides where each session runs, R2 stores 70 GB, and a daily limit stopped Jordan's work for 20 hours. Source: #th_t2pzmc4hizny-47iapj.
+A relay in Cloudflare decides where each session runs, R2 stores 70 GB, and a daily limit stopped work for 20 hours. Source: #th_t2pzmc4hizny-47iapj.
 
 **The rule:** the caller names what it wants, never where. cmod answers from this computer, else the one that has it, else the backup.
 
@@ -22,11 +22,10 @@ A relay in Cloudflare decides where each session runs, R2 stores 70 GB, and a da
 - anyhost machines, connect, join, and anyhost/Machines' invite, start, move
 - the relay
 ```
-anyhost gives cmod one link to each computer.
-- **`add`** works as today: it lists the Macs and Linux computers of his Tailscale network, or takes an ssh address, and installs herdr-core, cmod, and anyhost there. It gets the shared data and the key over the link.
-- **One that ssh can't reach:** he installs anyhost on it, and adds this computer from there. Tailscale vouches for both.
-- **The screens stay.** In place of the invite they show the install command.
-- **`remove`** writes a mark in the shared data, checked on each call. Its sessions stay in the backup.
+- **`add`** works as today: it lists the Macs and Linux computers of his Tailscale network, or takes an ssh address, and installs herdr-core, cmod, and anyhost there. The link brings it the shared data and the key.
+- **One that ssh can't reach:** he installs anyhost on it, and adds this computer from there.
+- **The screens stay,** with the install command for the invite.
+- **`remove`** writes a mark in the shared data, checked on each call.
 ### Depends on
 Tailscale, which lists his computers.
 
@@ -42,7 +41,7 @@ Tailscale, which lists his computers.
 - Deviation: turns the backup lacked become a separate session <- no turn is lost.
 ### API changes
 `cmod sessions move <session> <computer>`. It picks one of these inside:
-1. **The computer answers.** The new one copies the session while it runs. At the turn's end the old one holds new prompts, sends the last rows, and hands over. An earlier failure cancels it.
+1. **The computer answers.** The new one copies the session while it runs. At the turn's end the old one holds new prompts, sends the last rows, and hands over. A failure before that cancels it.
 2. **It is off.** The new one leaves a request in R2 and starts from the backup.
 
 **The session carries a count of its moves,** also in R2. The higher count wins, and the other copy ends. The request is one file per computer, written with R2's `If-Match`, so one of two writes wins.
@@ -55,7 +54,7 @@ Tailscale, which lists his computers.
 
 **While a computer misses another, it writes the time in its request file every 5 minutes.** The move window says a computer is off once its time is 6 minutes old, and until then that it is on but not responding.
 
-**A taken session stops, also with cmod stalled.** `cmod serve` reads its request each minute while a computer is missing. After a minute with no sign of life, the session's own hook reads it before the next prompt or tool call, 5 s at most. A copy that reaches Claude and not R2 goes on, and its extra turns become a separate session.
+**A taken session stops, also with cmod stalled.** `cmod serve` reads its request each minute while a computer is missing. After a minute with no sign of life, the session's own hook reads it before the next prompt or tool call, 5 s at most. A copy that can't reach R2 goes on, and its extra turns become a separate session.
 
 **An inbox belongs to an agent, not to a session.** It lives on one computer, and only that one wakes the agent. It has its own move count, and is backed up with the shared data.
 - It moves with the agent's last session there. Until then, the moved session reads it over the link.
@@ -67,51 +66,56 @@ Computers, Backup.
 ### Capabilities
 ```diff
 - A person can restore a session whose machine is gone.
-+ A person keeps every session when they lose a computer.
++ A person keeps their sessions when they lose a computer.
++ A person can set how long the backup keeps the sessions of a role or an agent.
 ```
 ### Precedent
 **restic**, kept.
-- Deviation: an idle session goes in as one file of zstd's seekable format, in parts of 64 MB with the newest messages last, its pictures as WebP <- about 40% smaller than restic's small pieces.
+- Deviation: an idle session goes in as one file of zstd's seekable format, in parts of 64 MB newest messages last, pictures as WebP <- about 40% smaller than restic's small pieces.
 ### API changes
 ```diff
-+ anyhost backup    connect  status  keep <7|30|90|never>
++ backup: { keep: <n>d | forever | none }     in the frontmatter of a role or an agent
++ anyhost backup    connect  status
 +                   restore <mod> --from <computer>     today's resume --data
 - cmod/Repository, anyhost/KeyValue, anyhost purge
 - anyhost resume: cmod sessions open --here
 ```
-**`connect`** is also the install page's button **Connect Cloudflare**. It opens Cloudflare's R2 page, and takes an Access Key ID, a Secret Access Key, and the S3 endpoint, of an account token with Admin Read & Write. A Cloudflare login has no right to make one.
+**`connect`** is also the install page's button **Connect Cloudflare**. It opens Cloudflare's R2 page, and takes the Access Key ID, Secret Access Key, and S3 endpoint of an account token with Admin Read & Write.
 
 `anyhost/KeyValue`'s values become documents of `cmod/Database`.
 
 | Backed up | When | Kept | Size |
 | --- | --- | --- | --- |
 | sessions used in the last 7 days, whole | every 15 minutes, in one snapshot | the newest version | 2.1 GB |
-| every session, whole | once, when it is 7 days unused | for good, deleted ones too. An agent's: below | 6.2 GB if all were idle today |
+| every session, whole | once, when it is 7 days unused | as its policy says, deleted ones too | 6.0 GB if all were idle today |
 | sessions only R2 has today | once | for good | 0.2 GB |
 | the shared data, agents' inboxes, and mods' data | every 15 minutes, when changed | 30 days of versions | 0.04 GB |
 | small pictures of the Board | when posted | as long as the post | 0.9 GB a year |
 
 **Whole means** the conversation, also before each compaction, its plan, tasks, tool output, and `/rewind`'s checkpoints. Built-in subagents stay out.
 
-**A deleted session opens again.** "real deletion is ONLY for subagents" (Jordan, 12-01), so only deleting a session an agent started takes it out.
+**A deleted session opens again,** unless an agent started it.
 
-**An agent's session leaves R2 30 days after its last turn, once it is settled or archived.** `keep` changes the days, as `anyhost purge --after` does today. Its files stay on its computer. #th_lfnxpnuxglkf sets the days by role.
+**The policy is one setting, `backup`,** declared in `cmod.agentSettings`. An agent's own line wins over its role's, as #th_4hlglszdjcmw designs.
+- **`keep: 30d`:** it leaves R2 30 days after its last turn. A new turn backs it up again. **`none`:** it never goes in. **`forever`:** also with no line, or an agent whose file is gone.
+- Its files stay on its computer. Who started it decides nothing.
+- A changed line also counts for old sessions, from the next daily cleanup.
 
-**6.5 to 8.6 GB today, of 10 free,** from samples. **Calls: under 9,000 a day, of 33,000 free.**
+**`keep: 30d` goes in** the role `builder`, and the agents `explorer`, `researcher`, `tester`, and `debugger`. The others get no line.
 
-**He decides: may it pass the free 10 GB?** R2 holds 70 GB now: 0.90 USD a month, and 1.11 from March 2027, when R2's price rises. With agents' sessions leaving:
+**Old agent work ran as `cto` or no agent, so no line fits it:** 3,043 sessions, found by starter, script, or title. What Jordan approves from their list stays out.
 
-- **September to November,** 0.2 to 0.8 GB a month: passes 10 GB in 2 to 15 months, and is 10 to 20 GB in a year, up to 0.18 USD a month.
-- **December,** 4.5 GB a month: within a month, and 64 GB in a year, 1.00 USD a month. Too high: 40.9 of 60.8 GB here name no starter.
+**Size here,** compressed, from samples: 5.6 GB his and the orchestrators', 2.8 GB old agent work, 0.4 GB builders and helpers.
 
-- **Yes (recommended):** each session he started stays, whole.
-- **No:** those unused the longest leave first, and are lost if their disk dies.
+**Nothing inside a session is cut.** Claude Code's copies of its requests are 0.3 GB compressed.
+
+**It may pass the free 10 GB** (Jordan, 12-23), up to 1.00 USD a month. **Calls: under 9,000 a day, of 33,000 free.**
 ### Depends on
-R2, restic.
+R2, restic, cmod's agent settings.
 
 ## Settings of the list (anyhost)
 ### Capabilities
-None changes.
+None.
 ### Precedent
 `git config`.
 ### API changes
@@ -124,7 +128,7 @@ None changes.
 `cmod/Database`.
 
 ## Overlaps
-cmod owns session actions and copying shared data, so anyhost's nine and its `sync.ts` go.
+cmod owns session actions and copying, so anyhost's nine and `sync.ts` go.
 
 ## UX changes
 ```diff
@@ -136,7 +140,7 @@ cmod owns session actions and copying shared data, so anyhost's nine and its `sy
   press Connect Cloudflare
 - approve Cloudflare's page
 + make an R2 key there and paste its three values, once for all computers
-- the page explains the relay, and takes an invite
+- the relay's text and the invite field
 + it says to press Add for each other computer
   Open a session of a computer that is off, in Herdr
 - the error "Jordans-Mac-Studio is offline"
@@ -151,8 +155,6 @@ cmod owns session actions and copying shared data, so anyhost's nine and its `sy
   Move a session off a computer that does not answer
 - through the relay
 + on but not responding: once it responds. Off: from the last backup
-  An agent's session leaves R2 after 30 days
-- and its computer
 ```
 The move window stays as approved in #th_d6ejx74gt74p-35zgpj.
 
@@ -168,13 +170,13 @@ The move window stays as approved in #th_d6ejx74gt74p-35zgpj.
 1. **Backup.** The old 70 GB go once 50 random sessions read back whole and he saw the list.
 2. **The link and cmod's copier,** then the new names, in cmod's order.
 3. **Move.**
-4. **The relay goes.** Each step is a release.
+4. **The relay goes.**
 
 ## Verification
-- `backup.test.ts`: a deleted session opens again. A lost disk gives back every session, byte for byte but pictures.
-- `network.test.ts`: with no relay, two computers search, read, post, and open a picture. A removed one is refused, both ways. A computer with no cmod is added from each screen. An offline row in Herdr opens its session, and the tab turns live by itself.
+- `backup.test.ts`: a deleted session opens again. A lost disk gives back every session, byte for byte but pictures. One past its role's days leaves R2 and stays on disk, an agent's own line wins, and with no line it stays.
+- `network.test.ts`: with no relay, two computers search, read, post, and open a picture. A removed one is refused, both ways. A computer with no cmod is added from each screen. An offline row in Herdr opens its session, and turns live.
 - `move.test.ts`: a kill after each step leaves one running copy. Each row of the table holds. With `cmod serve` stalled after a take, the old copy runs no further tool. An inbox moves with the agent's last session only. One post wakes one agent.
 
 ## Done when
 - `cmod sessions read`, `search`, and `move` take the same arguments for a session here, and on mac-studio, on or off.
-- R2 holds one backup, under 10 GB on the day it is complete, at under 9,000 calls a day.
+- R2 holds one backup, at under 9,000 calls a day.
