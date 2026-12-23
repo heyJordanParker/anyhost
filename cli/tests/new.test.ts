@@ -89,6 +89,23 @@ test('anyhost new run by an agent starts the session as its task, so it lists un
   expect(logOf(worker.folder, 'cmod.log').filter((line) => line.startsWith('sessions start'))).toEqual([`sessions start Book the train --parent ${agent} --cwd ${run?.cwd} --id ${run?.session}`])
 }, 60_000)
 
+test('anyhost new --agent-type runs the session as that agent, on another machine and on this one', async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const worker = await workerOn(relay)
+  await serveOn(laptop.env)
+  await until(() => relay.isConnected(LAPTOP.id), 'the laptop connecting')
+  const plans = join(tripOn(laptop), 'plans')
+  const startsOn = (folder: string): readonly string[] => logOf(folder, 'cmod.log').filter((line) => line.startsWith('sessions start'))
+
+  const there = await anyhostOn(laptop.env, ['new', WORKER.name, plans, 'Book the train', '--agent-type', 'planner'])
+  const here = await anyhostOn(laptop.env, ['new', LAPTOP.name, plans, 'Book the hotel', '--agent-type', 'planner'])
+
+  expect([there.code, here.code]).toEqual([0, 0])
+  expect(startsOn(worker.folder)).toEqual([expect.stringMatching(/^sessions start Book the train --agent-type planner --cwd /)])
+  expect(startsOn(laptop.folder)).toEqual([expect.stringMatching(/^sessions start Book the hotel --agent-type planner --cwd /)])
+}, 60_000)
+
 test('two starts on a worker that still clones the repository each run once in the whole checkout, an app told its session starts by itself and anyhost new waiting', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)

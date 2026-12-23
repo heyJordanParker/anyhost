@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { slashCommand } from '../node_modules/@cmodjs/core/jobs/slash-command.js'
-import { Prompt, Reply, SessionId, type Mod, type ProcessSpawnOptions, type Subprocess } from '../node_modules/@cmodjs/core/mod.js'
+import { Prompt, Reply, SessionId, sessions, type Mod, type ProcessSpawnOptions, type Subprocess } from '../node_modules/@cmodjs/core/mod.js'
 import { testMod } from '../node_modules/@cmodjs/core/testing.js'
 import { anyhost } from '../src/mod.js'
 import { connectStep } from '../src/connect.js'
@@ -146,7 +146,7 @@ const textOf = (body: string | Readonly<Record<string, unknown>> | Uint8Array): 
 type Answer = { readonly status?: number; readonly body?: unknown; readonly delayMs?: number; readonly fails?: string }
 type Asked = { readonly method: string; readonly path: string; readonly body?: unknown }
 
-function withProgram(answers: Record<string, Answer[]>, sessions: readonly { readonly id: string; readonly title?: string; readonly isRunning?: boolean }[] = []) {
+function withProgram(answers: Record<string, Answer[]>, known: readonly { readonly id: string; readonly title?: string; readonly isRunning?: boolean }[] = []) {
   let started: Mod<AnyhostState> | undefined
   const definition = {
     ...anyhost,
@@ -155,9 +155,10 @@ function withProgram(answers: Record<string, Answer[]>, sessions: readonly { rea
       await anyhost.setup(mod)
       const step = mod.views.add({ id: 'step', title: connectStep.title, render: (current, props) => connectStep.render(current, props) })
       mod.use(slashCommand({ name: 'step', description: 'Show the Step', reply: () => step.open({ focus: true }) }))
+      mod.use(slashCommand({ name: 'agent-of', description: "Read a session's agent", reply: async ({ args }) => (await sessions.get(SessionId.parse(args))).agentType ?? 'none' }))
     },
   }
-  const tested = testMod(definition, { files: instance, sessions })
+  const tested = testMod(definition, { files: instance, sessions: known })
   const asked: Asked[] = []
   const ticks: (() => unknown)[] = []
   const every = new Map<number, () => unknown>()
@@ -445,6 +446,17 @@ test('start_agent starts an agent on this machine through cmod', async () => {
 
   expect(started).toEqual({ session: expect.any(String), machine: 'test-computer' })
   expect(asked.filter(({ method }) => method === 'POST')).toEqual([])
+})
+
+test('start_agent starts the agent it names, on this machine through cmod and on another through the program', async () => {
+  const start = { folder: '/Users/jordan/trip', title: 'Book the train', prompt: 'Book the 9:00 to Porto.', agentType: 'planner' }
+  const { tested, asked } = withProgram({ 'POST /new': [{ body: { session: AGENT.id, machine: 'devbox' } }] })
+
+  const here = JSON.parse(((await tested.callTool('start_agent', start)) as { readonly result: string }).result) as { readonly session: string }
+  await tested.callTool('start_agent', { ...start, machine: 'devbox' })
+
+  expect(await tested.type(`/agent-of ${here.session}`)).toEqual(expect.objectContaining({ text: 'planner' }))
+  expect(asked.filter(({ path }) => path === '/new').map(({ body }) => body)).toEqual([{ ...start, machine: 'devbox', parent: 'test-session' }])
 })
 
 test('fork_agent forks an agent this machine holds through cmod, and one another machine holds through the program, which types the prompt into the fork', async () => {
