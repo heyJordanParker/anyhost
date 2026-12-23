@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main, 'land/**']
+    branches: [main, 'land/**', 'release-*']
+    paths-ignore: ['.claude-plugin/marketplace.json']
   pull_request:
 
 permissions:
@@ -98,7 +99,9 @@ jobs:
 
   release:
     needs: [mod, program]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release-')
+    concurrency:
+      group: release
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -108,11 +111,14 @@ jobs:
           filter: blob:none
           ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
 
-      - name: Skip the release when its version is released already
+      - name: Find what this version still needs
         id: version
         run: |
-          tag="v$(node -p "require('./.claude-plugin/plugin.json').version")"
-          if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then echo "released=true" >> "$GITHUB_OUTPUT"; fi
+          version=$(node -p "require('./.claude-plugin/plugin.json').version")
+          [ "$GITHUB_REF_NAME" = "release-$version" ] || { echo "::error::$GITHUB_REF_NAME holds version $version, and a version is released from release-$version"; exit 1; }
+          newest=$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's|.*refs/tags/v||' | cat - <(echo "$version") | sort -V | tail -1)
+          [ "$newest" = "$version" ] || { echo "::error::$newest is released already, and releasing $version would move everyone back to it"; exit 1; }
+          if git ls-remote --exit-code --tags origin "refs/tags/anyhost--v$version" > /dev/null; then echo "released=true" >> "$GITHUB_OUTPUT"; fi
 
       - uses: oven-sh/setup-bun@v2
         if: steps.version.outputs.released != 'true'
@@ -147,3 +153,20 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           cmod publish .
+
+      - name: List the version on main, where Claude Code reads which one is newest
+        run: |
+          version=$(node -p "require('./.claude-plugin/plugin.json').version")
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --quiet origin main "$GITHUB_REF_NAME"
+          released=$(git rev-parse "origin/$GITHUB_REF_NAME")
+          git switch --quiet --detach origin/main
+          if [ "$(node -p "require('./.claude-plugin/plugin.json').version")" != "$version" ]; then
+            git cherry-pick --no-commit "$(git log -1 --format=%H "$released" -- CHANGELOG.md)"
+          fi
+          git show "$released:.claude-plugin/marketplace.json" > .claude-plugin/marketplace.json
+          git add .claude-plugin/marketplace.json
+          git diff --cached --quiet && exit 0
+          git commit --quiet --message "chore: main lists anyhost $version"
+          git push origin HEAD:main || { git pull --rebase origin main && git push origin HEAD:main; }

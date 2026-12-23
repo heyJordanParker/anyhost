@@ -11,8 +11,8 @@ anyhost keeps every Claude Code session of every machine the Architect works on 
 ## The parts
 
 - The repository root is a cmod mod: Claude Code's hooks, the setup Step, the `anyhost serve` service and the agent tools. `node_modules/@cmodjs/core/docs/` documents the installed cmod.
-- `cli/` is the `anyhost` program, TypeScript on Bun. `anyhost serve`, a cmod service, alone owns state: `anyhost.db`, uploads, the relay socket and session terminals. Others reach it through `serve.sock`.
-- `relay/` is a Cloudflare Worker with one Durable Object, the Pool, deployed into each person's own Cloudflare account. It routes messages, keeps devices and claims in SQLite, and fronts R2. `relay/protocol.ts` is the wire contract, and only `cli/src/relay.ts` speaks it.
+- `cli/` is the `anyhost` program, TypeScript on Bun. `anyhost serve`, a cmod service, owns state: `anyhost.db`, uploads, the relay socket and session terminals. Others reach it through `serve.sock`, and a few commands of `cli/src/main.ts`, such as `resume`, open `anyhost.db` and a relay socket of their own through `connected()`.
+- `relay/` is a Cloudflare Worker with one Durable Object, the Pool, deployed into each person's own Cloudflare account. It routes messages, keeps devices and claims in SQLite, and fronts R2. `relay/protocol.ts` is the wire contract. `cli/src/relay.ts` speaks its socket, and `connect.ts` and `doctor.ts` call its health and join addresses.
 - Install sets the Herdr app's claude command to `cmod sessions start --attach`.
 - cmod runs every Claude Code session in a herdr-core terminal of its own. A session's tab is another herdr-core terminal, labelled `anyhost.session=<id>`, that runs `cmod sessions attach <id>` while the session runs.
 - anyhost changes the Herdr app's layout only with its commands. A closed pane's space goes to the pane before it.
@@ -21,7 +21,7 @@ anyhost keeps every Claude Code session of every machine the Architect works on 
 
 - The program's tests need `relay/dist/relay.js`, which `bun run --cwd cli check` builds, and `bun install --cwd relay` for Miniflare.
 - `main` is the development branch and `release` the production branch, which only `cmod publish` in CI moves. `main`'s ruleset refuses a commit without green `mod` and `program` checks, so a change lands by pushing `land/<thread id>` and, once its CI run is green, pushing that commit to `main`. The release job alone bypasses the ruleset, with the deploy key `RELEASE_DEPLOY_KEY`, because GitHub lets no app bypass a ruleset on a personal account.
-- A release raises only `.claude-plugin/plugin.json`'s `version`. A push to `main` publishes `v<version>` once CI passes, as `docs/releasing.md` says.
+- A version is released by pushing `release-<version>`, cut from the last version's tag with the finished commits picked onto it, as `docs/releasing.md` says. A push to `main` releases nothing.
 - Unreleased repository code never runs against the live relay: a version it does not know locks the installed anyhost out.
 
 ### Run the checks of the part you changed, then push to the land branch
@@ -35,12 +35,12 @@ CI on the land branch is the gate. It runs every check on Linux, as devbox runs.
 
 - `anyhost.db` changes shape only by a new step in `MIGRATIONS`.
 - No file in a temp folder belongs to a session, and a session with no parent in a temp folder stays off the list.
-- Each file watch runs in its own process, as `docs/architecture/decisions/0002-file-watches-run-in-their-own-process.md` says.
+- All file watches run together in one process apart from `anyhost serve`, as `docs/architecture/decisions/0002-file-watches-run-in-their-own-process.md` says.
 - Each relay socket pings as it opens, as `docs/architecture/decisions/0003-relay-sockets-ping-as-they-open.md` says.
 
 ## The limits the code is shaped around
 
-- Cloudflare's Free plan allows 100,000 Worker requests a day, then answers 429, and 100,000 Pool requests, a WebSocket message counting 1/20, then fails each Pool call. So a machine sends cmod at most 2 messages a second, lists follow pushed messages with a slow re-read, and journal rewrites stop at a daily budget.
+- Cloudflare's Free plan allows 100,000 Worker requests a day, then answers 429, and 100,000 Pool requests, a WebSocket message counting 1/20, then fails each Pool call. So a machine sends cmod at most 2 messages a second after a burst of 6,000, lists follow pushed messages with a slow re-read, and journal rewrites stop at a daily budget.
 - The Pool's SQLite allows 5,000,000 rows read a day free, so a claims read reads only the rows under a prefix.
 - R2's free tier allows 10 GB and 1,000,000 Class A requests a month, so a machine puts one batch a minute, as `docs/architecture/decisions/0001-r2-backup-interval.md` says.
 - The Pool counts a socket alive only if heard recently, because Cloudflare lists a sleeping machine's half-open socket. An auto-answered ping never wakes the Pool, so its alarm sends `presence` for silent sockets.
@@ -49,8 +49,8 @@ CI on the land branch is the gate. It runs every check on Linux, as devbox runs.
 
 ## Tests
 
-- Tests run against `memoryRelay`, the real Worker and Pool in Miniflare, a fake herdr-core and a stand-in cmod for its `sessions` commands. `connect.test.ts` stands in for Cloudflare with the bucket `anyhost-test`, never `anyhost`.
-- Tests take `test` from `cli/tests/test.ts`, start every process through `spawnForTest` and take every folder from `temporaryFolder`.
-- `cli/tests/times.ts` shortens the program's waits through `ANYHOST_*_MS` variables. Files in `concurrentTestGlob` run 4 at once, and `test.serial` runs one that changes process-wide state.
+- Tests run against `memoryRelay`, the real Worker and Pool in Miniflare, a fake herdr-core and a stand-in cmod for its `sessions` commands. `connect.test.ts` stands in for Cloudflare and never reaches the real one.
+- Tests take `test` from `cli/tests/test.ts`, start every process that outlives a call through `spawnForTest` and take every folder from `temporaryFolder`.
+- `cli/tests/times.ts` shortens the program's waits through `ANYHOST_*_MS` variables. The tests of a file in `concurrentTestGlob` run at once, 4 at a time under `bun run --cwd cli test`, and `test.serial` runs one that changes process-wide state.
 - A test changes a session's status with `runningOn`'s `status`, which also posts the hook the program reads cmod on.
 - No test uses `mock.module`, as `docs/architecture/decisions/0004-tests-never-mock-modules.md` says.
