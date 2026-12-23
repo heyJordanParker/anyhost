@@ -8,11 +8,11 @@ import { whenTestEnds } from './test.ts'
 
 const restic = Bun.which('restic') ?? 'restic'
 
-export const backupOn = async (relay: MemoryRelay, device: Device): Promise<{ readonly backup: Backup; readonly folder: string }> => {
+export const backupOn = async (relay: MemoryRelay, device: Device, program = restic): Promise<{ readonly backup: Backup; readonly folder: string }> => {
   const folder = temporaryFolder()
   const client = relay.connect(device, roots(folder))
   await welcomed(client)
-  const backup = openBackup({ relay: client, device, folder, program: restic })
+  const backup = openBackup({ relay: client, device, folder, program })
   whenTestEnds(() => backup.close())
   return { backup, folder }
 }
