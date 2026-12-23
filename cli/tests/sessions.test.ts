@@ -750,3 +750,14 @@ test("a mail branch forked from an earlier branch, which cmod once gave the agen
 
   expect([parents.get('mail-branch'), parents.get('your-fork')]).toEqual(['', 'jarvis'])
 })
+
+test("a session a copy of an agent started lists under the agent, as no list holds the copy", () => {
+  const parents = parentsOf([
+    { id: 'jarvis', parent: '', source: '' },
+    { id: 'copy', parent: '', source: 'jarvis', instance: 'jarvis' },
+    { id: 'reviewer', parent: 'copy', source: '' },
+    { id: 'explorer', parent: 'reviewer', source: '' },
+  ])
+
+  expect([parents.get('copy'), parents.get('reviewer'), parents.get('explorer')]).toEqual(['', 'jarvis', 'jarvis'])
+})

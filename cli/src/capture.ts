@@ -94,7 +94,7 @@ export type IndexedSession = {
 export type Code = { readonly captureCode: typeof captureCode; readonly restoreCode: typeof restoreCode }
 export type Repository = NonNullable<ReturnType<CmodInterfaces['cmod/Sessions']['methods']['repository']>>
 export type Capture = Code & {
-  readonly repositoryOf: (place: { readonly session?: string; readonly folder: string }) => Promise<Repository | null | undefined>
+  readonly repositoryOf: (place: { readonly session?: string; readonly folder: string }) => Promise<(Repository & { readonly instance?: string }) | null | undefined>
   readonly relay: Relay
   readonly marks: Marks
   readonly db: Database
@@ -2011,13 +2011,14 @@ export const placeOf = (found: Repository, cwd: string): Pick<IndexedSession, 'r
   repoFolder: found.repository === undefined ? '' : folderIn(found.root, cwd),
 })
 
-type Placed = Pick<SessionRow, 'repo' | 'repo_url' | 'repo_folder'>
+type Placed = Pick<SessionRow, 'repo' | 'repo_url' | 'repo_folder' | 'instance'>
 
 async function placedIn(capture: Pick<Capture, 'repositoryOf'>, session: string, row: (Placed & Pick<SessionRow, 'cwd'>) | null, cwd: string): Promise<Placed> {
   const found = cwd === '' ? undefined : await capture.repositoryOf({ session, folder: cwd })
-  if (found === undefined || found === null) return { repo: row?.repo ?? '', repo_url: row?.repo_url ?? '', repo_folder: row?.cwd === cwd ? row.repo_folder : '' }
+  const kept = row?.instance ?? ''
+  if (found === undefined || found === null) return { repo: row?.repo ?? '', repo_url: row?.repo_url ?? '', repo_folder: row?.cwd === cwd ? row.repo_folder : '', instance: kept }
   const { repo, repoUrl, repoFolder } = placeOf(found, cwd)
-  return { repo, repo_url: repoUrl, repo_folder: repoFolder }
+  return { repo, repo_url: repoUrl, repo_folder: repoFolder, instance: found.instance === undefined || found.instance === session ? kept : found.instance }
 }
 
 function sessionRow(db: Database, id: string, tool: Tool): SessionRow {
@@ -2052,12 +2053,12 @@ async function summarizeRow(capture: Pick<Capture, 'db' | 'roots' | 'repositoryO
   const placed = await placedIn(capture, id, row, after.cwd)
   const title = after.title
   db.query(
-    `insert into sessions (id, tool, title, title_rank, first_prompt, cwd, repo, repo_url, repo_folder, entrypoint, last_said, last_activity, last_prompt_at, source, metadata, size) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `insert into sessions (id, tool, title, title_rank, first_prompt, cwd, repo, repo_url, repo_folder, entrypoint, last_said, last_activity, last_prompt_at, source, metadata, instance, size) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      on conflict (id) do update set title = excluded.title, title_rank = excluded.title_rank, first_prompt = excluded.first_prompt, cwd = excluded.cwd,
      repo = excluded.repo, repo_url = excluded.repo_url, repo_folder = excluded.repo_folder, entrypoint = excluded.entrypoint, last_said = excluded.last_said, last_activity = excluded.last_activity,
-     last_prompt_at = excluded.last_prompt_at, source = excluded.source, metadata = excluded.metadata, size = excluded.size`,
-  ).run(id, tool, title, after.titleRank, after.firstPrompt, after.cwd, placed.repo, placed.repo_url, placed.repo_folder, after.entrypoint, after.lastSaid, lastActivity, after.lastPromptAt, after.source, after.metadata, size)
-  return row.last_activity === '' || after.cwd !== row.cwd || placed.repo !== row.repo || placed.repo_url !== row.repo_url || placed.repo_folder !== row.repo_folder || after.metadata !== row.metadata
+     last_prompt_at = excluded.last_prompt_at, source = excluded.source, metadata = excluded.metadata, instance = excluded.instance, size = excluded.size`,
+  ).run(id, tool, title, after.titleRank, after.firstPrompt, after.cwd, placed.repo, placed.repo_url, placed.repo_folder, after.entrypoint, after.lastSaid, lastActivity, after.lastPromptAt, after.source, after.metadata, placed.instance, size)
+  return row.last_activity === '' || after.cwd !== row.cwd || placed.repo !== row.repo || placed.repo_url !== row.repo_url || placed.repo_folder !== row.repo_folder || placed.instance !== row.instance || after.metadata !== row.metadata
 }
 
 export type Summarized = 'same' | 'listed' | 'indexed'
@@ -2143,11 +2144,11 @@ export function recordSource(db: Database, id: string, source: string): boolean 
 export async function recordFolder(capture: Pick<Capture, 'db' | 'roots' | 'repositoryOf'>, id: string, cwd: string, at: string): Promise<boolean> {
   const { db } = capture
   if (cwd === '') return false
-  const row = db.query<Pick<SessionRow, 'cwd' | 'repo' | 'repo_url' | 'repo_folder'>, [string]>('select cwd, repo, repo_url, repo_folder from sessions where id = ?').get(id)
+  const row = db.query<Pick<SessionRow, 'cwd' | 'repo' | 'repo_url' | 'repo_folder' | 'instance'>, [string]>('select cwd, repo, repo_url, repo_folder, instance from sessions where id = ?').get(id)
   const placed = await placedIn(capture, id, row, cwd)
-  if (row !== null && row.cwd === cwd && row.repo === placed.repo && row.repo_url === placed.repo_url && row.repo_folder === placed.repo_folder) return false
-  if (row === null) db.query("insert into sessions (id, tool, cwd, repo, repo_url, repo_folder, last_activity) values (?, 'claude', ?, ?, ?, ?, ?)").run(id, cwd, placed.repo, placed.repo_url, placed.repo_folder, at)
-  else db.query('update sessions set cwd = ?, repo = ?, repo_url = ?, repo_folder = ? where id = ?').run(cwd, placed.repo, placed.repo_url, placed.repo_folder, id)
+  if (row !== null && row.cwd === cwd && row.repo === placed.repo && row.repo_url === placed.repo_url && row.repo_folder === placed.repo_folder && row.instance === placed.instance) return false
+  if (row === null) db.query("insert into sessions (id, tool, cwd, repo, repo_url, repo_folder, instance, last_activity) values (?, 'claude', ?, ?, ?, ?, ?, ?)").run(id, cwd, placed.repo, placed.repo_url, placed.repo_folder, placed.instance, at)
+  else db.query('update sessions set cwd = ?, repo = ?, repo_url = ?, repo_folder = ?, instance = ? where id = ?').run(cwd, placed.repo, placed.repo_url, placed.repo_folder, placed.instance, id)
   return true
 }
 
@@ -2158,6 +2159,9 @@ export async function recordPlace(capture: Pick<Capture, 'db' | 'roots' | 'repos
 
 export const unkeyedSessions = (db: Database): readonly Pick<SessionRow, 'id' | 'repo'>[] =>
   db.query<Pick<SessionRow, 'id' | 'repo'>, []>("select id, repo from sessions where repo != '' and repo_url = ''").all()
+
+export const unnamedForks = (db: Database): readonly string[] =>
+  db.query<Pick<SessionRow, 'id'>, []>("select id from sessions where source != '' and instance = ''").all().map(({ id }) => id)
 
 export const recordName = (db: Database, id: string, name: string): boolean =>
   oneLine(name) !== '' && db.query('update sessions set title = ?, title_rank = ? where id = ? and (title != ? or title_rank < ?)').run(oneLine(name), RENAMED_RANK, id, oneLine(name), RENAMED_RANK).changes > 0

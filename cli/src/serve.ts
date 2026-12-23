@@ -9,7 +9,7 @@ import { provide, providers, type BoardTasks, type BoardThread, type BoardThread
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
 import { DeviceId } from '@cmodjs/core/ids.js'
 import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './activity.ts'
-import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordInstance, recordParent, recordRoles, recordPlace, unkeyedSessions, recordSource, type Repository, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Problems } from './capture.ts'
+import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordInstance, recordParent, recordRoles, recordPlace, unkeyedSessions, unnamedForks, recordSource, type Repository, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Problems } from './capture.ts'
 import { pausedSessions, resumeStops, RUNNING_MS } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
 import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, type SessionChange, sessionFolders, endSession, listedInCmod, stateFolder, type Running, type SessionRead, type DataFolder, type Device } from './device.ts'
@@ -20,7 +20,7 @@ import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiv
 import { connectRelay, poolLimitOf, waitAfter, type Login, type Read, type Relay, type RelayState, type Written } from './relay.ts'
 import { placeBoard, readSession } from './resume.ts'
 import { HOOK_EVENTS, MAX_KEYS, type Device as Machine, type DeviceRef, type Mail, type Mailed, type Routed } from '../../relay/protocol.ts'
-import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
+import { agentsOf, changesSince, indexesIn, indexKeyOf, isCopy, isSameListing, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
 import { serveShell } from './shell.ts'
 import { keepSnapshots } from './snapshots.ts'
 import { startSync, type Sync } from './sync.ts'
@@ -636,8 +636,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     const isSame = isRunningRead && Bun.deepEquals(found, runningNow)
     const isEnded = runningNow.some(({ id }) => !found.some((each) => each.id === id))
     runningNow = found
-    const instances = found.flatMap(({ id, instance, branches }): (readonly [string, string])[] => [...(instance === undefined ? [] : [[id, instance] as const]), ...(branches ?? []).map((branch) => [branch, id] as const)])
-    if ([...found.map(({ id, parent }) => recordParent(capture.db, id, parent ?? '')), ...instances.map(([id, instance]) => recordInstance(capture.db, id, instance)), ...found.map(({ id, roles }) => recordRoles(capture.db, id, roles))].some(Boolean)) sessionsChanged()
+    if ([...found.map(({ id, parent }) => recordParent(capture.db, id, parent ?? '')), ...found.map(({ id, roles }) => recordRoles(capture.db, id, roles))].some(Boolean)) sessionsChanged()
     if (isEnded) archiveQuitsNow()
     for (const [session, stopped] of mover.stopping) if (found.some(({ id, process }) => id === session && process.id !== stopped)) mover.stopping.delete(session)
     isRunningRead = true
@@ -756,7 +755,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     const hourAgo = new Date(Date.now() - 3_600_000).toISOString()
     const listed = await listedInCmod(device.id, isEveryListed ? '1h' : undefined)
     isEveryListed = true
-    if (listed.flatMap(({ id, branches, roles }) => [recordRoles(capture.db, id, roles), ...(branches ?? []).map((branch) => recordInstance(capture.db, branch, id))]).some(Boolean)) sessionsChanged()
+    if (listed.map(({ id, roles }) => recordRoles(capture.db, id, roles)).some(Boolean)) sessionsChanged()
     for (const { id, end } of listed) {
       if (end?.reason !== 'quit' || end.at < hourAgo || (archived[id]?.at ?? '') >= end.at) continue
       await unlabelShellsOf(id)
@@ -1246,13 +1245,13 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     const runs = runningNow
     if (runs.length === 0) return
     const agents = new Map((await listedAgents()).map((agent) => [agent.id, agent]))
-    for (const { id: sessionId, instance = '', process } of runs) {
+    for (const { id: sessionId, process } of runs) {
       const agent = agents.get(sessionId)
       if (GONE.has(agent?.state ?? 'inbox')) {
         await endSession(sessionId)
         continue
       }
-      const pinned = (agents.get(instance || sessionId)?.pinned ?? '') !== ''
+      const pinned = (agent?.pinned ?? '') !== ''
       const resting = RESTING.has(agent?.state ?? 'inbox')
       const marks = `${process.pid} ${pinned} ${resting}`
       if (toldMarks.get(sessionId) === marks) continue
@@ -1503,7 +1502,8 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       const agents = await agentsEverywhere()
       if (version !== sessionsVersion()) continue
       changeAt(agents.changesAt)
-      const { listing, ...answer } = agents
+      const { listing, ...whole } = agents
+      const answer = { ...whole, agents: whole.agents.filter((agent) => !isCopy(agent)) }
       const rest = Bun.hash(JSON.stringify({ ...answer, agents: [] }))
       const named = listings.get(version)
       if (named !== undefined && (!isSameListing(named.agents, listing) || named.rest !== rest)) sessionsChanged()
@@ -2127,8 +2127,8 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       }
       const read = sessionRead
       const unkeyed = unkeyedSessions(capture.db)
-      const keys = new Map<string, Promise<Repository | undefined>>()
-      const keyOf = (session: string): Promise<Repository | undefined> =>
+      const keys = new Map<string, ReturnType<SessionRead>>()
+      const keyOf = (session: string): ReturnType<SessionRead> =>
         keys.get(session) ??
         keys.set(session, read(session).catch((error: unknown) => {
           keys.delete(session)
@@ -2141,6 +2141,13 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         return (await connection.call('cmod/Sessions', 'repository', [folder]).catch((error: unknown) => void readFailed(`the repository cmod names for ${folder}`)(error))) as Repository | null | undefined
       }
       void settle('repositories', () => importRepositories(connection, unkeyed))
+      void settle('copies', async () => {
+        let isFound = false
+        for (const id of unnamedForks(capture.db)) isFound = recordInstance(capture.db, id, (await keyOf(id))?.instance ?? '') || isFound
+        if (!isFound) return
+        await writeIndex(capture)
+        sessionsChanged()
+      })
       connection.listen(
         'cmod/Sessions',
         'Change',
