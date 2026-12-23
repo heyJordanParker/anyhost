@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.32.5] - 2026-12-23
+
+### Fixed
+- Every session in the list can be opened. Before, a session whose history was gone from every machine and from the backup kept its row, and opening it failed.
+
 ## [0.32.4] - 2026-12-23
 
 ### Fixed
