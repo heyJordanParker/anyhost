@@ -1,6 +1,6 @@
 # Capabilities
 
-- A person can list every session of all their machines.
+- A person can list every session of all their machines, with its roles.
 - A person can read a session on any of their machines.
 - A person can message a session on any of their machines.
 - A person can put a session to sleep, and restart it.
