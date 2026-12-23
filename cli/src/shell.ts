@@ -31,6 +31,7 @@ export const shellRowOf = ({ id, tool, title, cwd, repo, repoFolder, machine, ho
   visitedAt,
   deleted: deleted === true,
   parent,
+  instance: '',
   roles: roles ?? [],
   isHeadless,
   metadata,
