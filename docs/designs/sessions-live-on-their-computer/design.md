@@ -77,7 +77,7 @@ Network, shared facts, Backup.
 ```diff
 - A person can move a session to another machine.
 + A person can move a session to another machine, and it runs on where it is when the move fails.
-+ A person can move a session off a machine that is not reachable, from its last backup.
++ A person can move a session off an unreachable machine, from its last backup.
 ```
 ### Precedent
 **Fly.io's platform**. Each server is the source of truth for what it runs, and a move copies straight across.
@@ -101,9 +101,9 @@ The old home holds while the new one reports progress, however slow. It cancels 
 1. Each home has one file, `moves/<device>`, changed only with R2's `If-Match`, so of two writes at once one wins. The new home asks there. While a computer is missing, the others read theirs every minute.
 2. **A home at work answers** "after this turn", again each minute, and the window shows that its agent works, with Cancel. At the turn's end it holds, backs up the last rows, and writes "yours".
 3. **With no word for 2 minutes**, the new home writes "taken", then the record, and starts from the backup.
-4. A home whose clock jumped 2 minutes slept. It reads its file before its next prompt or tool call, for 5 s at most. A taken session stops.
+4. A session that starts, or whose clock jumped 2 minutes, reads its file before its next prompt or tool call, 5 s at most. A taken session stops.
 
-It runs twice only if the old home reaches Claude but not R2, or for the answer or command it slept in. The window says so, and names what stays behind: uncommitted code, and past 7 days unused its tool output. Once the old home returns, the new one takes that output by row id: **one conversation, whole**. The old copy ends.
+It runs twice only if the old home reaches Claude but not R2, or for the answer or command it slept in. The window says so, and names what stays behind: uncommitted code, and past 7 days unused its tool output. Once the old home returns, the new one takes that output by row id: one conversation, whole. The old copy ends.
 ### Depends on
 Network, shared facts, Backup.
 
@@ -184,7 +184,7 @@ One release each.
 
 ## Verification
 - `network.test.ts`: with no relay, two computers search, read, and stream a file. A removed one is refused.
-- `move.test.ts`: a kill after each step, and a start of 90 s, leave one running copy. A home at work with no Tailscale hands over through R2. One that wakes to "taken" runs nothing.
+- `move.test.ts`: a kill after each step, and a start of 90 s, leave one running copy. A home at work with no Tailscale hands over through R2. One that starts or wakes to "taken" runs nothing.
 - `backup.test.ts`: a lost disk gives back every session's words, and a resume of one used today.
 
 ## Done when
