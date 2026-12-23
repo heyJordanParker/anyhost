@@ -1,4 +1,4 @@
-import { commands, defineMod, device, messageOf, sessions } from '../node_modules/@cmodjs/core/mod.js'
+import { agents, commands, defineMod, device, messageOf, roles, sessions } from '../node_modules/@cmodjs/core/mod.js'
 import { program } from '../node_modules/@cmodjs/core/jobs/program.js'
 import { slashCommand } from '../node_modules/@cmodjs/core/jobs/slash-command.js'
 import { option } from '../node_modules/@cmodjs/core/options.js'
@@ -14,6 +14,12 @@ type Holder = { readonly machine?: string; readonly problem?: string; readonly m
 
 const MACHINES_EVERY_MS = 10_000
 const MOVING = new Set<Move['step']>(['waiting', 'uploading', 'moving'])
+
+const labelsOf = (found: readonly { readonly name: string; readonly color: string }[]): string[] => found.map(({ name, color }) => `${name} ${color}`)
+const rolesNow = async (): Promise<string> => {
+  const [known, listed] = await Promise.all([roles.list(), agents.list()])
+  return JSON.stringify([labelsOf(known), listed.map((agent) => [agent.name, labelsOf(agent.roles)])])
+}
 
 export const anyhost = defineMod({
   name: 'anyhost',
@@ -85,6 +91,13 @@ export const anyhost = defineMod({
         (error: unknown) => (error instanceof NoAnswer ? undefined : mod.log(`anyhost could not hear this session's change: ${messageOf(error)}`, { level: 'warning' })),
       )
     }
+    let rolesSeen = rolesNow()
+    rolesSeen.catch(() => undefined)
+    roles.onChange(async () => {
+      const seen = rolesSeen
+      rolesSeen = rolesNow()
+      if ((await rolesSeen) !== (await seen.catch(() => ''))) await askProgram(mod, '/roles/changed', {})
+    })
     sessions.current.onSessionStart(async (started) => {
       if (started.source === 'clear' && ended !== '' && ended !== started.session) clearedFrom.set(started.session, ended)
       await check()

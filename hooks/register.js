@@ -165,6 +165,9 @@ async function readCmodVersion(files, store) {
 function dataFolder(store, name) {
   return `${store}/data/${checkedName(name)}`;
 }
+function sessionStatePath(data, session) {
+  return `${data}/sessions/${session}.json`;
+}
 function cacheFolder(env, name) {
   return `${xdgFolder(env, "XDG_CACHE_HOME", ".cache")}/${checkedName(name)}`;
 }
@@ -379,7 +382,7 @@ function readAgentSettings(declared) {
   }
   return { agentSettings: declared };
 }
-var coreVersion = "33.7.0";
+var coreVersion = "33.13.0";
 var oldestCmodVersion = "20.13.0";
 function hotkeyCommand(mod, hotkey) {
   return `${mod}--${hotkey}`;
@@ -2317,12 +2320,18 @@ function createListing({ claude, agents, files, places, watches, run, report }) 
 
 // node_modules/@cmodjs/core/runtime/board.js
 function createModBoard({ served, session, isPersonActing }) {
-  const writer = async () => isPersonActing() ? null : await session();
+  let deciding = 0;
+  const asCaller = async () => {
+    if (deciding === 0)
+      return session();
+    return { session: await session(), isDeciding: true };
+  };
+  const writer = async () => isPersonActing() ? null : await asCaller();
   const proof = ({ epoch, token }) => ({ epoch, token });
   return {
-    upload: async ({ data, name, type }) => served().upload(await session(), { data: base64Of(data), name, ...type === undefined ? {} : { type } }),
+    upload: async ({ data, name, type }) => served().upload(await asCaller(), { data: base64Of(data), name, ...type === undefined ? {} : { type } }),
     download: async (id) => {
-      const { data, ...file } = await served().download(await session(), id);
+      const { data, ...file } = await served().download(await asCaller(), id);
       return { ...file, data: bytesOf(data) };
     },
     post: async (channel, input) => served().post(await writer(), channel, input),
@@ -2333,57 +2342,65 @@ function createModBoard({ served, session, isPersonActing }) {
     move: async (id, channel) => served().move(await writer(), id, channel),
     label: async (id, change) => served().label(await writer(), id, change),
     react: async (id, emoji, options) => served().react(await writer(), id, emoji, options),
-    schedule: async (target, input) => served().schedule(await session(), target, input),
-    schedules: async (query) => served().schedules(await session(), query),
-    cancelSchedule: async (id) => served().cancelSchedule(await session(), id),
-    pauseSchedule: async (id) => served().pauseSchedule(await session(), id),
-    resumeSchedule: async (id) => served().resumeSchedule(await session(), id),
-    editSchedule: async (id, changes) => served().editSchedule(await session(), id, changes),
-    thread: async (id, range) => served().thread(await session(), id, range),
-    threads: async (query) => served().threads(await session(), query),
+    schedule: async (target, input) => served().schedule(await asCaller(), target, input),
+    schedules: async (query) => served().schedules(await asCaller(), query),
+    cancelSchedule: async (id) => served().cancelSchedule(await asCaller(), id),
+    pauseSchedule: async (id) => served().pauseSchedule(await asCaller(), id),
+    resumeSchedule: async (id) => served().resumeSchedule(await asCaller(), id),
+    editSchedule: async (id, changes) => served().editSchedule(await asCaller(), id, changes),
+    thread: async (id, range) => served().thread(await asCaller(), id, range),
+    threads: async (query) => served().threads(await asCaller(), query),
     typing: async (thread) => served().typing(await writer(), thread),
-    channels: async (query) => served().channels(await session(), query),
+    channels: async (query) => served().channels(await asCaller(), query),
     createChannel: async (path, options) => served().createChannel(await writer(), path, options),
     renameChannel: async (path, to) => served().renameChannel(await writer(), path, to),
     archiveChannel: async (path) => served().archiveChannel(await writer(), path),
     unarchiveChannel: async (path) => served().unarchiveChannel(await writer(), path),
     deleteChannel: async (path) => served().deleteChannel(await writer(), path),
     tasks: {
-      create: async (target, input) => served().tasksCreate(await session(), target, input),
-      list: async (query) => served().tasksList(await session(), query),
-      claim: async (target, options) => served().tasksClaim(await session(), target, options),
-      renew: async (claim, lease) => served().tasksRenew(await session(), claim.task.id, proof(claim), lease),
-      release: async (claim) => served().tasksRelease(await session(), claim.task.id, proof(claim)),
-      complete: async (claim, result) => served().tasksComplete(await session(), claim.task.id, proof(claim), result),
-      fail: async (claim, reason) => served().tasksFail(await session(), claim.task.id, proof(claim), reason),
+      create: async (target, input) => served().tasksCreate(await asCaller(), target, input),
+      list: async (query) => served().tasksList(await asCaller(), query),
+      claim: async (target, options) => served().tasksClaim(await asCaller(), target, options),
+      renew: async (claim, lease) => served().tasksRenew(await asCaller(), claim.task.id, proof(claim), lease),
+      release: async (claim) => served().tasksRelease(await asCaller(), claim.task.id, proof(claim)),
+      complete: async (claim, result) => served().tasksComplete(await asCaller(), claim.task.id, proof(claim), result),
+      fail: async (claim, reason) => served().tasksFail(await asCaller(), claim.task.id, proof(claim), reason),
       block: async (target, given, options) => {
         const id = typeof target === "string" ? target : target.task.id;
         const held = typeof target === "string" ? {} : { proof: proof(target) };
-        return typeof given === "string" ? served().tasksBlock(await session(), id, given, { ...options, ...held }) : served().tasksBlockedBy(await session(), id, { by: given.by, ...held });
+        return typeof given === "string" ? served().tasksBlock(await asCaller(), id, given, { ...options, ...held }) : served().tasksBlockedBy(await asCaller(), id, { by: given.by, ...held });
       },
-      unblock: async (id, options) => served().tasksUnblock(await session(), id, options),
-      cancel: async (id, reason) => served().tasksCancel(await session(), id, reason),
-      reopen: async (id, reason) => served().tasksReopen(await session(), id, reason),
-      assign: async (id, actor) => served().tasksAssign(await session(), id, actor)
+      unblock: async (id, options) => served().tasksUnblock(await asCaller(), id, options),
+      cancel: async (id, reason) => served().tasksCancel(await asCaller(), id, reason),
+      reopen: async (id, reason) => served().tasksReopen(await asCaller(), id, reason),
+      assign: async (id, actor) => served().tasksAssign(await asCaller(), id, actor)
     },
     inbox: {
-      items: async (query) => served().inboxItems(await session(), query),
-      mark: async (id, options) => served().inboxMark(await session(), id, options),
-      markAll: async () => served().inboxMarkAll(await session()),
-      catchUp: async (options) => served().inboxCatchUp(await session(), options),
-      pause: async (until) => served().inboxPause(await session(), until),
-      level: async (channel, level) => served().inboxLevel(await session(), channel, level),
-      snooze: async (id, until) => served().inboxSnooze(await session(), id, until),
-      done: async (id) => served().inboxDone(await session(), id),
-      save: async (id) => served().inboxSave(await session(), id),
-      unsave: async (id) => served().inboxUnsave(await session(), id),
-      settings: async () => served().inboxSettings(await session()),
-      follow: async (target) => served().inboxFollow(await session(), target),
-      unfollow: async (id) => served().inboxUnfollow(await session(), id)
+      items: async (query) => served().inboxItems(await asCaller(), query),
+      mark: async (id, options) => served().inboxMark(await asCaller(), id, options),
+      markAll: async () => served().inboxMarkAll(await asCaller()),
+      catchUp: async (options) => served().inboxCatchUp(await asCaller(), options),
+      pause: async (until) => served().inboxPause(await asCaller(), until),
+      level: async (channel, level) => served().inboxLevel(await asCaller(), channel, level),
+      snooze: async (id, until) => served().inboxSnooze(await asCaller(), id, until),
+      done: async (id) => served().inboxDone(await asCaller(), id),
+      save: async (id) => served().inboxSave(await asCaller(), id),
+      unsave: async (id) => served().inboxUnsave(await asCaller(), id),
+      settings: async () => served().inboxSettings(await asCaller()),
+      follow: async (target) => served().inboxFollow(await asCaller(), target),
+      unfollow: async (id) => served().inboxUnfollow(await asCaller(), id)
     },
-    labels: async () => served().labels(await session()),
-    poll: async (query) => served().poll(await session(), query),
+    labels: async () => served().labels(await asCaller()),
+    poll: async (query) => served().poll(await asCaller(), query),
     onEvent: (...args) => served().onEvent(...args),
+    beforeCall: (matcher, listener, options) => served().beforeCall(matcher, async (call, signal) => {
+      deciding += 1;
+      try {
+        return await listener(call, signal);
+      } finally {
+        deciding -= 1;
+      }
+    }, options),
     beforePost: (...args) => {
       const hasMatcher = typeof args[1] === "function";
       const listener = hasMatcher ? args[1] : args[0];
@@ -4028,6 +4045,9 @@ var rpcCodes = {
   cancelled: -32800
 };
 
+// node_modules/@cmodjs/core/references.js
+var monthLength = 30 * 86400000;
+
 // node_modules/@cmodjs/core/runtime/interfaces.js
 var sessionsInterface = "cmod/Sessions";
 var devicesInterface = "cmod/Devices";
@@ -4191,6 +4211,39 @@ function createProviders({ name, call, changed, after, report, held, sessionOf }
 // node_modules/@cmodjs/core/runtime/held.js
 var heldLock = "Lock file is already being held";
 
+// node_modules/@cmodjs/core/runtime/session-files.js
+var writing = new Map;
+function sessionFiles(claude, data) {
+  const read = async (session) => {
+    const text = await claude.fs.read(sessionStatePath(data, session)).catch(ifMissing(undefined));
+    if (text === undefined)
+      return;
+    return JSON.parse(text);
+  };
+  const update = (session, change) => {
+    const path = sessionStatePath(data, session);
+    const turn = async () => {
+      const before = await read(session);
+      const after = change(before);
+      if (after === undefined)
+        return;
+      const copy = `${path}.${globalThis.crypto.randomUUID()}.tmp`;
+      await claude.fs.write(copy, JSON.stringify(after));
+      await claude.fs.rename(copy, path);
+    };
+    const previous = writing.get(path) ?? Promise.resolve();
+    const run = previous.then(turn, turn);
+    writing.set(path, run);
+    return run;
+  };
+  return {
+    read,
+    update,
+    get: async (session, key) => (await read(session))?.values[key],
+    set: (session, key, value) => update(session, (record) => ({ ...record, values: { ...record?.values, [key]: value } }))
+  };
+}
+
 // node_modules/@cmodjs/core/runtime/state.js
 var lifetimes = ["memory", "session", "project", "global"];
 var keptProjects = 20;
@@ -4213,13 +4266,15 @@ function readsOf(run) {
       outer?.add(read);
   }
 }
-function createState({ name, initial, session, root, claude, report, changed: redraw, forkParent }) {
+function createState({ name, initial, session, root, claude, report, changed: redraw, forkParent, data, runningSessions }) {
   const changed = (key) => {
     redraw(key);
     for (const listener of listeners.get(state) ?? [])
       listener();
   };
+  const files = sessionFiles(claude, data);
   const declared = declaredGroups(name, initial);
+  const hasSession = Object.keys(declared.session).length > 0;
   const current = copied(declared);
   let projectRoot = root;
   let sessionId = session;
@@ -4229,10 +4284,12 @@ function createState({ name, initial, session, root, claude, report, changed: re
     turn = Promise.allSettled([run]);
     return run;
   };
-  const ownersKey = (lifetime, key) => lifetime === "project" ? `${name}.${key}.projects.` : sessionKeyOf(name, key, "");
-  const storeKey = (lifetime, key, owner) => lifetime === "global" ? `${name}.${key}` : `${ownersKey(lifetime, key)}${owner}`;
+  const ownersKey = (key) => `${name}.${key}.projects.`;
+  const storeKey = (lifetime, key, owner) => lifetime === "global" ? `${name}.${key}` : lifetime === "project" ? `${ownersKey(key)}${owner}` : sessionKeyOf(name, key, owner);
   const read = (lifetime, key, owner) => claude.store.get(storeKey(lifetime, key, owner));
   const write = async (lifetime, key, value, owner, seen) => {
+    if (lifetime === "session")
+      return files.set(owner, key, value);
     const stored = storeKey(lifetime, key, owner);
     const before = await claude.store.get(stored);
     if (seen.value !== unread && JSON.stringify(before) !== JSON.stringify(seen.value))
@@ -4243,9 +4300,9 @@ function createState({ name, initial, session, root, claude, report, changed: re
         return;
       return claude.store.set(stored, value);
     }
-    await claude.store.delete(storeKey(lifetime, key, owner));
-    await claude.store.set(storeKey(lifetime, key, owner), value);
-    const owners = (await claude.store.keys()).filter((stored) => stored.startsWith(ownersKey(lifetime, key)));
+    await claude.store.delete(stored);
+    await claude.store.set(stored, value);
+    const owners = (await claude.store.keys()).filter((each) => each.startsWith(ownersKey(key)));
     for (const oldest of owners.slice(0, -keptProjects))
       await claude.store.delete(oldest);
   };
@@ -4278,27 +4335,48 @@ function createState({ name, initial, session, root, claude, report, changed: re
   };
   const transcriptsKey = `${name}.$transcripts.`;
   let recordedSession;
-  const forgetEndedSessions = async (current) => {
-    const stored = await claude.store.keys();
-    const ended = async (recorded) => {
-      const transcript = await claude.store.get(recorded);
-      return typeof transcript !== "string" || !await claude.fs.exists(transcript);
-    };
-    const owners = stored.filter((key) => key.startsWith(transcriptsKey) && key !== `${transcriptsKey}${current}`);
-    for (const recorded of owners) {
-      if (!await ended(recorded))
-        continue;
-      const owner = recorded.slice(transcriptsKey.length);
-      for (const value of stored.filter((key) => key.startsWith(`${name}.`) && key.endsWith(`.sessions.${owner}`)))
-        await claude.store.delete(value);
-      await claude.store.delete(recorded);
+  let forgetting = Promise.resolve();
+  const takeOld = async (owner, isMoved, stored) => {
+    const suffix = `.sessions.${owner}`;
+    const transcriptKey = `${transcriptsKey}${owner}`;
+    const keys = (stored ?? await claude.store.keys()).filter((key) => key.startsWith(`${name}.`) && key.endsWith(suffix) || key === transcriptKey).sort((one, other) => Number(one === transcriptKey) - Number(other === transcriptKey));
+    const values = {};
+    let transcript;
+    for (const key of keys) {
+      const value = await claude.store.get(key);
+      if (key.startsWith(transcriptsKey))
+        transcript = value;
+      else
+        values[key.slice(name.length + 1, -suffix.length)] = value;
     }
+    if (keys.length === 0)
+      return;
+    if (isMoved) {
+      await files.update(owner, (record) => record === undefined ? { ...typeof transcript === "string" ? { transcript } : {}, values } : undefined);
+      forgetting = forgetting.then(async () => {
+        for (const key of keys)
+          await claude.store.delete(key).catch(failed);
+      });
+    }
+    return values;
+  };
+  const readSession = async (owner) => (await files.read(owner))?.values ?? takeOld(owner, true);
+  const failed = (error) => report({ id: "state:move", message: "Could not move old values", error });
+  const moveOldSessions = async (current) => {
+    const stored = await claude.store.keys();
+    const owners = stored.flatMap((key) => key.startsWith(transcriptsKey) && key !== `${transcriptsKey}${current}` ? [key.slice(transcriptsKey.length)] : []);
+    if (owners.length === 0)
+      return;
+    const running = await runningSessions();
+    for (const owner of owners.filter((each) => !running.includes(each)).slice(0, 5))
+      await takeOld(owner, true, stored);
   };
   const loadGroups = async (only, next) => {
     const loaded = [];
+    const saved = only.includes("session") && hasSession ? await readSession(next.session) ?? {} : {};
     for (const lifetime of only) {
       for (const key of Object.keys(declared[lifetime]))
-        loaded.push([lifetime, key, lifetime === "memory" ? undefined : await read(lifetime, key, lifetime === "project" ? next.root : next.session)]);
+        loaded.push([lifetime, key, lifetime === "memory" ? undefined : lifetime === "session" ? saved[key] : await read(lifetime, key, next.root)]);
     }
     projectRoot = next.root;
     sessionId = next.session;
@@ -4307,13 +4385,13 @@ function createState({ name, initial, session, root, claude, report, changed: re
     changed();
   };
   const copySession = async (from, to) => {
-    for (const key of Object.keys(declared.session)) {
-      const saved = await read("session", key, from);
-      if (saved !== undefined)
-        await write("session", key, saved, to, { value: unread });
-    }
+    if (!hasSession)
+      return;
+    const saved = (await files.read(from))?.values ?? await takeOld(from, false) ?? {};
+    const values = Object.fromEntries(Object.entries(saved).filter(([key, value]) => value !== undefined && Object.hasOwn(declared.session, key)));
+    if (Object.keys(values).length > 0)
+      await files.update(to, (record) => record === undefined ? { values } : undefined);
   };
-  const hasSaved = async (owner) => (await claude.store.keys()).some((key) => key.startsWith(`${name}.`) && key.endsWith(`.sessions.${owner}`));
   const group = (lifetime) => new Proxy(current[lifetime], {
     get(target, key) {
       if (typeof key === "string")
@@ -4344,7 +4422,7 @@ function createState({ name, initial, session, root, claude, report, changed: re
     },
     changed,
     load: () => inTurn(async () => {
-      if (Object.keys(declared.session).length > 0 && !await hasSaved(sessionId)) {
+      if (hasSession && await readSession(sessionId) === undefined) {
         const parent = await forkParent();
         if (parent !== undefined)
           await copySession(parent, sessionId);
@@ -4353,15 +4431,17 @@ function createState({ name, initial, session, root, claude, report, changed: re
     }),
     moveTo: (nextRoot) => inTurn(async () => nextRoot === projectRoot ? undefined : loadGroups(["project"], { root: nextRoot, session: sessionId })),
     switchSession: (nextSession, source, transcript) => inTurn(async () => {
-      if (Object.keys(declared.session).length > 0 && nextSession !== recordedSession) {
-        await claude.store.set(`${transcriptsKey}${nextSession}`, transcript);
+      if (nextSession !== sessionId && source === "fork")
+        await copySession(sessionId, nextSession);
+      if (hasSession && nextSession !== recordedSession) {
+        if (nextSession !== sessionId)
+          await readSession(nextSession);
+        await files.update(nextSession, (record) => ({ transcript, values: record?.values ?? {} }));
         recordedSession = nextSession;
-        forgetEndedSessions(nextSession).catch((error) => report({ id: "state:sessions", message: "Could not forget the session values of ended sessions", error }));
+        moveOldSessions(nextSession).catch(failed);
       }
       if (nextSession === sessionId)
         return;
-      if (source === "fork")
-        await copySession(sessionId, nextSession);
       return loadGroups(["memory", "session"], { root: projectRoot, session: nextSession });
     }),
     async end() {
@@ -7237,7 +7317,7 @@ async function createMod(definition, runtime) {
     area.changed(key);
     runtime.installer.changed();
   };
-  const modState = createState({ name: definition.name, initial: definition.state ?? {}, session, root, claude, report, changed: stateChanged, forkParent });
+  const modState = createState({ name: definition.name, initial: definition.state ?? {}, session, root, claude, report, changed: stateChanged, forkParent, data: runtime.dataFolder, runningSessions: async () => (await client.sessions.list({ running: true })).map(({ id }) => String(id)) });
   const modOptions = createOptions({ name: definition.name, declared: definition.options ?? {}, fromClaude: runtime.options, claude, report, changed: modState.changed });
   const hookOn = (hook, listener, failed) => router.add(`classic.${hook}`, classicHook(hook, listener, report), failed === undefined ? undefined : classicFailure(failed));
   const expand = (path) => homePrefix.test(path) ? resolvedPath(path, places) : path;
@@ -8020,6 +8100,7 @@ function claudeCodeOf($, isInteractive) {
     fs: {
       read: (path) => $.fs.read(path),
       write: (path, text) => $.fs.write(path, text),
+      rename: (from, to) => $.fs.rename(from, to),
       list: (path) => $.fs.list(path),
       exists: (path) => $.fs.exists(path),
       stat: (path, options) => $.fs.stat(path, options)
@@ -8204,6 +8285,16 @@ var commands = {
   run: (name, args) => bound().commands.run(name, args),
   beforeRun: (...args) => bound().commands.beforeRun(...args),
   onRun: (...args) => bound().commands.onRun(...args)
+};
+var agents = {
+  list: () => bound().agents.list(),
+  get: (name, project) => bound().agents.get(name, project),
+  register: (definitions) => bound().agents.register(definitions),
+  onChange: (listener) => bound().agents.onChange(listener)
+};
+var roles = {
+  list: () => bound().roles.list(),
+  onChange: (listener) => bound().roles.onChange(listener)
 };
 var http = {
   fetch: (url, options) => bound().http.fetch(url, options)
@@ -8532,7 +8623,7 @@ async function hashOf(text) {
 function repliesIn(row) {
   return row.split(": ").map((_part, index, parts) => parts.slice(index).join(": "));
 }
-function serveCommandReplies({ claude, router, name, command, registered, isImmediate, toast, markdownIn, keepReplies }) {
+function serveCommandReplies({ claude, router, name, data, command, registered, isImmediate, toast, markdownIn, keepReplies }) {
   const held = new Map;
   const toastId = `command:${command}`;
   let isTurnRunning = false;
@@ -8543,13 +8634,13 @@ function serveCommandReplies({ claude, router, name, command, registered, isImme
     toasted = undefined;
     toast.dismiss(toastId);
   };
-  const storeKey = async () => sessionKeyOf(name, "commandReplies", await claude.session.id());
+  const values = sessionFiles(claude, data);
   const kept = async (row) => {
     const replies = repliesIn(row);
     const reply = replies.find((each) => held.has(each));
     if (reply !== undefined)
       return held.get(reply);
-    const stored = await claude.store.get(await storeKey());
+    const stored = await values.get(await claude.session.id(), "commandReplies");
     if (!isObject(stored))
       return;
     for (const each of replies) {
@@ -8592,11 +8683,11 @@ function serveCommandReplies({ claude, router, name, command, registered, isImme
         return;
       const data = elementData(element, () => -1);
       held.set(text, data);
-      const key = await storeKey();
-      const stored = await claude.store.get(key);
+      const session = await claude.session.id();
+      const stored = await values.get(session, "commandReplies");
       const hash = await hashOf(text);
       const others = Object.entries(isObject(stored) ? stored : {}).filter(([each]) => each !== hash);
-      await claude.store.set(key, Object.fromEntries([...others, [hash, data]].slice(-keptReplies)));
+      await values.set(session, "commandReplies", Object.fromEntries([...others, [hash, data]].slice(-keptReplies)));
     }
   };
 }
@@ -8634,7 +8725,7 @@ function slashCommand(options) {
       report({ id: `command:${name}`, message: `/${name} is not added`, error });
     });
     announce(`/${name}`);
-    const replies = serveCommandReplies({ claude, router, name: mod.name, command: name, registered: () => registered, isImmediate: immediate === true, toast: mod.toast, markdownIn, keepReplies });
+    const replies = serveCommandReplies({ claude, router, name: mod.name, data: mod.dataFolder, command: name, registered: () => registered, isImmediate: immediate === true, toast: mod.toast, markdownIn, keepReplies });
     const answering = router.add("command.run", async (e, next) => {
       if (e.command !== registered)
         return next(e);
@@ -8736,7 +8827,7 @@ function resultOf2(value) {
   return JSON.stringify(value);
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-yxIPyF/release/src/program.ts
+// ../../../../../tmp/cmod-publish-anyhost-O9rWRz/release/src/program.ts
 var READY_MS = 1e4;
 var FOLLOW_MS = 1000;
 var programs = new WeakMap;
@@ -8776,7 +8867,7 @@ async function askProgram(mod, path, body) {
   return read;
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-yxIPyF/release/src/agents.ts
+// ../../../../../tmp/cmod-publish-anyhost-O9rWRz/release/src/agents.ts
 var AGENT = { type: "string", description: "The agent id, or its first 8 characters." };
 var WAKES = "An idle agent takes the message at once, works, and rests again on its own.";
 var STARTS_TURN = new Set(["", "idle"]);
@@ -9037,7 +9128,7 @@ function agentTools(mod) {
   ];
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-yxIPyF/release/src/connect.tsx
+// ../../../../../tmp/cmod-publish-anyhost-O9rWRz/release/src/connect.tsx
 var CONNECT_WAIT_MS = 15000;
 var pause = (mod, ms) => new Promise((resolve) => void mod.after(ms, resolve));
 function follow(mod) {
@@ -9187,12 +9278,12 @@ function ConnectingView({ mod, connecting }) {
   }, connecting.error));
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-yxIPyF/release/src/state.ts
+// ../../../../../tmp/cmod-publish-anyhost-O9rWRz/release/src/state.ts
 var initialState = {
   memory: { connecting: null, isFollowing: false, joined: null, joining: null, relayState: null, machines: null, isAdding: false, removing: null, problem: null }
 };
 
-// ../../../../../tmp/cmod-publish-anyhost-yxIPyF/release/src/views/machines.tsx
+// ../../../../../tmp/cmod-publish-anyhost-O9rWRz/release/src/views/machines.tsx
 function momentOf(iso) {
   const at = new Date(iso);
   const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -9326,9 +9417,14 @@ function MachineList({ mod, machines, removing }) {
   }, "[Cancel]"))))));
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-yxIPyF/release/src/mod.ts
+// ../../../../../tmp/cmod-publish-anyhost-O9rWRz/release/src/mod.ts
 var MACHINES_EVERY_MS = 1e4;
 var MOVING = new Set(["waiting", "uploading", "moving"]);
+var labelsOf = (found) => found.map(({ name, color }) => `${name} ${color}`);
+var rolesNow = async () => {
+  const [known, listed] = await Promise.all([roles.list(), agents.list()]);
+  return JSON.stringify([labelsOf(known), listed.map((agent) => [agent.name, labelsOf(agent.roles)])]);
+};
 var anyhost = defineMod({
   name: "anyhost",
   state: initialState,
@@ -9401,6 +9497,16 @@ var anyhost = defineMod({
         return;
       }, (error) => error instanceof NoAnswer ? undefined : mod.log(`anyhost could not hear this session's change: ${messageOf(error)}`, { level: "warning" }));
     };
+    let rolesSeen = rolesNow();
+    rolesSeen.catch(() => {
+      return;
+    });
+    roles.onChange(async () => {
+      const seen = rolesSeen;
+      rolesSeen = rolesNow();
+      if (await rolesSeen !== await seen.catch(() => ""))
+        await askProgram(mod, "/roles/changed", {});
+    });
     sessions.current.onSessionStart(async (started) => {
       if (started.source === "clear" && ended !== "" && ended !== started.session)
         clearedFrom.set(started.session, ended);
@@ -9483,7 +9589,7 @@ var anyhost = defineMod({
   }
 });
 
-// ../../../../../tmp/cmod-publish-anyhost-yxIPyF/release/hooks/register.ts
+// ../../../../../tmp/cmod-publish-anyhost-O9rWRz/release/hooks/register.ts
 function register(addHook, options) {
   registerMod(addHook, anyhost, options);
 }
