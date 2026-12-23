@@ -94,8 +94,6 @@ An agent's inbox goes with its main session, by cmod's design.
 
 **Whole** is the conversation, also before each compaction, its plan, tasks, tool output, and checkpoints. Built-in subagents stay out.
 
-A picture or an artifact stays in the Board's folder as long as its post.
-
 **The policy is one setting in the frontmatter of a role or an agent,** as #th_4hlglszdjcmw designs. An agent's own line wins over its role's, and a role's over `default`'s.
 ```yaml
 backup: { keep: 30d }     # or forever, or none
@@ -106,7 +104,7 @@ backup: { keep: 30d }     # or forever, or none
 
 **Old sessions get their agent once,** from a list he approves: 609 of his that ran as no agent become `cto`, and 3,043 of agents' that ran as `cto` or none become `engineer`. No cleanup before.
 
-**restic compresses, and changes no byte.** 250 random sessions, 914 MB, took 178 MB with `--compression max`, and each came back equal. **All 5,546 sessions take about 7 GB,** give or take 0.5, by 144 random pieces of 4 MB: 4.2 GB his and the orchestrators', 2.1 GB agents' work, and 0.6 GB with no agent. Built-in subagents, 23 GB raw, stay out. Pictures are 0.4 GB of the 7, so they stay as they are.
+**restic compresses, and changes no byte.** 250 random sessions, 914 MB, took 178 MB with `--compression max`, and each came back equal. **All 5,546 sessions take about 7 GB,** give or take 0.5, by 144 random pieces of 4 MB: 4.2 GB his and the orchestrators', 2.1 GB agents' work, and 0.6 GB with no agent. Pictures are 0.4 GB of the 7, so they stay as they are.
 
 **`connect`** is also the install page's button **Connect Cloudflare**. It opens the R2 page, and takes the three values of an account token with Admin Read & Write.
 
@@ -136,7 +134,7 @@ The move window stays.
 
 ## Architecture
 1. **One Precedent?** One for each system, as Jordan approved.
-2. **Does each hold once this ships?** Yes. The other systems leave Precedent.md with their code.
+2. **Does each hold once this ships?** Yes. The others leave with their code.
 3. **From first principles:** anyhost stores two facts: which devices he has, and the backup. Where a session runs is cmod's fact.
 4. **Does today's Architecture support that?** The network, the copier, and restic do. The relay, its claims, the journals, and the list go.
 5. **One call for each action?** Yes. `move` decides inside where it takes the session from.
@@ -168,4 +166,4 @@ The move window stays.
 - With the relay deleted, all of cmod's commands work.
 
 ## Revisions
-- 44: one document says where a session runs, R2 only backs up, and the list goes to cmod.
+- 45: one document says where a session runs, R2 only backs up, and the list goes to cmod.
