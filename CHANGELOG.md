@@ -2,6 +2,13 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.32.1] - 2026-12-23
+
+### Fixed
+- A session shown right after it starts keeps running. Before, anyhost could end it, because it had not yet heard which terminal the session runs in.
+- Messages between two computers arrive in the order they were sent, also when both computers connect to each other at the same moment. Before, the second could arrive first.
+- A computer that comes on while anyhost starts is synced right away. Before, its pins, archives and other marks could be left out.
+
 ## [0.32.0] - 2026-12-23
 
 ### Added
