@@ -1,7 +1,7 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { openDatabase } from '../src/capture.ts'
 import { memoryRelay, until } from './memory.ts'
 import { anyhostOn, cmodServeOf, holdClones, programRun, killMachine, LAPTOP, logOf, machineFor, runsOn, serveOn, spawnForTest, startedOn, tripOn, withCmod, WORKER, workerOn } from './program.ts'
@@ -151,8 +151,13 @@ test('two starts at once on a worker whose deleted checkout still lists sessions
   const deleted = join(home, 'elsewhere', 'trip')
   Bun.spawnSync(['git', 'init', '-q', blog])
   const db = openDatabase(join(worker.env['XDG_STATE_HOME'] ?? '', 'anyhost'))
-  for (const [cwd, repo] of [[blog, 'example.com/ada/blog'], [deleted, 'example.com/ada/trip'], [home, 'example.com/ada/trip']] as const)
-    db.query("insert into sessions (id, tool, cwd, repo, repo_url, repo_folder, last_activity) values (?, 'claude', ?, ?, ?, '', ?)").run(crypto.randomUUID(), cwd, repo, `git@${repo}.git`, new Date().toISOString())
+  for (const [cwd, repo] of [[blog, 'example.com/ada/blog'], [deleted, 'example.com/ada/trip'], [home, 'example.com/ada/trip']] as const) {
+    const session = crypto.randomUUID()
+    const transcript = join(home, '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${session}.jsonl`)
+    mkdirSync(dirname(transcript), { recursive: true })
+    writeFileSync(transcript, `${JSON.stringify({ type: 'user', cwd, sessionId: session, message: { role: 'user', content: 'Ship it' } })}\n`)
+    db.query("insert into sessions (id, tool, cwd, repo, repo_url, repo_folder, last_activity) values (?, 'claude', ?, ?, ?, '', ?)").run(session, cwd, repo, `git@${repo}.git`, new Date().toISOString())
+  }
   db.close()
   const clones = holdClones(worker)
   const [here, there] = [cmodServeOf(laptop), cmodServeOf(worker)]

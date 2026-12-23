@@ -14,7 +14,7 @@ import type { Call, Read, ReadsKept, Relay } from './relay.ts'
 import { relocate } from './relocate.ts'
 import { Replay } from './sessions.ts'
 import { marksInCopy, type Marks } from './shared.ts'
-import { cutsOf, filesOf, filesUnder, firstUuidIn, forkedTranscript, forkIn, forkStartsIn, historyOf, isTemporary, isUnkept, linesFiles, NAMED_RANK, namedIn, namesFork, oneLine, ownerOf, parentOf, piecesFrom, RENAMED_RANK, summarize, SUMMARY_RULES, transcriptOf, transcriptsOn, uuidsIn, factsOf, type Facts, type Fork, type Summary, type Tool } from './transcript.ts'
+import { cutsOf, filesOf, filesUnder, firstUuidIn, forkedTranscript, forkIn, forkStartsIn, historyOf, isTemporary, isUnkept, linesFiles, NAMED_RANK, namedIn, namesFork, oneLine, ownerOf, parentOf, piecesFrom, RENAMED_RANK, summarize, SUMMARY_RULES, transcriptOf, transcribedIn, transcriptsOn, uuidsIn, factsOf, type Facts, type Fork, type Summary, type Tool } from './transcript.ts'
 
 export const FRAME_BYTES = 64 * 2 ** 20
 const SCAN_READ_BYTES = 2 ** 20
@@ -120,6 +120,7 @@ export type Capture = Code & {
   dataFolders: readonly DataFolder[]
   lastIndex: string
   keptIndex?: Promise<readonly IndexedSession[]> | undefined
+  readonly isJournaled: Map<string, boolean>
 }
 export type Problems = { set(key: string, error: unknown): void; clear(key: string): void }
 export type Disk = { readonly free: number; readonly size: number }
@@ -324,7 +325,7 @@ export function openCapture(
       onPlaced(changes)
       await releaseTaken(capture, changes).catch((error: unknown) => console.error(`${new Date().toISOString()} anyhost could not stop capturing the sessions another machine took: ${String(error)}`))
     }),
-    dataFolders: [], lastIndex: '',
+    dataFolders: [], lastIndex: '', isJournaled: new Map(),
   }
   return capture
 }
@@ -2353,9 +2354,41 @@ export async function ownIndex(capture: Capture): Promise<readonly IndexedSessio
   const known = ownIndexes.get(capture)
   if (known?.here === here && known.kept === kept) return known.merged
   const ids = new Set(here.map(({ id }) => id))
-  const merged = [...here, ...kept.filter(({ id }) => !ids.has(id))].sort(byActivity)
+  const merged = [...here, ...kept.filter(({ id }) => !ids.has(id) && capture.isJournaled.get(id) !== false)].sort(byActivity)
   ownIndexes.set(capture, { here, kept, merged })
   return merged
+}
+
+const JOURNAL_READS = 20
+
+export async function dropUnheld(capture: Capture, isKept: (session: string) => boolean, only?: string): Promise<number> {
+  const { db, relay, device, roots, isJournaled } = capture
+  await capture.holders.current()
+  const placed = db
+    .query<{ session: string }, [string]>(`select session from journals where end > 0 or stopped != '' union select session from files where sha256 != '' and ${IS_TRANSCRIPT_PATH} union select session from holders where (device != '' and device != ?) or wanted != ''`)
+    .all(device.id)
+  const held = new Set(placed.map(({ session }) => session))
+  const listed = only === undefined ? (await ownIndex(capture)).map(({ id }) => id) : [only]
+  const unplaced = listed.filter((id) => !held.has(id) && isJournaled.get(id) !== true && !isKept(id))
+  if (unplaced.length === 0) return 0
+  const onDisk = await transcribedIn(roots.claudeHome)
+  const asked = unplaced.filter((id) => !onDisk.has(id))
+  let dropped = 0
+  for (let at = 0; at < asked.length; at += JOURNAL_READS) {
+    const read = await Promise.all(asked.slice(at, at + JOURNAL_READS).map(async (id) => ({ id, journal: await journalIn(relay, id) })))
+    for (const { id, journal } of read) {
+      if (journal.listed.length > 0 || journal.frames.length > 0) isJournaled.set(id, true)
+      if (isJournaled.get(id) === true || (journalOf(db, id)?.end ?? 0) > 0 || isKept(id)) continue
+      db.transaction(() => {
+        for (const table of ['files', 'journals'] as const) db.query(`delete from ${table} where session = ?`).run(id)
+        db.query('delete from sessions where id = ?').run(id)
+      })()
+      isJournaled.set(id, false)
+      dropped += 1
+    }
+  }
+  if (dropped > 0) ownIndexes.delete(capture)
+  return dropped
 }
 
 export async function writeIndex(capture: Capture): Promise<void> {

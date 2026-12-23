@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { basename, dirname, join } from 'node:path'
 import { backupOn, exportOf, installRestic } from './backups.ts'
 import { memoryRelay, until } from './memory.ts'
-import { cmodServeOf, HOST, hookOn, isUploaded, LAPTOP, logOf, machineFor, OTHER_SESSION, runningOn, runsOn, sentOn, serveOn, SESSION, transcriptsReadOn, watchList, withCmod, WORKER, type ListedAgent } from './program.ts'
+import { cmodServeOf, HOST, hookOn, idsUntil, isUploaded, LAPTOP, logOf, machineFor, OTHER_SESSION, runningOn, runsOn, sentOn, serveOn, SESSION, transcriptsReadOn, watchList, withCmod, WORKER, type ListedAgent } from './program.ts'
 import { openDatabase } from '../src/capture.ts'
 
 type Listed = { readonly id: string; readonly title: string; readonly cwd: string; readonly isRunning: boolean; readonly visitedAt?: string; readonly device?: { readonly id: string; readonly name: string } }
@@ -14,6 +14,12 @@ type Change = { readonly session: string; readonly part: string; readonly data?:
 const NOT_HELD = -32098
 const MESSAGES = [{ id: 'm1', role: 'user', text: 'Plan the trip' }]
 const USAGE = { model: 'claude-opus-5-5', contextWindow: { tokenCount: 1200 } }
+const transcriptIn = (home: string, folder: string, session: string): void => {
+  const cwd = join(home, folder)
+  const transcript = join(home, '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${session}.jsonl`)
+  mkdirSync(dirname(transcript), { recursive: true })
+  writeFileSync(transcript, `{"type":"user","cwd":"${cwd}","sessionId":"${session}","message":{"role":"user","content":"Ship it"}}\n`)
+}
 const transcriptsOf = (line: string): string => line.split(' ')[line.split(' ').indexOf('--transcripts') + 1] ?? ''
 
 async function ownSessionOn(worker: { readonly env: Record<string, string>; readonly socket: string }): Promise<string> {
@@ -84,7 +90,7 @@ test('a session cmod deletes on this machine lists as Deleted in anyhost', async
   await watchList(worker.socket, (agents) => agents.some(({ id, deleted }) => id === OTHER_SESSION && deleted))
 }, 60_000)
 
-test('a session cmod deletes before anything of it reached R2 lists as Deleted in anyhost', async () => {
+test('a session cmod deletes before anything of it reached R2 leaves the list, as nothing of it is left to open', async () => {
   const relay = await memoryRelay()
   const worker = await machineFor(relay, WORKER, { uploadEvery: 3600 })
   const cmod = cmodServeOf(worker)
@@ -102,7 +108,29 @@ test('a session cmod deletes before anything of it reached R2 lists as Deleted i
 
   await cmod.tell('cmod/Sessions', 'Change', { session: OTHER_SESSION, part: 'deleted' })
 
-  await watchList(worker.socket, (agents) => agents.some(({ id, deleted }) => id === OTHER_SESSION && deleted))
+  expect(await idsUntil(worker.socket, (ids) => !ids.has(OTHER_SESSION))).toEqual([])
+}, 60_000)
+
+test('a session whose history neither this machine nor R2 holds leaves the list once anyhost starts, also from the list kept in R2, while one with its file here or its history in R2 stays', async () => {
+  const relay = await memoryRelay()
+  const worker = await machineFor(relay, WORKER, { uploadEvery: 3600 })
+  const cmod = cmodServeOf(worker)
+  const home = worker.env['HOME'] ?? ''
+  const [gone, goneInR2, onDisk, inR2, inR2Only] = ['aaaaaaaa-0000-4000-8000-00000000000a', 'bbbbbbbb-0000-4000-8000-00000000000b', 'cccccccc-0000-4000-8000-00000000000c', 'dddddddd-0000-4000-8000-00000000000d', 'eeeeeeee-0000-4000-8000-00000000000e'] as const
+  const db = openDatabase(join(worker.env['XDG_STATE_HOME'] ?? '', 'anyhost'))
+  for (const id of [gone, onDisk, inR2]) {
+    db.query("insert into sessions (id, tool, title, first_prompt, cwd, last_activity) values (?, 'claude', 'Ship it', 'Ship it', ?, '2026-12-14T10:00:00.000Z')").run(id, join(home, 'work'))
+  }
+  db.close()
+  const entry = { tool: 'claude', title: 'Ship it', firstPrompt: 'Ship it', cwd: join(home, 'work'), repo: '', repoFolder: '', lastActivity: '2026-12-14T10:00:00.000Z', deleted: false }
+  await relay.objects.put(`sessions/${WORKER.id}/index.json`, new TextEncoder().encode(JSON.stringify([{ ...entry, id: goneInR2, size: 0 }, { ...entry, id: inR2Only, size: 100 }])))
+  for (const id of [inR2, inR2Only]) await relay.objects.put(`journals/${id}/sealed/0-100.zst`, new Uint8Array(10))
+  transcriptIn(home, 'work', onDisk)
+
+  await serveOn(withCmod(worker.env))
+  await cmod.provides('cmod/Sessions')
+
+  expect(await idsUntil(worker.socket, (ids) => ids.has(inR2Only) && !ids.has(gone) && !ids.has(goneInR2))).toEqual([onDisk, inR2, inR2Only])
 }, 60_000)
 
 async function laptopOff() {
@@ -241,6 +269,7 @@ test("once cmod runs, each session an older anyhost keyed by its remote hands th
   const db = openDatabase(join(worker.env['XDG_STATE_HOME'] ?? '', 'anyhost'))
   for (const [id, repo] of [[handed, 'git@github.com:alice/dent.git'], [kept, 'https://github.com/alice/blog'], [keyless, '']] as const) {
     db.query("insert into sessions (id, tool, title, first_prompt, cwd, repo, last_activity) values (?, 'claude', 'Ship it', 'Ship it', ?, ?, '2026-12-14T10:00:00.000Z')").run(id, join(home, 'work'), repo)
+    transcriptIn(home, 'work', id)
   }
   db.close()
 
@@ -261,6 +290,7 @@ test("anyhost logs each repository it gives cmod, and a key it gave clears throu
   const handed = 'aaaaaaaa-0000-4000-8000-00000000000a'
   const db = openDatabase(join(worker.env['XDG_STATE_HOME'] ?? '', 'anyhost'))
   db.query("insert into sessions (id, tool, title, first_prompt, cwd, repo, last_activity) values (?, 'claude', 'Ship it', 'Ship it', ?, 'git@github.com:alice/dent.git', '2026-12-14T10:00:00.000Z')").run(handed, join(worker.env['HOME'] ?? '', 'work'))
+  transcriptIn(worker.env['HOME'] ?? '', 'work', handed)
   db.close()
   const serve = await serveOn(withCmod(worker.env))
   const repoOf = (agents: readonly ListedAgent[]): string | undefined => (agents.find(({ id }) => id === handed) as { readonly repo?: string } | undefined)?.repo

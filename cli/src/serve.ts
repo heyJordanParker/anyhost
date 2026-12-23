@@ -9,7 +9,7 @@ import { provide, providers, type BoardTasks, type BoardThread, type BoardThread
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
 import { DeviceId } from '@cmodjs/core/ids.js'
 import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './activity.ts'
-import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isListedHere, isUpkeepDue, journalOf, openCapture, recordFolder, recordInstance, recordParent, recordRoles, recordPlace, unkeyedSessions, unnamedForks, recordSource, type Repository, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Problems } from './capture.ts'
+import { changedFiles, countedRelay, dropUnheld, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isListedHere, isUpkeepDue, journalOf, openCapture, recordFolder, recordInstance, recordParent, recordRoles, recordPlace, unkeyedSessions, unnamedForks, recordSource, type Repository, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Problems } from './capture.ts'
 import { pausedSessions, resumeStops, RUNNING_MS } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
 import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, type SessionChange, sessionFolders, endSession, listedInCmod, stateFolder, type Running, type SessionRead, type DataFolder, type Device } from './device.ts'
@@ -461,6 +461,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   let joining: Status['joining'] = { is: 'running' }
   let capturedAt = ''
   let sweptAllAt = 0
+  let dropsUnheld = true
   let checkouts = ''
 
   const problems: Problems = {
@@ -801,6 +802,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     if (runningNow.some(({ id }) => id === session)) await endSession(session)
     sessionsChanged()
     return session
+  }
+  const dropSessionsNobodyHolds = async (only?: string): Promise<number> => {
+    const { purged, purgeAsked } = await sharedNow()
+    return await dropUnheld(capture, (id) => runningNow.some((each) => each.id === id) || purged[id] !== undefined || purgeAsked[id] !== undefined, only)
   }
   const restoreDeleted = async (asked: string): Promise<void> => {
     const session = await sessionNamed(asked)
@@ -1273,12 +1278,24 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     await readOptions()
     await settle('backup', async () => {
       queueFiles(await changedFiles(capture, isAll ? 0 : started - RECENT_MS))
-      if (isAll) sweptAllAt = started
+      if (!isAll) return
+      sweptAllAt = started
+      dropsUnheld = true
     })
     void keepRelayCurrent()
     void marks.read().catch(readFailed('the marks'))
     if (relay.state.is !== 'connected') return
     if (queue.uploadEvery === 0) queue.drain()
+    if (dropsUnheld) {
+      await settle('sessions nobody holds', async () => {
+        await readRunningNow()
+        const dropped = await dropSessionsNobodyHolds()
+        dropsUnheld = false
+        if (dropped === 0) return
+        console.error(`${new Date().toISOString()} anyhost dropped ${dropped} sessions from the list, as neither this machine nor R2 holds their history.`)
+        sessionsChanged()
+      })
+    }
     await settle('index', () => writeIndex(capture))
     reconcileNow()
     closeEndedNow()
@@ -2169,7 +2186,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           const { session } = told as SessionChange
           void sharedNow().then(async (shared) => {
             if (shared.deleted[session]?.deleted === true || shared.purgeAsked[session] !== undefined || shared.purged[session] !== undefined) return
-            if (isListedHere(capture.db, session)) await deleteSession(session)
+            if (!isListedHere(capture.db, session)) return
+            const dropped = relay.state.is !== 'connected' ? 0 : await dropSessionsNobodyHolds(session).catch(readFailed(`the history of ${session.slice(0, 8)} in R2`))
+            if (dropped !== 1) return void (await deleteSession(session))
+            await settle('index', () => writeIndex(capture))
+            sessionsChanged()
           }).catch(readFailed(`the delete of ${session.slice(0, 8)}`))
         },
         { matcher: { part: ['deleted'] } },
