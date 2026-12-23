@@ -93,6 +93,32 @@ test("a session's start, end, exit, turn start and end, permission prompt, folde
   expect(bodies.every(({ session, folder, at }) => session === 'test-session' && folder === '/test/plugins/anyhost' && !Number.isNaN(Date.parse(at)))).toBe(true)
 })
 
+test("a role whose color changes tells the program once, and a role whose instructions change tells it nothing", async () => {
+  const role = (color: string, text: string): string => `---\ndescription: Runs a project\ncolor: ${color}\n---\n${text}\n`
+  const path = '/test/home/.agents/roles/orchestrator.md'
+  const tested = testMod(anyhost, { files: { ...instance, [path]: role('yellow', 'Own the work.') } })
+  const ticks: (() => void)[] = []
+  const told: string[] = []
+  tested.fakes.clock.every = (_ms, run) => (ticks.push(run), { cancel: () => undefined })
+  tested.fakes.process.spawn = () => held()
+  tested.fakes.http.fetch = async (url) => {
+    if (url.endsWith('/roles/changed')) told.push(url)
+    return { status: 200, ok: true, headers: {}, text: '{}' }
+  }
+  const edit = async (text: string): Promise<void> => {
+    await tested.fakes.fs.write?.(path, text)
+    for (const run of ticks) run()
+    await tested.settle()
+  }
+  await tested.start()
+  await tested.settle()
+
+  await edit(role('yellow', 'Own the work and its releases.'))
+  expect(told).toEqual([])
+  await edit(role('green', 'Own the work and its releases.'))
+  expect(told).toHaveLength(1)
+})
+
 test("a slash command's turn tells the program it started once Claude answers in it, so a local command such as /model never reads as working", async () => {
   const tested = testMod(anyhost, { files: instance })
   const posted: string[] = []
