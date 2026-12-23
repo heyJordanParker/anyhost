@@ -43,7 +43,7 @@ Tailscale, which lists his computers.
 1. **The computer answers.** The new one copies the session while it runs. At the turn's end the old one holds new prompts, sends the last rows, and hands over. A failure before that cancels it.
 2. **It is off.** The new one leaves a request in R2 and starts from the backup.
 
-**The session carries a count of its moves,** also in R2. The higher count wins, and the other copy ends. The request is one file per computer, written with R2's `If-Match`, so one of two writes wins.
+**Each session, a branch too, counts its own moves,** also in R2. The higher count wins, and the other copy ends. The request is one file per computer, written with R2's `If-Match`, so one of two writes wins.
 
 | The old computer | What happens |
 | --- | --- |
@@ -55,8 +55,8 @@ Tailscale, which lists his computers.
 
 **A taken session stops, also with cmod stalled.** `cmod serve` reads its request each minute while a computer is missing. After a minute with no sign of life, the session's own hook reads it before the next prompt or tool call, 5 s at most. A copy that can't reach R2 goes on, and its extra turns become a separate session.
 
-**An inbox goes where its agent's main session is.** cmod's record of the agent, on every computer, names both and counts the main session's moves.
-- Moving the main session moves the inbox and raises that count. A branch moves alone.
+**An inbox goes where its agent's main session is.** cmod's record of the agent, on every computer, names both. Its count says which computer wakes the agent.
+- Moving the main session moves the inbox and raises both counts. A branch moves alone.
 - Off a computer that is off, the request in R2 carries the count too. That computer looks before it wakes an agent.
 ### Depends on
 Computers, Backup.
