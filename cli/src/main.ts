@@ -28,8 +28,9 @@ const USAGE = `anyhost ${plugin.version} keeps every Claude Code session of ever
   anyhost open <session> [--json]    run a session on this machine in a terminal of herdr-core, the one it runs in already when it does,
                                      and print that terminal: one in tmux comes in once its turn ends, one another machine holds comes here
   anyhost move <session> <machine>   move a session this machine runs to another machine, which runs it from then on
-  anyhost new <machine> <folder> [prompt] [--json]
-                                     start a session on a machine, this one too, in the same repository, and type prompt into it
+  anyhost new <machine> <folder> [prompt] [--agent-type <type>] [--json]
+                                     start a session on a machine, this one too, in the same repository, and type prompt into it;
+                                     --agent-type names the agent it runs, else that machine's default
   anyhost tell <session> [text]      type text into a session wherever it runs, waking it, and print its screen; no text only prints it
   anyhost tell <session> --messages <count> [--skip <count>]
                                      print the last messages of a session's conversation, wherever it is held, running or not;
@@ -130,12 +131,12 @@ async function moveThroughProgram(session: string, machine: string): Promise<num
   }
 }
 
-async function startThroughProgram(machine: string, folder: string, prompt: string, parent: string): Promise<string> {
+async function startThroughProgram(machine: string, folder: string, prompt: string, parent: string, agentType: string): Promise<string> {
   const status = await askProgram<Status>('/status', undefined, PROGRAM_RESTART_MS)
   if (status === undefined) throw noProgram()
   const { relay } = status
   if (relay.state !== 'connected') console.log(`Waiting for the relay at ${relay.url} to connect.${relay.message === '' ? '' : ` ${relay.message}`} Ctrl-C stops waiting.`)
-  const started = await askProgram<{ readonly session: string }>('/new', { machine, folder: resolve(folder), prompt, parent })
+  const started = await askProgram<{ readonly session: string }>('/new', { machine, folder: resolve(folder), prompt, parent, agentType })
   if (started === undefined) throw new Error(`The anyhost program at ${serveSocket()} stopped answering before ${machine} started a session. anyhost list shows whether it did.`)
   return started.session
 }
@@ -214,6 +215,7 @@ async function main(argv: string[]): Promise<number> {
       at: { type: 'string' },
       open: { type: 'boolean' },
       messages: { type: 'string' },
+      'agent-type': { type: 'string' },
       keys: { type: 'string', multiple: true },
       version: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
@@ -363,7 +365,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'move' && rest.length === 2 && rest[0] !== undefined && rest[1] !== undefined) return await moveThroughProgram(rest[0], rest[1])
   if (command === 'new' && (rest.length === 2 || rest.length === 3) && rest[0] !== undefined && rest[1] !== undefined) {
     const [machine, folder, prompt = ''] = rest
-    const session = await startThroughProgram(machine, folder, prompt, await callerSession())
+    const session = await startThroughProgram(machine, folder, prompt, await callerSession(), values['agent-type'] ?? '')
     console.log(values.json === true ? JSON.stringify({ session, machine }) : `${machine} started ${session.slice(0, 8)} in a terminal of herdr-core there.`)
     return 0
   }
