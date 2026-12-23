@@ -101,9 +101,9 @@ The old home holds while the new one reports progress, however slow. It cancels 
 1. Each home has one file, `moves/<device>`, changed only with R2's `If-Match`, so of two writes at once one wins. The new home asks there. While a computer is missing, the others read theirs every minute.
 2. **A home at work answers** "after this turn", again each minute, and the window shows that its agent works, with Cancel. At the turn's end it holds, backs up the last rows, and writes "yours".
 3. **With no word for 2 minutes**, the new home writes "taken", then the record, and starts from the backup.
-4. A home that wakes reads its file before its next turn or tool call, for 5 s at most, so local work never waits on R2. A taken session stops.
+4. A home whose clock jumped 2 minutes slept. It reads its file before its next prompt or tool call, for 5 s at most. A taken session stops.
 
-It runs twice only if the old home reaches Claude but not R2. The window says so, and names what stays behind: uncommitted code, and past 7 days unused its tool output. Once the old home returns, the new one takes that output by row id: **one conversation, whole**. The old copy ends.
+It runs twice only if the old home reaches Claude but not R2, or for the answer or command it slept in. The window says so, and names what stays behind: uncommitted code, and past 7 days unused its tool output. Once the old home returns, the new one takes that output by row id: **one conversation, whole**. The old copy ends.
 ### Depends on
 Network, shared facts, Backup.
 
@@ -179,7 +179,7 @@ One release each.
 1. **Backup**, sessions only in R2 included. Reads of R2 use it.
 2. **The old copies of sessions unused for 7 days go**, once 50 random ones read back and Jordan saw the list. A move of one uploads it again.
 3. **One provider.** anyhost's messages leave the relay.
-4. **Move.** cmod's window ships. Claims and the last old copies go.
+4. **Move**, after cmod's sleep test. cmod's window ships. Claims and the last old copies go.
 5. **The relay goes.**
 
 ## Verification
@@ -193,6 +193,5 @@ One release each.
 - R2 holds under 4 GB, at under 8,000 Class A calls a day.
 
 ## Revisions
-1. to 6. Work goes to the data, and the backup keeps words.
-7. A move asks an unreachable home through R2. Roles alone set how long.
-8. A move waits for a long turn.
+1. to 8. Work goes to the data, and R2 answers for a home not reachable.
+9. The clock shows a wake.
