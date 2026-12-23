@@ -62,10 +62,10 @@ The copier asks each device's Store for the changes meant for this one. cmod dec
 
 | Copied | To | Why it can't be asked for |
 | --- | --- | --- |
-| the Board's posts and tasks | every device | one thread has posts from three devices, and he posts while one is off |
-| his pins and other marks | every device | he sets them on any device, for a session of any other |
+| the Board's posts and tasks | every device | a thread has posts from each |
+| his pins and other marks | every device | he sets them on any device |
 | where a session runs, and each agent's main session | every device | it says which device to ask |
-| a waiting message | its sender's device and its session's | the sender's can be off later |
+| a waiting message | its sender's device and its session's | the sender's can go off |
 
 ### Move
 **Where a session runs is one document in cmod's Store, `{ session, device }`, on every device.** A start writes it, and after that only a move does. The Store picks the same winner on every device.
@@ -74,8 +74,8 @@ The copier asks each device's Store for the changes meant for this one. cmod dec
 
 | The old device | What happens |
 | --- | --- |
-| answers | The new one copies the session while it runs. At the turn's end the old one takes no prompt and no message. The new one stores the last rows, the record, and the waiting messages, then writes the document. The old process ends, and the new one starts. A failure before that leaves the session open where it was |
-| is on, and cmod stalls there | Nothing moves until it answers. Only its network answers |
+| answers | The new one copies the session while it runs. At the turn's end the old one takes no prompt and no message. The new one stores the last rows, the record, and the waiting messages, then writes the document. The old process ends, and the new one starts. A failure before that changes nothing |
+| is on, and cmod stalls there | Nothing moves until it answers. |
 | is off: nothing of it answers for 2 minutes | The new one takes the session, its record, and its waiting messages from the backup, writes the document, and starts it |
 
 - **The old device is back:** it reads the document, ends its copy, and passes on each waiting message the new one lacks.
@@ -93,7 +93,7 @@ The copier asks each device's Store for the changes meant for this one. cmod dec
 
 **Whole** is the conversation, also before each compaction, its plan, tasks, tool output, and checkpoints. Built-in subagents stay out.
 
-**The list of a device that is off** is the last one cmod heard, which cmod keeps on disk, so a restart loses no row. One that never heard it, such as a new Mac, reads the file of records from the backup. For 4,504 sessions that took 8 requests and 0.4 MB in a local test.
+**The list of a device that is off** is the last one cmod heard, which cmod keeps on disk, so a restart loses no row. A new Mac reads the file of records from the backup: 8 requests and 0.4 MB for 4,504 sessions, in a local test.
 
 **The policy is one setting in the frontmatter of a role or an agent,** as #th_4hlglszdjcmw designs. An agent's own line wins over its role's, and a role's over `default`'s.
 ```yaml
@@ -105,12 +105,14 @@ backup: { keep: 30d }     # or forever, or none
 
 **Old sessions get their agent once,** from a list he approves. One that ran as `cto` or none becomes `engineer` only when an agent or a script started it and Claude Code recorded no typing after its first prompt: 2,837. All others stay: 1,205 with no agent on record become `cto`.
 
-**restic compresses, and changes no byte.** 250 sessions, 914 MB, took 178 MB and came back equal. **All 5,546 sessions take about 7 GB,** give or take 0.5, by a sample: 5.5 GB stay for good, and 1.4 GB are agents' work. Pictures are 0.4 GB, and stay as they are.
+**restic compresses, and changes no byte.** 250 sessions, 914 MB, took 178 MB and came back equal. **All 5,546 sessions take about 7 GB,** give or take 0.5, by a sample: 5.5 GB stay for good, and 1.4 GB are agents' work.
 
-**`connect`** is also the install page's button **Connect Cloudflare**. It opens the R2 page, and takes the three values of an account token with Admin Read & Write.
+**`connect`** is also the install page's button **Connect Cloudflare**. It takes the three values of an account token with Admin Read & Write.
 
 ## Overlaps
 The list, his marks, and where a session runs are cmod's. Copying between devices is anyhost's.
+
+**His tabs in Herdr are Herdr's alone** (#th_akumgsnut2pa). Today `anyhost serve` also opens, labels, and closes them, archives a session when its tab closes, and marks it seen. All of that goes. Closing a tab still archives its session, by Herdr's call to cmod.
 
 ## UX changes
 ```diff
@@ -127,42 +129,42 @@ The list, his marks, and where a session runs are cmod's. Copying between device
   Read or move a session of a device that is off
 - up to 1 minute old
 + up to 15. A line over the message box names the time
+- Herdr: an error
++ Herdr: dimmed, with the reason, and a button that moves it here (#th_xdyghop4zsx3-d6g)
   Move a session off a device that does not answer
 - through the relay
 + on but not responding: once it responds. Off: from the last backup
 ```
 ## Architecture
-1. **One Precedent?** One for each system, as Jordan approved.
+1. **One Precedent?** One for each system.
 2. **Does each hold once this ships?** Yes.
 3. **From first principles:** anyhost stores two facts: his devices, and the backup.
-4. **Does today's Architecture support that?** The network, the copier, and restic do. The relay, its claims, the journals, and the list go.
-5. **One call for each action?** Yes. `move` decides inside where it takes the session from.
+4. **Does today's Architecture support that?** Network, copier, and restic do. The relay, its claims, the journals, the list, and the tab work go.
+5. **One call for each action?** Yes.
 
-**Two parts depart from the plan of 12-20,** by his later words: no relay ("we don't need a relay, yes"), and a session's record on its device alone ("we also don't want to duplicate data in 300 places").
+**Two parts depart from the plan of 12-20,** by his later words: no relay, and a session's record on its device alone.
 
-**Decision, `0007-r2-is-only-the-backup`:** Devices reach each other directly, and R2 is read only when one is off or lost. It never says where a session runs. Rejected: request files in R2, because they rebuild the relay. It replaces Decisions 0001 and 0003.
+**Decision, `0007-r2-is-only-the-backup`:** Devices reach each other directly, and R2 is read only when one is off or lost. It never says where a session runs. Rejected: requests in R2, a second relay. It replaces Decisions 0001 and 0003.
 
-| Wait | Today | After |
-| --- | --- | --- |
-| the list, as one command | 0.8 to 1.3 s in anyhost, 3.9 to 4.5 s in cmod | cmod's has to be as fast as anyhost's before the sidebar moves |
-| a session of a device that is off | not measured | under 6 s for 99 of 100, an estimate |
+**Waits:** the list takes 0.8 to 1.3 s in anyhost and 3.9 to 4.5 s in cmod, and the sidebar moves once cmod's is as fast. A session of a device that is off opens in under 6 s, an estimate.
 
 **Order:**
 1. **Backup,** with the key. The old 70 GB go once 50 random sessions read back whole and he saw the list.
 2. **The document and Move,** once cmod's Store has it. One device writes the first documents, from the claims.
-3. **The list and the marks,** once cmod has every call the apps need.
+3. **The list, the marks, and the tabs,** once cmod has every call the apps need, and Herdr's pane does the tab work.
 4. **The relay and the old commands go.**
 
 ## Verification
 - `backup.test.ts`: a lost disk gives back every session, its record, and its waiting messages, byte for byte. A deleted session opens again. A new device lists a lost one's sessions. One past its days leaves R2, not the disk. An agent's own line wins.
 - `network.test.ts`, new: with no relay, two devices search, read, post, and open a picture. A removed one is refused, both ways.
 - `sync.test.ts`: a message for one device reaches that one, and no third.
-- `move.test.ts`: a kill after each step leaves one running copy. Each row of the table holds. Three waiting messages move along, and each enters once. Two devices that take one session at once end with one copy, and no turn is lost.
+- `move.test.ts`: a kill after each step leaves one running copy. Each waiting message enters once. Two devices that take one session at once end with one copy, and no turn is lost.
 
 ## Done when
 - `cmod sessions read`, `search`, and `move` take the same arguments for a session here and on mac-studio, on or off.
 - R2 holds one backup, at under 9,000 calls a day of the 33,000 free, and no other object.
 - With the relay deleted, all of cmod's commands work.
+- `grep -rE 'closeEndedTabs|archiveClosed|showTerminals|tellCmodShown|attachInPlace|tabHere' cli/src` prints nothing.
 
 ## Revisions
-- 48: no old session he typed in leaves the backup.
+- 49: anyhost's tab work goes, and Herdr's button is back.
