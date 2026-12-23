@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.32.3] - 2026-12-23
+
+### Fixed
+- The cmod web app lists its agents again. Since 0.32.2 its list stayed empty.
+
 ## [0.32.2] - 2026-12-23
 
 ### Changed
