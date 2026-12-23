@@ -163,7 +163,8 @@ jobs:
           released=$(git rev-parse "origin/$GITHUB_REF_NAME")
           git switch --quiet --detach origin/main
           if [ "$(node -p "require('./.claude-plugin/plugin.json').version")" != "$version" ]; then
-            git cherry-pick --no-commit "$(git log -1 --format=%H "$released" -- CHANGELOG.md)"
+            last=$(git describe --tags --abbrev=0 --match 'v*' --exclude "v$version" "$released")
+            git log --reverse --format=%H "$last..$released" -- CHANGELOG.md | xargs git cherry-pick --no-commit
           fi
           git show "$released:.claude-plugin/marketplace.json" > .claude-plugin/marketplace.json
           git add .claude-plugin/marketplace.json
