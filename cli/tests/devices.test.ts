@@ -1,7 +1,7 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
 import { memoryRelay } from './memory.ts'
-import { cmodServeOf, freePort, LAPTOP, machineFor, serveOn, tailnetOf, withCmod, WORKER } from './program.ts'
+import { cmodServeOf, portNoOtherProcessTakes, LAPTOP, machineFor, serveOn, tailnetOf, withCmod, WORKER } from './program.ts'
 
 type Machine = { readonly id: string; readonly name: string }
 
@@ -71,8 +71,8 @@ test("cmod/Devices lists a machine of the same tailnet linked directly, and carr
   const relay = await memoryRelay()
   const [worker, laptop] = [await machineFor(relay, WORKER), await machineFor(relay, LAPTOP)]
   tailnetOf([
-    { folder: worker.folder, port: freePort() },
-    { folder: laptop.folder, port: freePort() },
+    { folder: worker.folder, port: portNoOtherProcessTakes() },
+    { folder: laptop.folder, port: portNoOtherProcessTakes() },
   ])
   relay.disconnect(WORKER.id)
   relay.disconnect(LAPTOP.id)

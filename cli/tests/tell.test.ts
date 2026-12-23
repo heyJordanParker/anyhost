@@ -1,6 +1,6 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
 import { anyhostOn, copiesOn, LAPTOP, logOf, machineFor, postTo, runningOn, runsOn, tabsOn, script, sentOn, serveOn, SESSION, startedOn, stepsOf, stopsOf, tripOn, WORKER, workerOn } from './program.ts'
@@ -58,6 +58,30 @@ test("anyhost show puts a session's terminal on this machine's Herdr app with He
   expect(runsOn(laptop.folder).map(({ session: started }) => started)).toEqual([session])
   expect(tabsOn(laptop.folder).map(({ session: tab }) => tab)).toEqual([session])
   expect(logOf(laptop.folder, 'labels.log').filter((line) => line.includes('herdr.space'))).toEqual([`t1 herdr.space=anyhost-none herdr.tab=${session.slice(0, 8)}`])
+}, 60_000)
+
+test("anyhost show of a session cmod just started waits until herdr-core tells of its terminal, and leaves the session running in it", async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  script(join(laptop.folder, 'bin', 'herdr-app'), `#!/bin/sh\nif [ "$1" = ls ]; then echo '{"spaces":[{"tabs":[{"terminals":[{"terminal":"t1","pane":null}]}]}]}'; fi\n`)
+  await serveOn(laptop.env)
+  await until(() => relay.isConnected(LAPTOP.id), 'the laptop connecting')
+  const folder = join(laptop.env['HOME'] ?? '', 'trip')
+  mkdirSync(folder, { recursive: true })
+  const untold = join(laptop.folder, 'untold')
+  writeFileSync(untold, '')
+  await anyhostOn(laptop.env, ['new', LAPTOP.name, folder])
+  const session = startedOn(laptop)
+
+  const showing = anyhostOn(laptop.env, ['show', session])
+  await until(() => relay.requests.flat().some((op) => op.op === 'claims' && op.prefix === session), 'the show asking who holds the session')
+  await Bun.sleep(1000)
+  appendFileSync(join(laptop.folder, 'events.jsonl'), readFileSync(untold, 'utf8'))
+  rmSync(untold)
+
+  expect(await showing).toMatchObject({ code: 0, err: '' })
+  expect(stopsOf(laptop.folder, session)).toBe(0)
+  expect(copiesOn(laptop.folder).map(({ isRunning }) => isRunning)).toEqual([true])
 }, 60_000)
 
 test("anyhost show of a sleeping session with no pane starts its terminal and focuses it once the Herdr app lists it, so the open never fails", async () => {

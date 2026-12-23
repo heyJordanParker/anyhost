@@ -10,7 +10,7 @@ import { connect, NotHeld } from '@cmodjs/core/rpc.js'
 import { DeviceId } from '@cmodjs/core/ids.js'
 import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './activity.ts'
 import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordInstance, recordParent, recordRoles, recordPlace, unkeyedSessions, recordSource, type Repository, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Problems } from './capture.ts'
-import { pausedSessions, resumeStops } from './move.ts'
+import { pausedSessions, resumeStops, RUNNING_MS } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
 import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, type SessionChange, sessionFolders, endSession, listedInCmod, stateFolder, type Running, type SessionRead, type DataFolder, type Device } from './device.ts'
 import { closeTerminal, followTerminals, hcPath, isAttach, isKeptShell, isTab, shownAt, label, machinesReached, sendTo, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SPACE_LABEL, type Terminal, type TerminalChange } from './hc.ts'
@@ -90,7 +90,7 @@ watch(probe, () => {
 process.stdin.on('end', end).resume()
 `
 const WATCHER_MS = 10_000
-const RUNNING_MS = 2000
+const ANSWERING_MS = 2000
 const LIST_WAIT_MS = 25_000
 const LISTINGS_KEPT = 32
 const GONE: ReadonlySet<AgentState> = new Set(['deleted', 'purged'])
@@ -400,7 +400,7 @@ export async function work(device: Device): Promise<void> {
 
 export async function serve(device: Device, names?: RelayNames, cloudflare?: Cloudflare): Promise<void> {
   const socket = serveSocket()
-  const running = await fetch('http://localhost/status', { unix: socket, signal: AbortSignal.timeout(RUNNING_MS) }).then(
+  const running = await fetch('http://localhost/status', { unix: socket, signal: AbortSignal.timeout(ANSWERING_MS) }).then(
     async (answer) => (await answer.json()) as Status,
     () => undefined,
   )
@@ -707,7 +707,8 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     },
     runnerNow: async (session, waitMs = 0) => {
       await Promise.all([following.read, readRunningNow()])
-      const until = Date.now() + waitMs
+      const isUntold = runningNow.some(({ id, process: { runner } }) => id === session && runner.kind === 'terminal' && isHere(runner.terminal) && !terminals.has(runner.terminal))
+      const until = Date.now() + (isUntold ? RUNNING_MS : waitMs)
       for (;;) {
         const runner = (await runnerTerminals()).get(session)
         if (runner !== undefined || Date.now() >= until) return runner
