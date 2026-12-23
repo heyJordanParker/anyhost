@@ -1,0 +1,37 @@
+name: Suite speed
+on:
+  push:
+    branches: ['repro/th_43mjsd3wmi73']
+permissions:
+  contents: read
+jobs:
+  time:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+        run: ['4 4', '4 12', '8 8']
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: |
+          sudo loginctl enable-linger "$USER"
+          sudo systemctl start "user@$(id -u).service"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          bun install --cwd cli --frozen-lockfile
+          bun install --cwd relay --frozen-lockfile
+          setup/restic.sh "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          bun run --cwd relay build
+      - name: Time the tests
+        run: |
+          set -- ${{ matrix.run }}
+          nproc
+          vmstat 5 > /tmp/vmstat.txt &
+          cd cli
+          time bun test --parallel=$1 --max-concurrency=$2 --timeout 60000 --timings tests/timings.json --shard=${{ matrix.shard }}/3 ./tests || echo FAILED
+          cat /tmp/vmstat.txt
