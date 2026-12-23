@@ -1,7 +1,7 @@
 import { expect } from 'bun:test'
-import { resultOf, test } from './test.ts'
+import { resultOf, test, whenTestEnds } from './test.ts'
 import { memoryRelay } from './memory.ts'
-import { cmodServeOf, portNoOtherProcessTakes, LAPTOP, machineFor, serveOn, tailnetOf, withCmod, WORKER } from './program.ts'
+import { cmodServeOf, portNoOtherProcessTakes, LAPTOP, machineFor, serveOn, tailnetOf, temporaryFolder, withCmod, WORKER } from './program.ts'
 
 type Machine = { readonly id: string; readonly name: string }
 
@@ -90,4 +90,49 @@ test("cmod/Devices lists a machine of the same tailnet linked directly, and carr
   for (const message of messages) await here.send(LAPTOP.id, message)
   await there.messages(messages.length)
   expect(there.heard.filter(({ event }) => event === 'Message')).toEqual(messages.map((message) => ({ event: 'Message', payload: { device: WORKER.id, message } })))
+}, 60_000)
+
+test("cmod/Devices keeps each machine's messages on the direct link that said hello first, when a second link between the two says hello later", async () => {
+  const relay = await memoryRelay()
+  const worker = await machineFor(relay, WORKER)
+  const port = portNoOtherProcessTakes()
+  const got: { readonly dialed: unknown[]; readonly dialing: unknown[] } = { dialed: [], dialing: [] }
+  const carried = Promise.withResolvers<void>()
+  const receive = (link: unknown[], data: unknown): void => {
+    const frame = JSON.parse(String(data)) as { readonly t: string; readonly message?: unknown }
+    if (frame.t !== 'cmod') return
+    link.push(frame.message)
+    if (frame.message === 'second') carried.resolve()
+  }
+  const dialed = Promise.withResolvers<{ send(text: string): unknown }>()
+  const laptop = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch: (request, server) => (server.upgrade(request) ? undefined : new Response(null, { status: 400 })),
+    websocket: { open: (socket) => dialed.resolve(socket), message: (_, data) => receive(got.dialed, data) },
+  })
+  whenTestEnds(() => laptop.stop(true))
+  tailnetOf([
+    { folder: worker.folder, port },
+    { folder: temporaryFolder(), port: laptop.port ?? 0 },
+  ])
+  relay.disconnect(WORKER.id)
+  const here = devicesOn(worker)
+  await serveOn(withCmod(worker.env))
+  await here.provides()
+  await Promise.all([here.listen('Change'), here.listen('Message')])
+
+  const late = await dialed.promise
+  const first = new WebSocket(`ws://127.0.0.1:${port}/anyhost/link`)
+  first.addEventListener('message', ({ data }) => receive(got.dialing, data))
+  const hello = JSON.stringify({ t: 'hello', device: LAPTOP })
+  first.addEventListener('open', () => first.send(hello))
+  await here.listing([laptopMachine])
+  await here.send(LAPTOP.id, 'first')
+  late.send(hello)
+  late.send(JSON.stringify({ t: 'cmod', message: 'heard' }))
+  await here.messages(1)
+  await here.send(LAPTOP.id, 'second')
+  await carried.promise
+  expect(got).toEqual({ dialed: [], dialing: ['first', 'second'] })
 }, 60_000)
