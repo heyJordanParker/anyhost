@@ -54,7 +54,7 @@ Tailscale, which lists his computers and proves whose each one is.
 | works, but the others can't reach it | It reads the request within a minute, ends its turn, however long, backs up the last rows, and hands over |
 | is off: it answers neither the link nor the request for 2 minutes | The new one takes the session and starts it |
 
-**A computer that loses another says so once,** in its request file: it is on. The move window reads that file, so it calls such a computer on but not responding, never off.
+**While a computer misses another, it writes the time in its request file every 5 minutes.** The move window calls it on but not responding while that time is under 6 minutes old, and off after that.
 
 **A taken session stops, also with cmod stalled.** `cmod serve` reads its request each minute while a computer is missing. When it gave no sign of life for a minute, as after sleep or a stall, the session's own hook reads it before the next prompt or tool call, 5 s at most. So the old copy ends at its next step. Only one that reaches Claude and not R2 goes on, and its extra turns open as a separate session.
 
@@ -90,13 +90,13 @@ Computers, Backup.
 
 **Whole means** the conversation, what it held before each compaction, its plan, tasks, saved tool output, and the checkpoints `/rewind` uses. Claude Code's built-in subagents stay out.
 
-**A deleted session opens from Deleted, as today.** "My agents stay available forever; real deletion is ONLY for subagents" (Jordan, 12-01), so only deleting a session an agent started takes it out.
+**A deleted session opens again.** "My agents stay available forever; real deletion is ONLY for subagents" (Jordan, 12-01), so only deleting a session an agent started takes it out.
 
 **An agent's session leaves R2 30 days after its last turn, once it is settled or archived.** `keep` changes the days, as `anyhost purge --after` does today. Its files stay on its computer, where today they go too. #th_lfnxpnuxglkf then sets the days by role.
 
 **6.5 to 8.6 GB today, of 10 free,** from samples. This Mac's 53.4 GB of conversations shrink to 9%.
 
-**Calls: under 8,000 a day, of 33,000 free.** Three computers' snapshots make 7,500.
+**Calls: under 9,000 a day, of 33,000 free:** 7,500 for three computers' snapshots, and up to 860 for the times above.
 
 **He decides: may the backup pass the free 10 GB?** R2 holds 70 GB now: 0.90 USD a month, and 1.11 from March 2027, when R2's price rises. The table uses the new price. "Whole" and "way below" the free limits can't both hold for long. With agents' sessions leaving after 30 days:
 
@@ -104,6 +104,8 @@ Computers, Backup.
 | --- | --- | --- |
 | September to November: 0.2 to 0.8 GB a month | in 2 to 15 months | 10 to 20 GB, up to 0.18 USD a month |
 | December: 4.5 GB a month | within a month | 64 GB, 1.00 USD a month |
+
+December is too high: 40.9 of this Mac's 60.8 GB name no starter, and the agents' part of them leaves after 30 days.
 
 - **Yes (recommended):** each session he started stays, whole.
 - **No:** the sessions unused the longest leave first. Each stays on its computer, and is lost if that disk dies.
@@ -141,7 +143,7 @@ The move window keeps the lines Jordan approved in #th_d6ejx74gt74p-35zgpj.
 3. **First principles?** Yes.
 4. **Today's code supports it?** Yes.
 
-**How long he waits.** The first row is measured. The others follow from 5.5 MB/s from Cloudflare and 0.7 s to unpack a part.
+**How long he waits.** The first row is measured, the others worked out.
 
 | Wait | Today's sessions |
 | --- | --- |
@@ -157,15 +159,15 @@ The move window keeps the lines Jordan approved in #th_d6ejx74gt74p-35zgpj.
 4. **The relay goes.** Each step is a release.
 
 ## Verification
-- `backup.test.ts`: a deleted session opens again. A lost disk gives back every session byte for byte but its pictures.
+- `backup.test.ts`: a deleted session opens again. A lost disk gives back every session, byte for byte but pictures.
 - `network.test.ts`: with no relay, two computers search, read, post, and open a picture. A removed one is refused, both ways.
-- `move.test.ts`: a kill after each step leaves one running copy. Each row of the table is one test, and one more stalls `cmod serve` after a take: the old copy runs no further tool. An inbox moves with the agent's last session only. One post wakes one agent.
+- `move.test.ts`: a kill after each step leaves one running copy. Each row of the table is one test. One more stalls `cmod serve` after a take: the old copy runs no further tool. An inbox moves with the agent's last session only. One post wakes one agent.
 
 ## Done when
 - `cmod sessions read`, `search`, and `move` take the same arguments for a session here, on mac-studio, and on mac-studio while it is off.
-- R2 holds one backup, under 10 GB on the day it is complete, at under 8,000 calls a day.
+- R2 holds one backup, under 10 GB on the day it is complete, at under 9,000 calls a day.
 - With mac-studio off, an idle session's last 10 messages show here within 3 s.
 
 ## Revisions
-21. The window never calls a working computer off. One price. An agent's session leaves R2 only.
-20. A stalled computer keeps its session until it answers. Agents' sessions leave after 30 days, as today.
+22. The time a computer writes runs out after 6 minutes.
+21. One price. An agent's session leaves R2 only.
