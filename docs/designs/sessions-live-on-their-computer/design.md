@@ -119,16 +119,16 @@ Network, shared facts, Backup.
 ```diff
 - cmod/Repository
   cmod/Sessions.export
-+   words: true  every row with its id, tool output and pictures cut
++   words: true  each prompt and reply, without tool output, pictures and signatures
 ```
 | Kept | For | Size in R2 |
 | --- | --- | --- |
-| the words of every session, deleted ones too, without subagents, in `words/<session>.zst` | good, or its role's time | 0.8 GB |
-| all that a resume reads: conversation, plan, tasks, checkpoints | 7 days after its last use, newest version | 1.4 GB |
+| the words of every session, deleted ones too, without subagents, in `words/<session>.zst` | good, or its role's time | 0.7 GB |
+| all that a resume reads: conversation, plan, tasks, checkpoints | 7 days after its last use, newest version | 1.7 GB |
 | the shared facts, mods' data without caches | old versions 30 days | under 0.5 GB |
 | small pictures | their post's life | 0.9 GB a year |
 
-- **Under 3 GB now, of 10 free**, sampled from this Mac.
+- **3 GB now, of 10 free**, measured on this Mac.
 - **When:** every 15 minutes, if something changed. Three busy computers make 7,500 Class A calls a day, of 33,000 free.
 - **Deleting a session** keeps its words <- "My agents stay available forever". `anyhost purge` removes them.
 - **A role sets how long its sessions stay**, with `backup.keep`. Jordan agreed to 30 days for agents, words too, once he approves the roles (#th_fxw7zpeo2in4-gwj). Until #th_lfnxpnuxglkf, none leaves. Who started one decides nothing.
@@ -142,7 +142,7 @@ Network, shared facts, Backup.
 
 R2 takes 0.0185 USD per GB a month past 10. Agents' sessions, by recorded parent, are 0.2 GB of the words a month.
 
-Tested: a 1.8 MB session cut to 0.38 MB kept all 398 rows, continued, and refilled by id.
+Tested: a session cut to its words continued and knew its past.
 ### Depends on
 R2, restic, `cmod/Sessions`.
 
@@ -195,3 +195,4 @@ One release each.
 ## Revisions
 1. to 8. Work goes to the data, and R2 answers for a home not reachable.
 9. The clock shows a wake.
+13. Measured sizes.
