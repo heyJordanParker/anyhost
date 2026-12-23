@@ -59,7 +59,7 @@ Tailscale.
 - Moving the main session moves the inbox and raises both counts. A branch moves alone.
 - Off a device that is off, the request carries the count too. That device looks before it wakes an agent.
 ### Depends on
-Devices, Backup.
+Devices, Backup, and cmod's redesign in #th_o4ed3dkfjykc for the record and the mail.
 
 ## Backup (anyhost)
 ### Capabilities
@@ -125,7 +125,7 @@ None.
 `cmod/Database`.
 
 ## Overlaps
-cmod owns session actions and copying, so anyhost's nine and `sync.ts` go. In [the plan of 12-20](https://github.com/heyJordanParker/cmod/blob/0ab2e572/docs/plans/systems/README.md), anyhost copied, and Move's Precedent was Dropbox. cmod-herdr-ui and cmod-web-ui draw a session whose device is off, as cmod's design says.
+cmod owns session actions and copying, so anyhost's nine and `sync.ts` go. In [the plan of 12-20](https://github.com/heyJordanParker/cmod/blob/0ab2e572/docs/plans/systems/README.md), anyhost copied, and Move's Precedent was Dropbox. cmod copies now: it knows which device needs a record. Fly.io replaces Dropbox, whose cloud holds the truth. Each app draws a session whose device is off.
 
 ## UX changes
 ```diff
@@ -158,10 +158,9 @@ The move window stays as approved.
 ## Architecture
 | Wait | Only the first row is measured |
 | --- | --- |
-| last 10 messages, device on | 0.2 to 0.6 s here, 0.6 to 1.0 s from the Mac Studio |
+| last 10 messages | 0.2 to 0.6 s here, 0.6 to 1.0 s from the Mac Studio |
 | device off, idle for 7 days | about 2 s |
 | the same, used this week | under 6 s for 99 of 100, 30 s for the largest |
-| continue it, after 2 minutes | the same. Older parts follow |
 
 ### Order
 1. **Backup.** The old 70 GB go once 50 random sessions read back whole and he saw the list.
@@ -171,9 +170,9 @@ The move window stays as approved.
 
 ## Verification
 - `backup.test.ts`: a deleted session opens again. A lost disk gives back every session, its record, and its waiting mail, byte for byte but pictures. One past its days leaves R2 and stays on disk. An agent's own line wins.
-- `network.test.ts`: with no relay, two devices search, read, post, and open a picture. A removed one is refused, both ways. An offline row in Herdr opens its session, and turns live.
+- `network.test.ts`: with no relay, two devices search, read, post, and open a picture. A removed one is refused, both ways.
 - `move.test.ts`: a kill after each step leaves one running copy. Each row of the table holds. With `cmod serve` stalled after a take, the old copy runs no tool. Three waiting messages move along, and each enters once. Off a dead device none is lost. An inbox moves with the agent's main session only. One post wakes one agent.
 
 ## Done when
-- `cmod sessions read`, `search`, and `move` take the same arguments for a session here, and on mac-studio, on or off.
+- `cmod sessions read`, `search`, and `move` take the same arguments for a session here and on mac-studio, on or off.
 - R2 holds one backup, at under 9,000 calls a day.
