@@ -1,165 +1,139 @@
 import type { Database } from 'bun:sqlite'
 import { existsSync, rmSync, statSync } from 'node:fs'
+import { access } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DeviceRef } from '../../relay/protocol.ts'
 import { openBackup, type Backup } from './backup.ts'
 import { keptAnswer, type Problems } from './capture.ts'
-import { cmodPath, resticProgram, stateFolder, type DataFolder } from './device.ts'
+import { resticProgram, stateFolder, type DataFolder } from './device.ts'
 import type { Relay } from './relay.ts'
-import { historyOf } from './transcript.ts'
 
 const SNAPSHOT_MS = Number(process.env['ANYHOST_SNAPSHOT_MS'] ?? 15 * 60_000)
-const FORGET_MS = 86_400_000
-const KEEP = '30d'
-const NEVER_RAN = 'names no working folder'
-const isKeep = (keep: unknown): keep is string => typeof keep === 'string' && /^(\d+[ymdh])+$/.test(keep)
-const EXPORT_TO_STDOUT = 'rm -f "$3"; mkfifo "$3"; { "$1" sessions export "$2" --output "$3" >/dev/null || { : 1<>"$3"; exit 1; }; } & cat "$3"; wait $!'
-const keepIn = (facts: string): string => {
-  const { metadata } = JSON.parse(facts || '{}') as { readonly metadata?: { readonly anyhost?: { readonly backup?: { readonly keep?: unknown } } } }
-  const keep = metadata?.anyhost?.backup?.keep
-  return isKeep(keep) ? keep : KEEP
-}
+const DAY_MS = 86_400_000
+const RESUMABLE_DAYS = 7
 const isTranscriptOf = (session: string, path: string): boolean => path.endsWith(`/${session}.jsonl`)
 const isOfSubagent = (path: string): boolean => path.includes('/subagents/')
+const isThere = (path: string): Promise<boolean> => access(path).then(() => true, () => false)
 
 export type DatabaseBackup = {
   readonly historyOf: (device: string) => string
   readonly write: (path: string) => Promise<(() => Promise<void>) | undefined>
 }
 
-type Source = 'here' | 'journal' | 'gone'
+type Kind = 'sessions' | 'data'
+const KEEP: Readonly<Record<Kind | 'database', string>> = { sessions: `${RESUMABLE_DAYS}d`, data: '30d', database: '30d' }
 
 export type Snapshots = {
   changed(session: string, path: string): void
   takeDue(): Promise<void>
-  restore(session: string, path: string): Promise<boolean>
+  restore(session: string, path: string, changedAt?: number): Promise<boolean>
 }
 
-export function keepSnapshots({ relay, device, db, problems, holders, dataFolders, exportJournal, database }: { readonly database: DatabaseBackup; readonly relay: Relay; readonly device: DeviceRef; readonly db: Database; readonly problems: Problems; readonly holders: () => ReadonlyMap<string, string>; readonly dataFolders: () => readonly DataFolder[]; readonly exportJournal: (session: string, path: string) => Promise<void> }): Snapshots {
+export function keepSnapshots({ relay, device, db, problems, holders, dataFolders, database }: { readonly database: DatabaseBackup; readonly relay: Relay; readonly device: DeviceRef; readonly db: Database; readonly problems: Problems; readonly holders: () => ReadonlyMap<string, string>; readonly dataFolders: () => readonly DataFolder[] }): Snapshots {
   const folder = join(stateFolder(), 'backup')
-  const pipe = join(folder, 'export')
-  const journalExport = join(folder, 'journal-export')
   const databaseExport = join(folder, 'database-export')
-  const changedAt = new Map(
+  const usedAt = new Map(
     db
-      .query<{ session: string; mtime: number }, [string]>("select session, max(mtime) as mtime from files left join sessions on sessions.id = files.session where (tool = 'claude' or session like '%@' || ?1) and path not like '%/subagents/%' group by session having session like '%@' || ?1 or max(path like '%/' || session || '.jsonl')")
-      .all(device.id)
+      .query<{ session: string; mtime: number }, []>("select session, max(mtime) as mtime from files where path like '%/' || session || '.jsonl' and path not like '%/subagents/%' group by session")
+      .all()
       .map(({ session, mtime }) => [session, mtime]),
   )
-  const transcripts = new Map<string, string>()
+  const heardPaths = new Map<string, Set<string>>()
+  const changedAt: Record<Kind, number> = {
+    sessions: [...usedAt.values()].reduce((newest, at) => Math.max(newest, at), 0),
+    data: db.query<{ mtime: number | null }, [string]>("select max(mtime) as mtime from files where session like '%@' || ?1").get(device.id)?.mtime ?? 0,
+  }
+  const taken = { sessions: keptAnswer<number>(db, 'snapshot of sessions taken'), data: keptAnswer<number>(db, 'snapshot of data taken') }
+  const takenAt: Record<Kind, number> = { sessions: taken.sessions.last ?? 0, data: taken.data.last ?? 0 }
+  const triedAt: Record<Kind | 'database', number> = { sessions: 0, data: 0, database: 0 }
   const forgotten = keptAnswer<number>(db, 'snapshots forgotten')
   let forgottenAt = forgotten.last ?? 0
-  const triedAt = new Map<string, number>()
-  type Opened = { readonly backup: Backup; readonly takenAt: Map<string, number> }
-  let opening: Promise<Opened> | undefined
+  let backup: Backup | undefined
+  let sessionSnapshots: Promise<ReadonlyMap<string, number>> | undefined
   let taking: Promise<void> | undefined
 
-  const openNow = async (): Promise<Opened> => {
+  const open = (): Backup => {
     const program = resticProgram()
     if (!existsSync(program)) throw new Error(`${program} is missing, so anyhost backs up no session. Run cmod update anyhost, whose install step puts it there.`)
-    const backup = openBackup({ relay, device, folder, program })
+    return (backup ??= openBackup({ relay, device, folder, program }))
+  }
+  const takenOf = async (session: string): Promise<number> =>
+    (await (sessionSnapshots ??= open().newest().catch((error: unknown) => {
+      sessionSnapshots = undefined
+      throw error
+    }))).get(session) ?? 0
+  const sessionFiles = async (): Promise<readonly string[]> => {
+    const held = holders()
+    const since = Date.now() - RESUMABLE_DAYS * DAY_MS
+    const used = [...usedAt].filter(([session, at]) => at >= since && (held.get(session) ?? device.id) === device.id).map(([session]) => session)
+    const captured = db.query<{ path: string }, [string]>("select distinct path from files where session in (select value from json_each(?1)) and path not like '%/subagents/%'").all(JSON.stringify(used))
+    const paths = [...new Set([...captured.map(({ path }) => path), ...used.flatMap((session) => [...(heardPaths.get(session) ?? [])])])]
+    const isKept = await Promise.all(paths.map(isThere))
+    return paths.filter((_, index) => isKept[index])
+  }
+  const filesOf: Readonly<Record<Kind, () => Promise<readonly string[]>>> = {
+    sessions: sessionFiles,
+    data: async () => dataFolders().map((data) => data.folder).filter((path) => existsSync(path)),
+  }
+  const takeOne = async (kind: Kind): Promise<void> => {
+    if (changedAt[kind] <= takenAt[kind] || Date.now() - Math.max(takenAt[kind], triedAt[kind]) < SNAPSHOT_MS) return
+    const at = Date.now()
+    triedAt[kind] = at
     try {
-      return { backup, takenAt: await backup.newest() }
+      const paths = await filesOf[kind]()
+      if (paths.length > 0) await open().snapshotFiles(kind, paths)
+      takenAt[kind] = at
+      taken[kind].keep(at)
+      problems.clear(`snapshot of ${kind}`)
     } catch (error) {
-      backup.close()
-      throw error
+      problems.set(`snapshot of ${kind}`, error)
     }
   }
-  const open = (): Promise<Opened> =>
-    (opening ??= openNow().catch((error: unknown) => {
-      opening = undefined
-      throw error
-    }))
-  const hasTranscriptHere = (session: string): boolean =>
-    [transcripts.get(session) ?? '', ...db.query<{ path: string }, [string]>('select path from files where session = ?1').all(session).map(({ path }) => path)].some((path) => isTranscriptOf(session, path) && existsSync(path))
-  const isJournaled = (session: string): boolean => db.query<{ end: number }, [string]>('select "end" from journals where session = ?1 and "end" > 0').get(session) !== null
-  const dataOf = (session: string): DataFolder | undefined => dataFolders().find(({ mod }) => historyOf(mod, device.id) === session)
-  const sourceOf = (session: string): Source => (dataOf(session) !== undefined || hasTranscriptHere(session) ? 'here' : isJournaled(session) ? 'journal' : 'gone')
-  const snapshotJournal = async (backup: Backup, session: string, at: number): Promise<void> => {
-    try {
-      await exportJournal(session, journalExport)
-      await backup.snapshot(session, ['cat', journalExport], at)
-    } finally {
-      rmSync(journalExport, { force: true })
-    }
-  }
-  const snapshotDatabase = async (backup: Backup): Promise<void> => {
+  const takeDatabase = async (): Promise<void> => {
+    if (Date.now() - triedAt.database < SNAPSHOT_MS) return
     const history = database.historyOf(device.id)
-    if (Date.now() - (triedAt.get(history) ?? 0) < SNAPSHOT_MS) return
     const at = Date.now()
     try {
       const stored = await database.write(databaseExport)
       if (stored === undefined) return
-      triedAt.set(history, at)
-      await backup.snapshot(history, ['cat', databaseExport], at)
+      triedAt.database = at
+      await open().snapshot(history, ['cat', databaseExport], at)
       await stored()
       problems.clear(`snapshot ${history}`)
     } catch (error) {
-      triedAt.set(history, at)
+      triedAt.database = at
       problems.set(`snapshot ${history}`, error)
     } finally {
       rmSync(databaseExport, { force: true })
     }
   }
-  const isHere = (session: string, held: ReadonlyMap<string, string>): boolean => (held.get(session) ?? device.id) === device.id
-  const nextDue = (takenAt: ReadonlyMap<string, number>, from: Source): string | undefined => {
-    const now = Date.now()
-    const held = holders()
-    const due = [...changedAt].filter(([session, at]) => {
-      const taken = takenAt.get(session) ?? 0
-      return at > taken && now - Math.max(taken, triedAt.get(session) ?? 0) >= SNAPSHOT_MS && isHere(session, held)
-    })
-    return due.sort(([, one], [, other]) => other - one).find(([session]) => sourceOf(session) === from)?.[0]
-  }
-  const forgetOld = async (backup: Backup, takenAt: ReadonlyMap<string, number>): Promise<void> => {
-    const held = holders()
-    const sessions = db.query<{ id: string; metadata: string }, []>('select id, metadata from sessions').all().filter(({ id }) => takenAt.has(id) && isHere(id, held))
-    const kept = [...sessions.map(({ id, metadata }): [string, string] => [id, keepIn(metadata)]), ...dataFolders().map(({ mod }): [string, string] => [historyOf(mod, device.id), KEEP]), [database.historyOf(device.id), KEEP] as [string, string]]
-    for (const keep of new Set(kept.map(([, each]) => each))) await backup.forget(kept.flatMap(([session, each]) => (each === keep ? [session] : [])), keep)
-    await backup.prune()
+  const forgetOld = async (): Promise<void> => {
+    await open().forget('sessions', KEEP.sessions)
+    await open().forget('data', KEEP.data)
+    await open().forget(`session=${database.historyOf(device.id)}`, KEEP.database)
+    await open().prune()
     forgottenAt = Date.now()
     forgotten.keep(forgottenAt)
   }
-  const takeOne = async (backup: Backup, session: string, from: Source, at: number): Promise<void> => {
-    const data = dataOf(session)
-    if (data !== undefined) await backup.snapshotFolder(session, data.folder, at)
-    else if (from === 'journal') await snapshotJournal(backup, session, at)
-    else await backup.snapshot(session, ['sh', '-c', EXPORT_TO_STDOUT, 'sh', await cmodPath(), session, pipe], at)
-  }
-  const takeFrom = async ({ backup, takenAt }: Opened, from: Source): Promise<void> => {
-    for (let session = nextDue(takenAt, from); session !== undefined && relay.state.is === 'connected'; session = nextDue(takenAt, from)) {
-      const at = Date.now()
-      triedAt.set(session, at)
-      try {
-        await takeOne(backup, session, from, at)
-        takenAt.set(session, at)
-        problems.clear(`snapshot ${session}`)
-      } catch (error) {
-        if (error instanceof Error && error.message.includes(NEVER_RAN)) takenAt.set(session, at)
-        else problems.set(`snapshot ${session}`, error)
-      }
-    }
-  }
   const take = async (): Promise<void> => {
-    const opened = await open()
-    await snapshotDatabase(opened.backup)
-    await Promise.all([takeFrom(opened, 'here'), takeFrom(opened, 'journal')])
-    if (Date.now() - forgottenAt >= FORGET_MS && relay.state.is === 'connected') await forgetOld(opened.backup, opened.takenAt)
+    for (const step of [takeDatabase, () => takeOne('data'), () => takeOne('sessions')]) if (relay.state.is === 'connected') await step()
+    if (Date.now() - forgottenAt >= DAY_MS && relay.state.is === 'connected') await forgetOld()
   }
 
   return {
     changed(session, path) {
-      if (isTranscriptOf(session, path)) transcripts.set(session, path)
-      else if (!session.includes('@') && !transcripts.has(session) && !changedAt.has(session)) return
-      const mtime = isOfSubagent(path) ? undefined : statSync(path, { throwIfNoEntry: false })?.mtimeMs
-      if (mtime !== undefined && mtime > (changedAt.get(session) ?? 0)) changedAt.set(session, mtime)
+      if (isOfSubagent(path)) return
+      if (session.includes('@')) return void (changedAt.data = Date.now())
+      heardPaths.set(session, (heardPaths.get(session) ?? new Set()).add(path))
+      if (isTranscriptOf(session, path)) usedAt.set(session, Math.max(statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0, usedAt.get(session) ?? 0))
+      if (usedAt.has(session)) changedAt.sessions = Date.now()
     },
     takeDue() {
       if (!Number.isFinite(SNAPSHOT_MS)) return Promise.resolve()
       return (taking ??= take().finally(() => (taking = undefined)))
     },
-    async restore(session, path) {
-      return existsSync(resticProgram()) && (await (await open()).backup.restore(session, path))
+    async restore(session, path, since = 0) {
+      return existsSync(resticProgram()) && (since === 0 || (await takenOf(session)) >= since) && (await open().restore(session, path))
     },
   }
 }

@@ -18,7 +18,7 @@ import { PLACES, type Place } from './herdr.ts'
 import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machines.ts'
 import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiveFork, receiveList, receiveReleased, receiveTell, openHere, showAgent, startNew, statusesElsewhere, tell, type MoveHere, type Moving, type Task } from './move.ts'
 import { connectRelay, poolLimitOf, waitAfter, type Login, type Read, type Relay, type RelayState, type Written } from './relay.ts'
-import { exportJournal, placeBoard, readSession } from './resume.ts'
+import { placeBoard, readSession } from './resume.ts'
 import { HOOK_EVENTS, MAX_KEYS, type Device as Machine, type DeviceRef, type Mail, type Mailed, type Routed } from '../../relay/protocol.ts'
 import { agentsOf, changesSince, indexesIn, indexKeyOf, isSameListing, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
 import { serveShell } from './shell.ts'
@@ -607,7 +607,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     (session, error) => problems.set(`upload ${session}`, error),
     () => relay.state.is === 'connected',
   )
-  const snapshots = keepSnapshots({ database: marks.backup, relay, device, db, problems, holders: () => capture.holders.known(), dataFolders: () => capture.dataFolders, exportJournal: (session, path) => exportJournal(capture, session, path) })
+  const snapshots = keepSnapshots({ database: marks.backup, relay, device, db, problems, holders: () => capture.holders.known(), dataFolders: () => capture.dataFolders })
   const fileChanged = (session: string, tool: Tool, path: string): void => {
     queue.add(session, tool, path)
     snapshots.changed(session, path)

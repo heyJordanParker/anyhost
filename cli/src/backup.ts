@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ByteRange, DeviceRef } from '../../relay/protocol.ts'
 import type { Relay } from './relay.ts'
@@ -6,19 +6,21 @@ import type { Relay } from './relay.ts'
 export const BACKUP = 'backup/'
 const LIST_TYPE = 'application/vnd.x.restic.rest.v2'
 const LARGEST_PACK_BYTES = 256 * 2 ** 20
-const SNAPSHOT_DEADLINE_MS = 30 * 60_000
+const SNAPSHOT_DEADLINE_MS = 3 * 3_600_000
 const LOCK_WAIT = '10m'
 const NO_REPOSITORY = 10
 const NO_SNAPSHOT = 1
+const SOME_UNREAD = 3
+const GONE = /no such file|does not exist|at least one source file could not be read/
 
 export type Backup = {
   readonly program: string
   readonly env: Readonly<Record<string, string>>
   snapshot(session: string, command: readonly string[], at?: number): Promise<void>
-  snapshotFolder(session: string, folder: string, at?: number): Promise<void>
+  snapshotFiles(tag: string, paths: readonly string[]): Promise<void>
   newest(): Promise<Map<string, number>>
   restore(session: string, path: string): Promise<boolean>
-  forget(sessions: readonly string[], keep: string): Promise<void>
+  forget(tag: string, keep: string): Promise<void>
   prune(): Promise<void>
   close(): void
 }
@@ -26,6 +28,7 @@ export type Backup = {
 type Ran = { readonly code: number; readonly error: string }
 
 const SESSION_TAG = 'session='
+const LOW_PRIORITY = ['nice', '-n', '19']
 const tagOf = (session: string): string => `${SESSION_TAG}${session}`
 const timeOf = (at: number): string => new Date(at).toISOString().slice(0, -1).replace('T', ' ')
 
@@ -97,19 +100,18 @@ export function openBackup({ relay, device, folder, program }: { readonly relay:
   })
   const env = { RESTIC_REPOSITORY: `rest:http+unix://${socket}:/`, RESTIC_CACHE_DIR: join(folder, 'restic'), TZ: 'UTC' }
 
-  const run = async ([command = '', ...args]: readonly string[], options: { readonly stdout?: string; readonly cwd?: string; readonly timeout?: number } = {}): Promise<Ran> => {
-    const child = Bun.spawn([program, command, '--quiet', '--insecure-no-password', '--retry-lock', LOCK_WAIT, ...args], {
-      env: { ...process.env, ...env },
+  const run = async ([command = '', ...args]: readonly string[], options: { readonly stdout?: string; readonly timeout?: number } = {}): Promise<Ran> => {
+    const child = Bun.spawn([...(command === 'backup' ? LOW_PRIORITY : []), program, command, '--quiet', '--insecure-no-password', '--retry-lock', LOCK_WAIT, ...args], {
+      env: { ...process.env, ...env, ...(command === 'backup' ? { GOMAXPROCS: '1' } : {}) },
       stdin: 'ignore',
       stdout: options.stdout === undefined ? 'ignore' : Bun.file(options.stdout),
-      ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
       ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
       stderr: 'pipe',
     })
     const [error, code] = await Promise.all([new Response(child.stderr).text(), child.exited])
     return { code, error: error.trim() }
   }
-  const succeed = async (args: readonly string[], options?: { readonly cwd?: string; readonly timeout?: number }): Promise<void> => {
+  const succeed = async (args: readonly string[], options?: { readonly timeout?: number }): Promise<void> => {
     const { code, error } = await run(args, options)
     if (code !== 0) throw new Error(`restic ${args[0]} failed with ${code}: ${error}`)
   }
@@ -130,16 +132,21 @@ export function openBackup({ relay, device, folder, program }: { readonly relay:
       throw error
     }))
 
-  const take = async (session: string, source: readonly string[], at?: number, cwd?: string): Promise<void> => {
-    await repository()
-    await succeed(['backup', '--host', device.id, '--tag', tagOf(session), ...(at === undefined ? [] : ['--time', timeOf(at)]), ...source], { timeout: SNAPSHOT_DEADLINE_MS, ...(cwd === undefined ? {} : { cwd }) })
-  }
-
   return {
     program,
     env,
-    snapshot: (session, command, at) => take(session, ['--stdin-filename', session, '--stdin-from-command', '--', ...command], at),
-    snapshotFolder: (session, path, at) => take(session, ['.'], at, path),
+    async snapshot(session, command, at) {
+      await repository()
+      await succeed(['backup', '--host', device.id, '--tag', tagOf(session), ...(at === undefined ? [] : ['--time', timeOf(at)]), '--stdin-filename', session, '--stdin-from-command', '--', ...command], { timeout: SNAPSHOT_DEADLINE_MS })
+    },
+    async snapshotFiles(tag, paths) {
+      await repository()
+      const list = join(folder, 'files')
+      writeFileSync(list, paths.map((path) => `${path}\0`).join(''))
+      const { code, error } = await run(['backup', '--host', device.id, '--tag', tag, '--group-by', 'host,tags', '--files-from-raw', list], { timeout: SNAPSHOT_DEADLINE_MS })
+      const isOnlyGone = code === SOME_UNREAD && error.split('\n').every((line) => GONE.test(line))
+      if (code !== 0 && !isOnlyGone) throw new Error(`restic backup of ${tag} failed with ${code}: ${error}`)
+    },
     async newest() {
       await repository()
       const path = join(folder, 'snapshots.json')
@@ -157,10 +164,10 @@ export function openBackup({ relay, device, folder, program }: { readonly relay:
       if (code === NO_SNAPSHOT && error.includes('no snapshot found')) return false
       throw new Error(`restic dump of ${session} failed with ${code}: ${error}`)
     },
-    async forget(sessions, keep) {
+    async forget(tag, keep) {
       await repository()
       await succeed(['unlock'])
-      await succeed(['forget', ...sessions.flatMap((session) => ['--tag', tagOf(session)]), '--group-by', 'tags', '--keep-last', '1', '--keep-within-hourly', '24h', '--keep-within-daily', keep])
+      await succeed(['forget', '--host', device.id, '--tag', tag, '--group-by', 'host,tags', '--keep-last', '1', '--keep-within-hourly', '24h', '--keep-within-daily', keep])
     },
     async prune() {
       await repository()
