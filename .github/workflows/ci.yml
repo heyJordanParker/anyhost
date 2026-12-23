@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'land/**', 'release-*']
+    branches: ['land/**', 'release-*']
     paths-ignore: ['.claude-plugin/marketplace.json']
   pull_request:
 

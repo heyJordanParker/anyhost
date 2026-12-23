@@ -11,7 +11,7 @@
 - A person can add a machine, and remove one.
 - A person can restore a session whose machine is gone.
 - A person can put tags on a session.
-- A person can pin, archive, settle, snooze, stage, and delete a session for all their machines, with no Cloudflare.
-- A person can define tags, stages, list rules, project names, orders, and preferences for all their machines, with no Cloudflare.
-- A mod author can keep small values that every machine of the person has, with no Cloudflare.
+- A person can pin, archive, settle, snooze, stage, and delete a session for all their machines.
+- A person can define tags, stages, list rules, project names, orders, and preferences for all their machines.
+- A mod author can keep small values that every machine of the person has.
 - A mod author can archive a session, and hear when one is archived.

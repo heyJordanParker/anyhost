@@ -25,11 +25,10 @@ anyhost keeps every Claude Code session of every machine the Architect works on 
 - Unreleased repository code never runs against the live relay: a version it does not know locks the installed anyhost out.
 
 ### Run the checks of the part you changed, then push to the land branch
-CI on the land branch is the gate. It runs every check on Linux, as devbox runs.
+CI on the land branch is the gate. It runs every check and every test once on Linux, as devbox runs, so none of them runs whole on a Mac.
 - `cli/`: `bun run --cwd cli check` type-checks the program, and `bun test --cwd cli ./tests/<name>.test.ts` runs one test file. Run the files that cover the change.
 - `relay/`: `bun run --cwd relay check` type-checks the Worker against Cloudflare's types, and `bun test ./relay/relay.test.ts` runs its tests.
-- `src/`, `hooks/`, `setup/`, `types/` and `tests/`: `cmod check .` type-checks, lints with oxlint and runs the mod's and the relay's tests.
-- A step in `MIGRATIONS` or a change to `relay/protocol.ts`: `bun run --cwd cli test` also runs all of `cli/tests/`.
+- `src/`, `hooks/`, `setup/`, `types/` and `tests/`: `bun test ./tests/mod.test.ts` runs the mod's tests. CI's `cmod check .` also type-checks and lints them.
 
 ## Code
 
