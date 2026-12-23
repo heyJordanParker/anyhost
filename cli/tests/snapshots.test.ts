@@ -19,6 +19,11 @@ const restoredFrom = async (backup: Backup, tag: string): Promise<string> => {
   return folder
 }
 
+const databaseIn = async (backup: Backup, history: string): Promise<string> => {
+  const child = spawnForTest([backup.program, 'dump', '--tag', `session=${history}`, 'latest', history, '--insecure-no-password', '--quiet', '--no-lock'], { env: { ...process.env, ...backup.env }, stdout: 'pipe', stderr: 'ignore' })
+  return await new Response(child.stdout).text()
+}
+
 const withRestic = (env: Record<string, string>): Record<string, string> => {
   installRestic(env)
   return { ...env, ANYHOST_BACKUP_MS: PASS_MS, ANYHOST_SNAPSHOT_MS: PASS_MS }
@@ -186,8 +191,7 @@ test('a new machine that is alone shows the project names another machine backed
   const relay = await memoryRelay()
   const host = await machineFor(relay, HOST)
   const laptop = await backupOn(relay, LAPTOP)
-  const copy = join(laptop.folder, 'marks')
-  const isBackedUp = async (): Promise<boolean> => (await laptop.backup.restore(`database@mod:anyhost@${HOST.id}`, copy)) && readFileSync(copy, 'utf8').includes('Lisbon')
+  const isBackedUp = async (): Promise<boolean> => (await databaseIn(laptop.backup, `database@mod:anyhost@${HOST.id}`)).includes('Lisbon')
   const first = await serveOn(withRestic(host.env))
   await until(async () => (await anyhostOn(host.env, ['project-name', 'acme/trip', 'Lisbon'])).code === 0, 'the name', 20_000)
   await until(isBackedUp, 'the backup of the marks', 40_000)
