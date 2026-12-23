@@ -660,6 +660,7 @@ function startCmodServe(machine: { readonly env: Record<string, string> }, relay
   const events = new Map<string, string>()
   const heard: Heard[] = []
   const provided: string[] = []
+  const listed: string[] = []
   const shown: string[] = []
   const sent: unknown[] = []
   const reads: string[] = []
@@ -761,6 +762,7 @@ function startCmodServe(machine: { readonly env: Record<string, string> }, relay
     }
     if (message.method === '$/on') heard.push({ event: events.get(String(params['id'])) ?? '', payload: params['payload'] })
     if (message.method === '$/provide') provided.push(String(params['interface']))
+    if (message.method === '$/providers') listed.push(String(params['interface']))
     if (message.method === '$/listen') listening.push({ id: String(params['id']), name: String(params['interface']), event: String(params['event']), ...(params['matcher'] as { readonly part?: readonly string[] } | undefined)?.part === undefined ? {} : { parts: (params['matcher'] as { readonly part: readonly string[] }).part } })
     if (message.method === '$/call' && message.id !== undefined && params['interface'] === 'cmod/Database') return void callDatabase(message.id, params as Parameters<typeof callDatabase>[1])
     if (message.method === '$/listen' && params['interface'] === 'cmod/Database') {
@@ -812,6 +814,7 @@ function startCmodServe(machine: { readonly env: Record<string, string> }, relay
   }
   return {
     heard,
+    listed,
     shown,
     sent,
     reads,
