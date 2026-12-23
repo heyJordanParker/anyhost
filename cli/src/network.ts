@@ -65,6 +65,8 @@ export async function startNetwork({ here, linked, dropped, heard, failed }: {
   const hello = (link: Link, device: Device): void => {
     const isLinked = current(device.id) !== undefined
     link.device = device
+    links.delete(link)
+    links.add(link)
     if (!isLinked) linked(device)
   }
   const receive = (link: Link, data: string | Buffer): void => {
