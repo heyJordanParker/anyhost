@@ -12,7 +12,7 @@ const SNAPSHOT_MS = Number(process.env['ANYHOST_SNAPSHOT_MS'] ?? 15 * 60_000)
 const DAY_MS = 86_400_000
 const RESUMABLE_DAYS = 7
 const isTranscriptOf = (session: string, path: string): boolean => path.endsWith(`/${session}.jsonl`)
-const isReadByResume = (path: string): boolean => !/\/(subagents\/|summarized[/.])/.test(path)
+const isReadByResume = (path: string): boolean => !/\/(subagents\/|summarized[/.]|$)/.test(path)
 const isThere = (path: string): Promise<boolean> => access(path).then(() => true, () => false)
 
 export type DatabaseBackup = {
