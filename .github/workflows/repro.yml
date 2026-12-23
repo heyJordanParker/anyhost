@@ -1,0 +1,43 @@
+name: Repro
+on:
+  push:
+    branches: ['repro/**']
+jobs:
+  loop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { file: relay, name: '', at: 6, runs: 60, n: 1 }
+          - { file: relay, name: '', at: 6, runs: 60, n: 2 }
+          - { file: relay, name: '', at: 6, runs: 60, n: 3 }
+          - { file: relay, name: '', at: 6, runs: 60, n: 4 }
+          - { file: history, name: 'anyhost fork asks', at: 4, runs: 20 }
+          - { file: backup, name: 'start stats every captured file', at: 4, runs: 20 }
+          - { file: tell, name: 'anyhost show', at: 4, runs: 20 }
+          - { file: move, name: 'while a move fills', at: 4, runs: 20 }
+          - { file: devices, name: 'same tailnet', at: 4, runs: 20 }
+          - { file: terminals, name: 'pinned and resting marks', at: 4, runs: 20 }
+          - { file: agents, name: 'waits past the hold', at: 4, runs: 20 }
+          - { file: keyvalue, name: '', at: 4, runs: 20 }
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --cwd relay --frozen-lockfile && bun install --cwd cli --frozen-lockfile && bun run --cwd relay build
+      - name: Loop
+        env:
+          FILE: ${{ matrix.file }}
+          NAME: ${{ matrix.name }}
+        run: |
+          cd cli
+          one() { bun --bun test "./tests/$FILE.test.ts" --timeout 60000 -t "$NAME" > "/tmp/out.$1" 2>&1 && grep -qE '^ [1-9][0-9]* pass' "/tmp/out.$1" || cp "/tmp/out.$1" "/tmp/bad.$1"; }
+          export -f one
+          seq ${{ matrix.runs }} | xargs -P ${{ matrix.at }} -I{} bash -c 'one {}'
+          bad=$(ls /tmp/bad.* 2>/dev/null | wc -l)
+          echo "RESULT $FILE $NAME: $((${{ matrix.runs }} - bad)) of ${{ matrix.runs }} passed"
+          for f in $(ls /tmp/bad.* 2>/dev/null | head -2); do tail -c 5000 "$f"; done
+          [ "$bad" = 0 ]
