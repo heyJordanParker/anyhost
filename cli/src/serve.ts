@@ -1566,6 +1566,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     readonly parent?: string
     readonly model?: string
     readonly effort?: string
+    readonly agentType?: string
     readonly text?: string
     readonly keys?: readonly string[]
     readonly lines?: number
@@ -1593,7 +1594,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     readonly source?: string
     readonly title?: string
   }
-  const act = async (pathname: string, { id = '', link = '', session = '', machine = '', folder = '', prompt = '', parent = '', model = '', effort = '', text = '', keys = [], lines = 0, messages = 0, skip = 0, sleep = false, restart = false, place = 'focus', sender = '', apiToken, target = '', archived = true, settled = true, until, pinned = true, settleAfterDays, purgeAfterDays, project = '', name, at = '', changes = [], window = '', terminals: onScreen = [], event = '', source = '', title = '' }: Asked): Promise<Response> => {
+  const act = async (pathname: string, { id = '', link = '', session = '', machine = '', folder = '', prompt = '', parent = '', model = '', effort = '', agentType = '', text = '', keys = [], lines = 0, messages = 0, skip = 0, sleep = false, restart = false, place = 'focus', sender = '', apiToken, target = '', archived = true, settled = true, until, pinned = true, settleAfterDays, purgeAfterDays, project = '', name, at = '', changes = [], window = '', terminals: onScreen = [], event = '', source = '', title = '' }: Asked): Promise<Response> => {
     switch (pathname) {
       case '/connect': {
         if (connecting?.view.is === 'running') return Response.json(connecting.view)
@@ -1715,7 +1716,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         if (!(await keepHere(capture, session, mover))) return failed(400, `No move of ${session} can keep it here now: none runs, or its machine runs it already.`)
         return Response.json({})
       case '/new':
-        return await startOn(machine, folder, prompt, parent === '' ? undefined : { parent, title, ...(model === '' ? {} : { model }), ...(effort === '' ? {} : { effort }) }).then(
+        return await startOn(machine, folder, prompt, Object.fromEntries(Object.entries({ parent, title, model, effort, agentType }).filter(([, value]) => value !== ''))).then(
           (started) => Response.json(started),
           (error: unknown) => failed(400, error),
         )
