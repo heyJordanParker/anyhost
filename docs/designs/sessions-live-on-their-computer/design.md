@@ -123,9 +123,9 @@ Network, shared facts, Backup.
 ```
 | Kept | For | Size in R2 |
 | --- | --- | --- |
-| the words of every session, deleted ones too, without subagents, in `words/<session>.zst` | good, or its role's time | 0.7 GB |
-| all that a resume reads: conversation, plan, tasks, checkpoints | 7 days after its last use, newest version | 1.7 GB |
-| the shared facts, mods' data without caches | old versions 30 days | under 0.5 GB |
+| the words of every session, deleted ones too, without subagents, in `words/<session>.zst` | good, or its role's time | 0.84 GB |
+| all that a resume reads: conversation, plan, tasks, checkpoints | 7 days after its last use, newest version | 2.1 GB |
+| the shared facts, mods' data without caches | old versions 30 days | 0.04 GB of mods' data |
 | small pictures | their post's life | 0.9 GB a year |
 
 - **3 GB now, of 10 free**, measured here.
@@ -195,3 +195,4 @@ One release each.
 ## Revisions
 1. to 8. Work goes to the data.
 14. The cut keeps each row.
+15. The sizes are measured: 2.1 GB of recent sessions, 0.84 GB of words, 0.04 GB of mods' data.
