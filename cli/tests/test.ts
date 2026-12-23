@@ -10,6 +10,17 @@ export function whenTestEnds(end: () => unknown): void {
   ends.push(end)
 }
 
+export async function resultOf(promise: Promise<unknown>): Promise<() => unknown> {
+  try {
+    const value = await promise
+    return () => value
+  } catch (error) {
+    return () => {
+      throw error
+    }
+  }
+}
+
 const scoped =
   <Args extends unknown[]>(body: Body<Args>) =>
   (...args: Args): Promise<void> =>

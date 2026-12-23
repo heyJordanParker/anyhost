@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite'
 import { expect, spyOn } from 'bun:test'
-import { test } from './test.ts'
+import { resultOf, test } from './test.ts'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { MAX_MESSAGE_BYTES } from '../../relay/protocol.ts'
@@ -192,7 +192,7 @@ test('a code record whose upload failed goes up with the next drain, since captu
   await upload(transcript)
   await capture.codeRuns.get(SESSION)
   isOffline = true
-  await expect(upload(`${TRIP}/`)).rejects.toThrow('ECONNREFUSED')
+  expect(await resultOf(upload(`${TRIP}/`))).toThrow('ECONNREFUSED')
   isOffline = false
   appendFileSync(transcript, lines[2] ?? '')
   await upload(transcript)

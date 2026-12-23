@@ -6,7 +6,7 @@ import { openDatabase } from '../src/capture.ts'
 import { backupOn, exportOf, installRestic } from './backups.ts'
 import { memoryRelay, until } from './memory.ts'
 import { anyhostOn, databasesOn, dataFolderOn, HOST, LAPTOP, machineFor, OTHER_SESSION, PASS_MS, serveOn, SESSION, spawnForTest, temporaryFolder, WORKER } from './program.ts'
-import { test } from './test.ts'
+import { resultOf, test } from './test.ts'
 
 const timesOf = async (backup: Backup, tag: string): Promise<string[]> => {
   const child = spawnForTest([backup.program, 'snapshots', '--json', '--tag', tag, '--insecure-no-password', '--no-lock'], { env: { ...process.env, ...backup.env } })
@@ -80,7 +80,7 @@ test('an export that fails part way leaves no snapshot', async () => {
   const relay = await memoryRelay()
   const { backup, folder } = await backupOn(relay, HOST)
 
-  await expect(backup.snapshot(SESSION, ['sh', '-c', 'echo Plan; exit 1'])).rejects.toThrow('restic backup failed')
+  expect(await resultOf(backup.snapshot(SESSION, ['sh', '-c', 'echo Plan; exit 1']))).toThrow('restic backup failed')
 
   expect(await backup.restore(SESSION, join(folder, 'restored'))).toBe(false)
 }, 60_000)

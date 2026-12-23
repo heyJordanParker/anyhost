@@ -56,12 +56,11 @@ test("each session running here carries its pinned and resting marks in cmod, wh
   expect((await postTo(laptop.socket, '/agents/archive', { session: SESSION, archived: true })).status).toBe(200)
   expect((await postTo(laptop.socket, '/agents/delete', { session: FOURTH_SESSION.slice(0, 8) })).status).toBe(200)
   await until(() => runs[3] !== undefined && hasEnded(runs[3].copy), "the deleted session's Claude Code ending", 30_000)
-  await until(() => marksOf(SESSION) === '--pinned false --resting true', 'cmod hearing the archived session rest', 30_000)
-  const archived = [SESSION, OTHER_SESSION, THIRD_SESSION].map(marksOf)
+  const archived = { [SESSION]: '--pinned false --resting true', [OTHER_SESSION]: '--pinned false --resting false', [THIRD_SESSION]: '--pinned true --resting false' }
+  for (const [session, marks] of Object.entries(archived)) await until(() => marksOf(session) === marks, `cmod hearing ${marks} of ${session}`, 30_000)
   expect((await postTo(laptop.socket, '/agents/archive', { session: SESSION, archived: false })).status).toBe(200)
   await until(() => marksOf(SESSION) === '--pinned false --resting false', 'cmod hearing the restored session wake', 30_000)
 
-  expect(archived).toEqual(['--pinned false --resting true', '--pinned false --resting false', '--pinned true --resting false'])
   expect(runs.slice(0, 3).map(({ copy }) => hasEnded(copy))).toEqual([false, false, false])
 }, 60_000)
 

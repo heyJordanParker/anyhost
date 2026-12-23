@@ -15,7 +15,7 @@ import { cloneMissing, keepConflictedCopy, localFolder, restore, titleOf, writeF
 import { agentsOf, listSessions } from './sessions.ts'
 import { lastFolderOf, lastMessageIn, messagesOf, transcriptOf, transcriptTailOf, type Tool } from './transcript.ts'
 
-const RUNNING_MS = 60_000
+export const RUNNING_MS = Number(process.env['ANYHOST_RUNNING_MS'] ?? 60_000)
 const RUNS = ['starting', 'ready', 'running', 'waiting'] as const
 const CONNECTED_MS = 10_000
 const TELL_MS = Number(process.env['ANYHOST_TELL_MS'] ?? 25_000)

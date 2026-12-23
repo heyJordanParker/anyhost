@@ -1,5 +1,5 @@
 import { expect } from 'bun:test'
-import { test, whenTestEnds } from './test.ts'
+import { resultOf, test, whenTestEnds } from './test.ts'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { MAX_MESSAGE_BYTES, cloneFixFor } from '../../relay/protocol.ts'
@@ -131,7 +131,7 @@ test('a removed machine leaves the machines list and stays in devicesOf, so its 
   expect((await devicesOf(here)).get(other.id)?.removedAt).toBeString()
   expect((await listSessions({ relay: here, holders: followHolders(here, openDatabase(temporaryFolder())) })).map(({ id, machine }) => [id, machine])).toEqual([[SESSION, 'anyhost-b']])
   await removeMachine(here, other.id)
-  await expect(removeMachine(here, 'device-never-joined')).rejects.toThrow('No machine with the id device-never-joined is joined.')
+  expect(await resultOf(removeMachine(here, 'device-never-joined'))).toThrow('No machine with the id device-never-joined is joined.')
 }, 30_000)
 
 test('an invite is the command that installs anyhost with the invite in the option join, quoted for any shell', async () => {

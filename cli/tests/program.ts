@@ -302,7 +302,10 @@ echo "$(date +%s%N) $cwd $session $command" >> "$F/hc.log"
 if [ -e "$F/hang" ]; then sleep "$(cat "$F/hang")"; fi
 if [ -e "$F/fail" ]; then cat "$F/fail" >&2; exit 1; fi
 if [ -e "$F/appends" ]; then cat "$F/appends" >> "$(find "$CLAUDE_CONFIG_DIR/projects" -name "$session.jsonl" | head -n 1)"; fi
-address="t$(ls "$F/terminals" | wc -l | tr -d ' ')"
+mkdir -p "$F/addresses"
+next="$(ls "$F/terminals" | wc -l | tr -d ' ')"
+until mkdir "$F/addresses/t$next" 2>/dev/null; do next=$((next + 1)); done
+address="t$next"
 attach=''
 case "$command" in *" sessions attach "*) attach=1 ;; esac
 running() {
@@ -319,7 +322,8 @@ running() {
     if [ -n "$FAKE_STARTS_BUSY" ]; then status=busy; fi
     printf '{"pid":%s,"sessionId":"%s","kind":"interactive","cwd":"%s","status":"%s"}' $pid "$session" "$cwd" "$status" > "$CLAUDE_CONFIG_DIR/sessions/$pid.json"
   fi
-  printf '{"jsonrpc":"2.0","method":"event","params":{"type":"created","terminal":"%s","seq":0,"data":{"address":"%s","argv":[],"state":"live","pid":%s,"labels":%s,"foreground":{"argv":[],"pid":%s}}}}\n' "$address" "$address" $pid "$labels" $pid >> "$F/events.jsonl"
+  told="$(printf '{"jsonrpc":"2.0","method":"event","params":{"type":"created","terminal":"%s","seq":0,"data":{"address":"%s","argv":[],"state":"live","pid":%s,"labels":%s,"foreground":{"argv":[],"pid":%s}}}}' "$address" "$address" $pid "$labels" $pid)"
+  if [ -e "$F/untold" ]; then echo "$told" >> "$F/untold"; else echo "$told" >> "$F/events.jsonl"; fi
 }
 if [ -e "$F/unlisted" ]; then (while [ -e "$F/unlisted" ]; do sleep 0.1; done; running) < /dev/null > /dev/null 2>&1 &
 else running; fi
@@ -411,8 +415,7 @@ export async function anyhostOn(env: Record<string, string>, args: readonly stri
 export const OTHER_SESSION = '22222222-3333-4444-5555-666666666666'
 export const CTO = 'c7000000-0000-4000-8000-000000000000'
 const committedOf = (relay: MemoryRelay, session: string): Uint8Array[] =>
-  relay.requests.flat().flatMap((op) => {
-    if (op.op !== 'commit') return []
+  relay.commits.flatMap((op) => {
     const body = relay.puts.find(({ key }) => key === op.key)?.body
     return body === undefined ? [] : op.frames.flatMap(({ session: each, position, length }) => (each === session ? [body.subarray(position, position + length)] : []))
   })
@@ -617,12 +620,9 @@ export const metadataOn = (machine: { readonly env: Record<string, string> }): s
 type Rpc = { readonly jsonrpc: '2.0'; readonly id?: number | string; readonly method?: string; readonly params?: unknown; readonly result?: unknown; readonly error?: { readonly code: number; readonly message: string } }
 export type Heard = { readonly event: string; readonly payload: unknown }
 
-export function freePort(): number {
-  const probe = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response(null) })
-  const { port } = probe
-  void probe.stop(true)
-  return port ?? 0
-}
+const PORTS_OF_A_PROCESS = 10
+let nextPort = 10_000 + (process.pid % 2000) * PORTS_OF_A_PROCESS
+export const portNoOtherProcessTakes = (): number => nextPort++
 
 export function tailnetOf(machines: readonly { readonly folder: string; readonly port: number; readonly user?: number }[]): void {
   for (const machine of machines) {

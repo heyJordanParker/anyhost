@@ -6,6 +6,7 @@
   ],
   "jsPlugins": ["./lint/anyhost.js"],
   "rules": {
+    "anyhost/no-awaiting-matchers": "error",
     "anyhost/no-comments": "error"
   },
   "overrides": [
