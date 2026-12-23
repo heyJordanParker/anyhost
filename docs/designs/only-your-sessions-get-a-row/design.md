@@ -65,7 +65,7 @@ None. Inside, one way to find a starter replaces three:
 ```
 The start command sends its own process id. A session that appeared without a start command is walked from its own process. `--parent` still wins.
 
-**Why there are three:** each one fixed a single way of starting. The variable served the start command, whose new session is a child of cmod and not of the agent. The walk in cmod serve came for a session another program starts. The walk in the plugin came on 12-14 for tmux and tuistory, which cut the chain of processes, so it reads the environment. Nobody asked what all of them need, which is the process that asked.
+**Why there are three:** each one fixed a single way of starting. The variable served the start command, whose new session is a child of cmod and not of the agent. The walk in the plugin came on 12-07 for a session another program starts, and the same walk came to cmod serve on 12-13. On 12-14 the plugin's walk also learned to read the environment, because tmux and tuistory cut the chain of processes. Nobody asked what all of them need, which is the process that asked.
 
 **Claude Code leaves this code.** Only cmod-claude-code can read which session a Claude Code process carries in its environment, so it tells cmod that when it registers the session. cmod reads no file and no variable of Claude Code for it.
 ### Depends on
@@ -120,3 +120,4 @@ None that Jordan did not ask for. The tests leave his list and stand under their
 ## Revisions
 1. The first design.
 2. One way to find a starter in cmod, in place of three, and none of it knows Claude Code.
+3. The dates of the three ways.
