@@ -125,12 +125,13 @@ export function agentTools(mod: Mod<AnyhostState>) {
           prompt: { type: 'string', description: 'The first message the agent gets.' },
           model: { type: 'string', description: 'The Claude model the agent runs on, such as claude-opus-5-5. Left out, Claude Code picks its default.' },
           effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'], description: 'How hard the agent thinks. Left out, Claude Code picks its default.' },
+          agentType: { type: 'string', description: "The agent it runs as, such as builder, by its name on that machine. Left out, that machine's default." },
         },
         required: ['folder', 'title', 'prompt'],
       },
-      execute: async ({ folder, machine = '', title, prompt, model, effort }) => {
+      execute: async ({ folder, machine = '', title, prompt, model, effort, agentType }) => {
         const here = await device.read()
-        const runs = { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) }
+        const runs = { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }), ...(agentType === undefined ? {} : { agentType }) }
         if (machine !== '' && machine !== here.name) return await askProgram<{ readonly session: string; readonly machine: string }>(mod, '/new', { folder, machine, title, prompt, parent: sessions.current.id, ...runs })
         const started = await sessions.start({ prompt, title, cwd: folder, parent: sessions.current.id, ...runs })
         return { session: started.id, machine: here.name }

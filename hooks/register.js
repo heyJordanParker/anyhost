@@ -8827,7 +8827,7 @@ function resultOf2(value) {
   return JSON.stringify(value);
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-O9rWRz/release/src/program.ts
+// ../../../../../tmp/cmod-publish-anyhost-eUoUeq/release/src/program.ts
 var READY_MS = 1e4;
 var FOLLOW_MS = 1000;
 var programs = new WeakMap;
@@ -8867,7 +8867,7 @@ async function askProgram(mod, path, body) {
   return read;
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-O9rWRz/release/src/agents.ts
+// ../../../../../tmp/cmod-publish-anyhost-eUoUeq/release/src/agents.ts
 var AGENT = { type: "string", description: "The agent id, or its first 8 characters." };
 var WAKES = "An idle agent takes the message at once, works, and rests again on its own.";
 var STARTS_TURN = new Set(["", "idle"]);
@@ -8964,13 +8964,14 @@ function agentTools(mod) {
           title: { type: "string", description: "The title the agent lists under." },
           prompt: { type: "string", description: "The first message the agent gets." },
           model: { type: "string", description: "The Claude model the agent runs on, such as claude-opus-5-5. Left out, Claude Code picks its default." },
-          effort: { type: "string", enum: ["low", "medium", "high", "xhigh", "max"], description: "How hard the agent thinks. Left out, Claude Code picks its default." }
+          effort: { type: "string", enum: ["low", "medium", "high", "xhigh", "max"], description: "How hard the agent thinks. Left out, Claude Code picks its default." },
+          agentType: { type: "string", description: "The agent it runs as, such as builder, by its name on that machine. Left out, that machine's default." }
         },
         required: ["folder", "title", "prompt"]
       },
-      execute: async ({ folder, machine = "", title, prompt, model, effort }) => {
+      execute: async ({ folder, machine = "", title, prompt, model, effort, agentType }) => {
         const here = await device.read();
-        const runs = { ...model === undefined ? {} : { model }, ...effort === undefined ? {} : { effort } };
+        const runs = { ...model === undefined ? {} : { model }, ...effort === undefined ? {} : { effort }, ...agentType === undefined ? {} : { agentType } };
         if (machine !== "" && machine !== here.name)
           return await askProgram(mod, "/new", { folder, machine, title, prompt, parent: sessions.current.id, ...runs });
         const started = await sessions.start({ prompt, title, cwd: folder, parent: sessions.current.id, ...runs });
@@ -9128,7 +9129,7 @@ function agentTools(mod) {
   ];
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-O9rWRz/release/src/connect.tsx
+// ../../../../../tmp/cmod-publish-anyhost-eUoUeq/release/src/connect.tsx
 var CONNECT_WAIT_MS = 15000;
 var pause = (mod, ms) => new Promise((resolve) => void mod.after(ms, resolve));
 function follow(mod) {
@@ -9278,12 +9279,12 @@ function ConnectingView({ mod, connecting }) {
   }, connecting.error));
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-O9rWRz/release/src/state.ts
+// ../../../../../tmp/cmod-publish-anyhost-eUoUeq/release/src/state.ts
 var initialState = {
   memory: { connecting: null, isFollowing: false, joined: null, joining: null, relayState: null, machines: null, isAdding: false, removing: null, problem: null }
 };
 
-// ../../../../../tmp/cmod-publish-anyhost-O9rWRz/release/src/views/machines.tsx
+// ../../../../../tmp/cmod-publish-anyhost-eUoUeq/release/src/views/machines.tsx
 function momentOf(iso) {
   const at = new Date(iso);
   const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -9417,7 +9418,7 @@ function MachineList({ mod, machines, removing }) {
   }, "[Cancel]"))))));
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-O9rWRz/release/src/mod.ts
+// ../../../../../tmp/cmod-publish-anyhost-eUoUeq/release/src/mod.ts
 var MACHINES_EVERY_MS = 1e4;
 var MOVING = new Set(["waiting", "uploading", "moving"]);
 var labelsOf = (found) => found.map(({ name, color }) => `${name} ${color}`);
@@ -9589,7 +9590,7 @@ var anyhost = defineMod({
   }
 });
 
-// ../../../../../tmp/cmod-publish-anyhost-O9rWRz/release/hooks/register.ts
+// ../../../../../tmp/cmod-publish-anyhost-eUoUeq/release/hooks/register.ts
 function register(addHook, options) {
   registerMod(addHook, anyhost, options);
 }
