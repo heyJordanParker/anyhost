@@ -494,6 +494,17 @@ async function watchListing(socket: string, isDone: (listed: Listing) => boolean
   }
 }
 export const watchList = (socket: string, isDone: (agents: readonly ListedAgent[]) => boolean | Promise<boolean>): Promise<void> => watchListing(socket, ({ agents }) => isDone(agents))
+export async function idsUntil(socket: string, isDone: (ids: ReadonlySet<string>) => boolean): Promise<string[]> {
+  const listed = new Set<string>()
+  for (let version = ''; version === '' || !isDone(listed); ) {
+    const answer = (await (await fetch(`http://localhost/agents?after=${version}`, { unix: socket })).json()) as Listing & { readonly since?: string; readonly removed?: readonly string[] }
+    if (answer.since === undefined) listed.clear()
+    for (const { id } of answer.agents) listed.add(id)
+    for (const id of answer.removed ?? []) listed.delete(id)
+    version = answer.version
+  }
+  return [...listed].toSorted()
+}
 export const watchMachines = (socket: string, isDone: (machines: readonly ListedMachine[]) => boolean): Promise<void> => watchListing(socket, ({ machines }) => isDone(machines))
 export const hookOn = (socket: string, event: string, folder: string, session = SESSION, source = '', title = ''): ReturnType<typeof postTo> => {
   void cmodServesBySocket.get(socket)?.tell('cmod/Sessions', 'Change', { session, part: 'status' })

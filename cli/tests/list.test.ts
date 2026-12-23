@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { openDatabase } from '../src/capture.ts'
 import { memoryRelay, until } from './memory.ts'
-import { anyhostOn, cmodServeOf, hookOn, isUploaded, LAPTOP, loggedIn, logOf, machineFor, OTHER_SESSION, postTo, runningOn, script, serveOn, SESSION, watchList, watchMachines, whenUploaded, withCmod, WORKER, workerOn, type ListedAgent, type ListedMachine } from './program.ts'
+import { anyhostOn, cmodServeOf, hookOn, idsUntil, isUploaded, LAPTOP, loggedIn, logOf, machineFor, OTHER_SESSION, postTo, runningOn, script, serveOn, SESSION, watchList, watchMachines, whenUploaded, withCmod, WORKER, workerOn, type ListedAgent, type ListedMachine } from './program.ts'
 
 const THIRD_SESSION = '33333333-4444-5555-6666-777777777777'
 
@@ -176,21 +176,16 @@ test("a copy anyhost listed before it reached cmod leaves the list, and a client
   const db = openDatabase(join(worker.env['XDG_STATE_HOME'] ?? '', 'anyhost'))
   for (const [id, source] of [[SESSION, ''], [OTHER_SESSION, SESSION], [THIRD_SESSION, SESSION]] as const) {
     db.query("insert into sessions (id, tool, title, first_prompt, cwd, source, last_activity) values (?, 'claude', 'Ship it', 'Ship it', ?, ?, '2026-12-14T10:00:00.000Z')").run(id, join(worker.env['HOME'] ?? '', 'work'), source)
+    const transcript = join(worker.env['HOME'] ?? '', '.claude', 'projects', '-work', `${id}.jsonl`)
+    mkdirSync(dirname(transcript), { recursive: true })
+    writeFileSync(transcript, `{"type":"user","sessionId":"${id}","message":{"role":"user","content":"Ship it"}}\n`)
   }
   db.close()
   await serveOn(withCmod(worker.env))
 
-  const listed = new Set<string>()
-  type Answer = { readonly version: string; readonly since?: string; readonly agents: readonly ListedAgent[]; readonly removed?: readonly string[] }
-  for (let version = ''; !listed.has(THIRD_SESSION) || listed.has(OTHER_SESSION); ) {
-    const answer = (await (await fetch(`http://localhost/agents?after=${version}`, { unix: worker.socket })).json()) as Answer
-    if (answer.since === undefined) listed.clear()
-    for (const { id } of answer.agents) listed.add(id)
-    for (const id of answer.removed ?? []) listed.delete(id)
-    version = answer.version
-  }
+  const listed = await idsUntil(worker.socket, (ids) => ids.has(THIRD_SESSION) && !ids.has(OTHER_SESSION))
 
-  expect([...listed].toSorted()).toEqual([SESSION, THIRD_SESSION].toSorted())
+  expect(listed).toEqual([SESSION, THIRD_SESSION].toSorted())
 }, 60_000)
 
 const ORCHESTRATOR = { name: 'orchestrator', color: 'yellow' }

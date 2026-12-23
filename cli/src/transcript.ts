@@ -136,6 +136,18 @@ export async function transcriptsOn(roots: MachineRoots): Promise<Map<string, { 
   return found
 }
 
+const entriesIn = (folder: string): Promise<string[]> =>
+  readdir(folder).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return []
+    throw error
+  })
+
+export async function transcribedIn(claudeHome: string): Promise<Set<string>> {
+  const projects = join(claudeHome, 'projects')
+  const names = await Promise.all((await entriesIn(projects)).map((project) => entriesIn(join(projects, project))))
+  return new Set(names.flat().flatMap((name) => /^(.+)\.jsonl(?:\.zst)?$/.exec(name)?.[1] ?? []))
+}
+
 const sessionFilesUnder = async (folder: string): Promise<string[]> => (await filesUnder(folder)).map(({ path }) => path).filter((path) => !isTransient(path))
 
 const foldersIn = async (folder: string): Promise<string[]> => {
