@@ -93,7 +93,7 @@ The copier asks each device's Store for the changes meant for this one. cmod dec
 
 **Whole** is the conversation, also before each compaction, its plan, tasks, tool output, and checkpoints. Built-in subagents stay out.
 
-**The list of a device that is off** is the last one cmod heard, which cmod keeps on disk, so a restart loses no row. A device that never heard it, such as a new Mac, reads the file of records from the backup. For 4,504 sessions that took 8 requests and 0.4 MB in a local test, and the whole database 360 and 51 MB.
+**The list of a device that is off** is the last one cmod heard, which cmod keeps on disk, so a restart loses no row. One that never heard it, such as a new Mac, reads the file of records from the backup. For 4,504 sessions that took 8 requests and 0.4 MB in a local test.
 
 **The policy is one setting in the frontmatter of a role or an agent,** as #th_4hlglszdjcmw designs. An agent's own line wins over its role's, and a role's over `default`'s.
 ```yaml
@@ -103,9 +103,9 @@ backup: { keep: 30d }     # or forever, or none
 - **`default` says `30d`.** It covers sessions of no agent too, such as tests.
 - **`forever`:** the roles `orchestrator` and `architect`, and the agents `cto`, `jarvis`, and `project-manager`.
 
-**Old sessions get their agent once,** from a list he approves: 609 of his that ran as no agent become `cto`, and 3,043 of agents' that ran as `cto` or none become `engineer`.
+**Old sessions get their agent once,** from a list he approves. One that ran as `cto` or none becomes `engineer` only when an agent or a script started it and Claude Code recorded no typing after its first prompt: 2,837. All others stay: 1,205 with no agent on record become `cto`.
 
-**restic compresses, and changes no byte.** 250 random sessions, 914 MB, took 178 MB, and each came back equal. **All 5,546 sessions take about 7 GB,** give or take 0.5, by a sample: 4.2 GB his and the orchestrators', 2.1 GB agents' work, and 0.6 GB with no agent. Pictures are 0.4 GB of the 7, so they stay as they are.
+**restic compresses, and changes no byte.** 250 sessions, 914 MB, took 178 MB and came back equal. **All 5,546 sessions take about 7 GB,** give or take 0.5, by a sample: 5.5 GB stay for good, and 1.4 GB are agents' work. Pictures are 0.4 GB, and stay as they are.
 
 **`connect`** is also the install page's button **Connect Cloudflare**. It opens the R2 page, and takes the three values of an account token with Admin Read & Write.
 
@@ -154,7 +154,7 @@ The list, his marks, and where a session runs are cmod's. Copying between device
 4. **The relay and the old commands go.**
 
 ## Verification
-- `backup.test.ts`: a lost disk gives back every session, its record, and its waiting messages, byte for byte. A deleted session opens again. A new device lists a lost one's sessions. One past its days leaves R2 and stays on disk. An agent's own line wins.
+- `backup.test.ts`: a lost disk gives back every session, its record, and its waiting messages, byte for byte. A deleted session opens again. A new device lists a lost one's sessions. One past its days leaves R2, not the disk. An agent's own line wins.
 - `network.test.ts`, new: with no relay, two devices search, read, post, and open a picture. A removed one is refused, both ways.
 - `sync.test.ts`: a message for one device reaches that one, and no third.
 - `move.test.ts`: a kill after each step leaves one running copy. Each row of the table holds. Three waiting messages move along, and each enters once. Two devices that take one session at once end with one copy, and no turn is lost.
@@ -165,4 +165,4 @@ The list, his marks, and where a session runs are cmod's. Copying between device
 - With the relay deleted, all of cmod's commands work.
 
 ## Revisions
-- 47: a device that is off keeps its rows in the list.
+- 48: no old session he typed in leaves the backup.
