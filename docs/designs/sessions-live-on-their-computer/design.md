@@ -1,6 +1,6 @@
 # Your sessions on every computer: the link, the move, and the backup
 
-Board thread th_t2pzmc4hizny. cmod's part is what anyone can call, and how the Board is stored: [what you can call in cmod](https://github.com/heyJordanParker/cmod/blob/93ba7eee/docs/designs/what-you-can-call/design.md).
+Board thread th_t2pzmc4hizny. cmod's part is what anyone can call, and how the Board is stored: [what you can call in cmod](https://github.com/heyJordanParker/cmod/blob/7ee4d818/docs/designs/what-you-can-call/design.md).
 
 ## Problem
 A relay in Cloudflare decides where each session runs, R2 stores 70 GB, and a daily limit stopped Jordan's work for 20 hours. Source: #th_t2pzmc4hizny-47iapj.
@@ -141,7 +141,7 @@ cmod owns session actions and copying shared data, so anyhost's nine and its `sy
   Open a session of a computer that is off, in Herdr
 - the error "Jordans-Mac-Studio is offline"
 + cmod's `open --here` draws the backup, the web app's line, and a message box
-+ once it is on, waiting messages go out, and the tab becomes the live session. Unsent text stays
++ once it is on, the tab becomes the live session. While he types, it waits for his Enter
   Read or move one
 - up to 1 minute old
 + up to 15. A line over the message box names the time of the last backup
