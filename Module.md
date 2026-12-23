@@ -12,7 +12,7 @@ anyhost is a cmod mod and its program, which keep a person's sessions and marks 
 - `anyhost/Machines`: lists, adds, removes, and starts sessions on machines
 - `anyhost/KeyValue`: small values that every machine has
 - `anyhost`: the command a person and an agent run
-- `serve.sock`: the list, its changes, and each action, for cmod-herdr-ui
+- `serve.sock`: the list, its changes, and each action, for cmod-herdr-ui and cmod-web-ui
 
 ## Depends on
 

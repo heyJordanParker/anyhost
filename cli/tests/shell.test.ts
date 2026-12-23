@@ -184,3 +184,9 @@ test("a working agent's row carries its activity, so Herdr draws its current ste
     { id: 'working', activity: 'Printing a word' },
   ])
 })
+
+test('each row names an empty instance, because cmod-web-ui refuses a feed whose rows have none', () => {
+  const { rows } = shellOf([agent('agent'), agent('child', { parent: 'agent', state: 'working', status: 'working' })], new Set())
+
+  expect(rows.map(({ id, instance }) => ({ id, instance }))).toEqual(expect.arrayContaining([{ id: 'agent', instance: '' }, { id: 'child', instance: '' }]))
+})
