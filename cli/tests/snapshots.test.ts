@@ -113,6 +113,31 @@ test('forget keeps a snapshot a day for the days it is given, counted from the n
   expect(await backup.restore(OTHER_SESSION, join(temporaryFolder(), 'other'))).toBe(true)
 }, 60_000)
 
+test('a restore and the cleanup of old snapshots never run at once, so neither waits for the other\'s lock', async () => {
+  const relay = await memoryRelay()
+  const folder = temporaryFolder()
+  const [program, ran] = [join(folder, 'restic'), join(folder, 'ran')]
+  writeFileSync(program, `#!/bin/sh\necho "start $1" >> '${ran}'\n'${Bun.which('restic')}' "$@"\ncode=$?\necho "end $1" >> '${ran}'\nexit $code\n`, { mode: 0o755 })
+  const { backup } = await backupOn(relay, HOST, program)
+  await backup.snapshot(SESSION, exportOf('Fix the login\n'))
+  const restores = Array.from({ length: 3 }, (_, index) => backup.restore(SESSION, join(folder, `copy-${index}`)))
+
+  const [, ...restored] = await Promise.all([backup.forget(`session=${SESSION}`, '7d').then(() => backup.prune()), ...restores, backup.restore(SESSION, join(folder, 'last'))])
+
+  expect(restored).toEqual([true, true, true, true])
+  const running = new Set<string>()
+  const beside: string[] = []
+  for (const line of readFileSync(ran, 'utf8').trim().split('\n')) {
+    const [step = '', command = ''] = line.split(' ')
+    if (step === 'end') running.delete(command)
+    else {
+      if (running.size > 0 && [command, ...running].some((each) => each === 'forget' || each === 'prune')) beside.push(`${command} beside ${[...running].join(' and ')}`)
+      running.add(command)
+    }
+  }
+  expect(beside).toEqual([])
+}, 60_000)
+
 const lineOf = (session: string, text: string): string => `{"type":"user","message":{"role":"user","content":"${text}"},"sessionId":"${session}"}\n`
 
 test('the program snapshots the sessions used in the last 7 days together as one of them changes, with the files a resume reads and never the project it works in', async () => {

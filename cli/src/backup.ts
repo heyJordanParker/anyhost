@@ -28,6 +28,7 @@ export type Backup = {
 type Ran = { readonly code: number; readonly error: string }
 
 const SESSION_TAG = 'session='
+const RUNS_ALONE: ReadonlySet<string> = new Set(['forget', 'prune'])
 const LOW_PRIORITY = ['nice', '-n', process.env['ANYHOST_BACKUP_NICE'] ?? '19']
 const tagOf = (session: string): string => `${SESSION_TAG}${session}`
 const timeOf = (at: number): string => new Date(at).toISOString().slice(0, -1).replace('T', ' ')
@@ -100,7 +101,7 @@ export function openBackup({ relay, device, folder, program }: { readonly relay:
   })
   const env = { RESTIC_REPOSITORY: `rest:http+unix://${socket}:/`, RESTIC_CACHE_DIR: join(folder, 'restic'), TZ: 'UTC' }
 
-  const run = async ([command = '', ...args]: readonly string[], options: { readonly stdout?: string; readonly timeout?: number } = {}): Promise<Ran> => {
+  const spawnRestic = async ([command = '', ...args]: readonly string[], options: { readonly stdout?: string; readonly timeout?: number } = {}): Promise<Ran> => {
     const child = Bun.spawn([...(command === 'backup' ? LOW_PRIORITY : []), program, command, '--quiet', '--insecure-no-password', '--retry-lock', LOCK_WAIT, ...args], {
       env: { ...process.env, ...env, ...(command === 'backup' ? { GOMAXPROCS: '1' } : {}) },
       stdin: 'ignore',
@@ -110,6 +111,16 @@ export function openBackup({ relay, device, folder, program }: { readonly relay:
     })
     const [error, code] = await Promise.all([new Response(child.stderr).text(), child.exited])
     return { code, error: error.trim() }
+  }
+  let lastAlone: Promise<unknown> = Promise.resolve()
+  const together = new Set<Promise<unknown>>()
+  const run = (args: readonly string[], options?: { readonly stdout?: string; readonly timeout?: number }): Promise<Ran> => {
+    const isAlone = RUNS_ALONE.has(args[0] ?? '')
+    const ran = Promise.all([lastAlone, ...(isAlone ? together : [])]).then(() => spawnRestic(args, options))
+    const ended = ran.catch(() => undefined).finally(() => together.delete(ended))
+    if (isAlone) lastAlone = ended
+    else together.add(ended)
+    return ran
   }
   const succeed = async (args: readonly string[], options?: { readonly timeout?: number }): Promise<void> => {
     const { code, error } = await run(args, options)
