@@ -78,17 +78,16 @@ test('a machine that cmod reaches while the program starts is copied from too', 
   expect(await cmod.call('anyhost/KeyValue', 'get', 'order', 'views')).toEqual(['inbox'])
 }, 60_000)
 
-test('a machine whose relay is down sets and reads at once, and the value reaches the other machine once the relay is back', async () => {
+test('a machine whose relay is down sets and reads at once, and the value reaches the other machine while the relay stays down', async () => {
   const relay = await memoryRelay()
   const laptop = await storeOn(relay, LAPTOP)
   const worker = await storeOn(relay, WORKER)
   await Promise.all([laptop.all('groups'), worker.all('groups')])
 
-  const reconnect = relay.disconnect(LAPTOP.id)
+  relay.disconnect(LAPTOP.id)
+  const heard = worker.changed('groups', 'work')
   await laptop.call('set', 'groups', 'work', ['anyhost', 'cmod'])
   expect(await laptop.call('get', 'groups', 'work')).toEqual(['anyhost', 'cmod'])
-  const heard = worker.changed('groups', 'work')
-  reconnect()
   await heard
 
   expect(await worker.call('get', 'groups', 'work')).toEqual(['anyhost', 'cmod'])

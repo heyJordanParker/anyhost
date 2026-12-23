@@ -15,6 +15,18 @@ export default {
         }
       },
     },
+    'no-awaiting-matchers': {
+      meta: { type: 'problem', docs: { description: "While expect().rejects or expect().resolves waits, Bun 1.4.4 drops the output and the exits of processes other tests started, so those tests hang." } },
+      create(context) {
+        return {
+          MemberExpression(node) {
+            if (node.computed || !['rejects', 'resolves'].includes(node.property.name)) return
+            if (node.object.type !== 'CallExpression' || node.object.callee.name !== 'expect') return
+            context.report({ node, message: 'Write expect(await resultOf(promise)).toThrow(...) with resultOf from tests/test.ts, as Bun 1.4.4 drops other tests\' process events while .rejects or .resolves waits.' })
+          },
+        }
+      },
+    },
     'spawn-env': {
       meta: { type: 'problem', docs: { description: 'Bun.spawn without env gives the child the environment the process started with, Claude Code markers included, never process.env as the program cleaned it.' } },
       create(context) {

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { askProgram, serveSocket, type Status } from '../src/serve.ts'
 import { memoryRelay, statusOn, until } from './memory.ts'
 import { anyhostOn, DAILY_LIMIT, HOST, REQUESTS_LIMIT, ROWS_LIMIT, machineFor, script, serveOn, SESSION, temporaryFolder } from './program.ts'
-import { test, whenTestEnds } from './test.ts'
+import { resultOf, test, whenTestEnds } from './test.ts'
 
 test.serial('the program counts as absent only while no socket file exists or nothing listens on it, and an answer lost on the way is an error', async () => {
   const state = temporaryFolder()
@@ -23,7 +23,7 @@ test.serial('the program counts as absent only while no socket file exists or no
   whenTestEnds(() => void dropping.close())
 
   expect(absent).toBeUndefined()
-  await expect(askProgram('/agents/open', { session: SESSION })).rejects.toThrow(`The anyhost program at ${serveSocket()} gave no answer to /agents/open: ECONNRESET`)
+  expect(await resultOf(askProgram('/agents/open', { session: SESSION }))).toThrow(`The anyhost program at ${serveSocket()} gave no answer to /agents/open: ECONNRESET`)
 })
 
 async function unjoinedWithOption(link: string): Promise<{ readonly env: Record<string, string>; readonly socket: string; readonly folder: string }> {

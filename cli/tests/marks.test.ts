@@ -1,5 +1,5 @@
 import { expect } from 'bun:test'
-import { test } from './test.ts'
+import { resultOf, test } from './test.ts'
 import { memoryRelay, until } from './memory.ts'
 import { readFileSync } from 'node:fs'
 import { Database } from 'bun:sqlite'
@@ -220,7 +220,7 @@ test('an import killed halfway finishes at the next start, with every mark and v
     if ((writes += 1) > 2) throw new Error('killed')
     await documents.merge(id, values)
   } }
-  await expect(importMarks(killed, relayWith(FILES), keyValues())).rejects.toThrow('killed')
+  expect(await resultOf(importMarks(killed, relayWith(FILES), keyValues()))).toThrow('killed')
   const isImported = documents.get('imported')['shared'] !== undefined
   await importMarks(documents, relayWith(FILES), keyValues())
 

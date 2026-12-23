@@ -38,6 +38,7 @@ export type MemoryRelay = {
   readonly objects: Bucket
   readonly puts: { readonly key: string; readonly body: Uint8Array }[]
   readonly requests: (readonly Op[])[]
+  readonly commits: Extract<Op, { readonly op: 'commit' }>[]
   refuse: (op: Op) => string | undefined
   before: (op: Op) => Promise<void> | undefined
   holdAnswer: (op: Op) => Promise<void> | undefined
@@ -173,6 +174,7 @@ export async function memoryRelay(bucket = MEMORY): Promise<MemoryRelay> {
     const results = 'results' in answer ? [...answer.results] : undefined
     for (const [index, result] of asked.refused) results?.splice(index, 0, result)
     for (const { index, key, body } of asked.puts) if (results?.[index]?.status === 200) relay.puts.push({ key, body })
+    for (const [index, op] of asked.ops.entries()) if (op.op === 'commit' && results?.[index]?.status === 200) relay.commits.push(op)
     if (relay.dropAnswers > 0) {
       relay.dropAnswers -= 1
       return front.terminate()
@@ -330,6 +332,7 @@ export async function memoryRelay(bucket = MEMORY): Promise<MemoryRelay> {
     objects,
     puts: [],
     requests: [],
+    commits: [],
     refuse: () => undefined,
     before: () => undefined,
   holdAnswer: () => undefined,

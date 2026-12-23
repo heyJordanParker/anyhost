@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect } from 'bun:test'
-import { test } from './test.ts'
+import { resultOf, test } from './test.ts'
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, PROTOCOL_VERSION, RELAY_VERSION } from '../../relay/protocol.ts'
@@ -325,7 +325,7 @@ test('a join after a setup whose last wait overshoots the 10 minutes fails namin
     },
     sleep: async (ms) => await cloudflare.cloudflare.sleep(cloudflare.cloudflare.now() - started > 590_000 ? ms + 20_000 : ms),
   }
-  await expect(connectCloudflare(cloudflare.progress, DEVICE, NAMES, overshooting)).rejects.toThrow('https://anyhost-test-connect.parker-labs.workers.dev did not join macbook within 10 minutes of the setup.')
+  expect(await resultOf(connectCloudflare(cloudflare.progress, DEVICE, NAMES, overshooting))).toThrow('https://anyhost-test-connect.parker-labs.workers.dev did not join macbook within 10 minutes of the setup.')
 })
 
 test('a join whose setup code another Connect Cloudflare replaced fails after 10 minutes, naming that Connect and to press it again', async () => {
@@ -340,7 +340,7 @@ test('a join whose setup code another Connect Cloudflare replaced fails after 10
     },
   }
   const relayUrl = 'https://anyhost-test-connect.parker-labs.workers.dev'
-  await expect(connectCloudflare(cloudflare.progress, DEVICE, NAMES, replacing)).rejects.toThrow(
+  expect(await resultOf(connectCloudflare(cloudflare.progress, DEVICE, NAMES, replacing))).toThrow(
     `${relayUrl} still refused the setup code 10 minutes after anyhost set it: The relay made no invite with that code. Make a new one with Add a machine. Another Connect Cloudflare, as on another machine, may have set a newer setup code since. Press Connect Cloudflare again, or run anyhost connect.`,
   )
   expect(existsSync(stateFile('relay.json'))).toBe(false)
@@ -382,9 +382,9 @@ test('an account that answers the Worker settings read with a 5xx fails the setu
   const failing = { status: 503, code: 10013, message: 'An unknown error has occurred' }
   const cloudflare = standIn({ r2: true, subdomain: 'parker-labs', buckets: { 'anyhost-test': 'eu' }, others: [client], othersRefuse: failing })
   const failure = `Looking for the Worker ${NAMES.worker} in Client Co failed: 10013 An unknown error has occurred.`
-  await expect(connectCloudflare(cloudflare.progress, DEVICE, NAMES, cloudflare.cloudflare)).rejects.toThrow(failure)
+  expect(await resultOf(connectCloudflare(cloudflare.progress, DEVICE, NAMES, cloudflare.cloudflare))).toThrow(failure)
   expect(cloudflare.calls.filter((call) => call.startsWith('PUT') || call.startsWith('POST'))).toEqual([])
-  await expect(updateRelay(NAMES, cloudflare.cloudflare)).rejects.toThrow(failure)
+  expect(await resultOf(updateRelay(NAMES, cloudflare.cloudflare))).toThrow(failure)
 })
 
 test('an account with no workers.dev subdomain (10007) registers its own name in lowercase letters, digits and -', async () => {
@@ -409,7 +409,7 @@ test('a cf run that needs no person and never exits is stopped at its limit, whi
   const registry = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Promise<Response>(() => undefined) })
   try {
     const started = Date.now()
-    await expect(runCf(['auth', 'whoami'], { BUN_INSTALL_CACHE_DIR: temporaryFolder(), NPM_CONFIG_REGISTRY: `http://127.0.0.1:${registry.port}/` }, undefined, 2000)).rejects.toThrow(
+    expect(await resultOf(runCf(['auth', 'whoami'], { BUN_INSTALL_CACHE_DIR: temporaryFolder(), NPM_CONFIG_REGISTRY: `http://127.0.0.1:${registry.port}/` }, undefined, 2000))).toThrow(
       'cf auth whoami ran past its limit of 2 s, so anyhost stopped it.',
     )
     expect(Date.now() - started).toBeLessThan(15_000)
@@ -453,7 +453,7 @@ test.each([
 ])('setup over a Worker whose /v1/health answers %d uploads nothing over it and fails naming that answer', async (status, body) => {
   const cloudflare = standIn({ r2: true, subdomain: 'parker-labs', buckets: { 'anyhost-test': 'eu' }, relay: RELAY_VERSION + 1, health: { status, body } })
   const relayUrl = 'https://anyhost-test-connect.parker-labs.workers.dev'
-  await expect(connectCloudflare(cloudflare.progress, DEVICE, NAMES, cloudflare.cloudflare)).rejects.toThrow(
+  expect(await resultOf(connectCloudflare(cloudflare.progress, DEVICE, NAMES, cloudflare.cloudflare))).toThrow(
     `${relayUrl}/v1/health answered ${status} ${body}, which names no relay version, so anyhost uploads nothing over the Worker there. Try again later.`,
   )
   expect(cloudflare.calls.filter((call) => call.endsWith('/v1/health'))).toHaveLength(1)
@@ -465,7 +465,7 @@ test.each([
 test('setup over a Worker that answers Cloudflare\'s 404 page 30 s after its route went on uploads nothing and fails naming the limit', async () => {
   const cloudflare = standIn({ r2: true, subdomain: 'parker-labs', buckets: { 'anyhost-test': 'eu' }, relay: RELAY_VERSION, notFound: 1000 })
   const relayUrl = 'https://anyhost-test-connect.parker-labs.workers.dev'
-  await expect(connectCloudflare(cloudflare.progress, DEVICE, NAMES, cloudflare.cloudflare)).rejects.toThrow(
+  expect(await resultOf(connectCloudflare(cloudflare.progress, DEVICE, NAMES, cloudflare.cloudflare))).toThrow(
     `${relayUrl}/v1/health still answered Cloudflare's 404 page 30 s after anyhost turned its route on, so anyhost uploads nothing over the Worker there. Try again later. Its answer: <!DOCTYPE html>`,
   )
   expect(cloudflare.calls.filter((call) => call.endsWith('/v1/health'))).toHaveLength(31)
@@ -483,13 +483,13 @@ test('updateRelay uploads nothing over a relay as new as this program\'s or newe
 test('updateRelay asks nothing: with no login anyhost can use, or no relay to update, it fails and logs nobody in', async () => {
   const noLogin = 'This machine keeps no Cloudflare login anyhost can use. Connect Cloudflare logs in once, and anyhost keeps that login for every update.'
   const loggedOut = standIn({ r2: true, subdomain: 'parker-labs', loggedIn: false })
-  await expect(updateRelay(NAMES, loggedOut.cloudflare)).rejects.toThrow(noLogin)
+  expect(await resultOf(updateRelay(NAMES, loggedOut.cloudflare))).toThrow(noLogin)
   expect(loggedOut.cfRuns.map(({ args }) => args.join(' '))).toEqual(['auth whoami'])
   const keyring = standIn({ r2: true, subdomain: 'parker-labs', keyring: true })
-  await expect(updateRelay(NAMES, keyring.cloudflare)).rejects.toThrow(noLogin)
+  expect(await resultOf(updateRelay(NAMES, keyring.cloudflare))).toThrow(noLogin)
   expect(keyring.cfRuns.map(({ args }) => args.join(' '))).toEqual(['auth whoami'])
   const none = standIn()
-  await expect(updateRelay(NAMES, none.cloudflare)).rejects.toThrow('0 accounts of your Cloudflare login hold the Worker anyhost-test-connect, so anyhost updates none. Connect Cloudflare deploys it.')
+  expect(await resultOf(updateRelay(NAMES, none.cloudflare))).toThrow('0 accounts of your Cloudflare login hold the Worker anyhost-test-connect, so anyhost updates none. Connect Cloudflare deploys it.')
 })
 
 const ROOTS = { home: '/home/ada', claudeHome: '/home/ada/.claude', claudeTmp: '/tmp/claude-1000', codexHome: '/home/ada/.codex' }
@@ -518,7 +518,7 @@ test('a machine its relay removed forgets relay.json and the token, and is unjoi
   expect(existsSync(secretFile())).toBe(false)
   const command = connectRelay({ url: () => relay.url, token: async () => token, forget: async () => undefined, device: DEVICE, roots: ROOTS, isPatient: false })
   services.push(command)
-  await expect(Promise.all(command.run([{ op: 'claims' }]))).rejects.toThrow(message)
+  expect(await resultOf(Promise.all(command.run([{ op: 'claims' }])))).toThrow(message)
 })
 
 test('Connect Cloudflare for the Step keeps every line, and waits on the account and on R2 for the person\'s answers', async () => {

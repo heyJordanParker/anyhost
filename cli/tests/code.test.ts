@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn } from 'bun:test'
-import { test } from './test.ts'
+import { resultOf, test } from './test.ts'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join, relative } from 'node:path'
@@ -408,7 +408,7 @@ test('an open whose place holds files and no checkout leaves them as they are', 
   write(join(target, 'mine.txt'), 'mine\n')
   const journal = journalOf()
 
-  await expect(journal.restore(await journal.capture(work), target, false)).rejects.toThrow(`${target} holds files and no checkout of its own`)
+  expect(await resultOf(journal.restore(await journal.capture(work), target, false))).toThrow(`${target} holds files and no checkout of its own`)
 
   expect(readdirSync(target)).toEqual(['mine.txt'])
   expect(readFileSync(join(target, 'mine.txt'), 'utf8')).toBe('mine\n')

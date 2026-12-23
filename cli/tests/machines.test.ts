@@ -1,5 +1,5 @@
 import { expect } from 'bun:test'
-import { test } from './test.ts'
+import { resultOf, test } from './test.ts'
 import { realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Machine } from '../../types/index.d.ts'
@@ -57,7 +57,7 @@ test('anyhost/Machines lists every machine with whether the relay reaches it and
   await here.call('remove', WORKER.name)
   await left
   expect((await here.machines()).map(({ name }) => name)).toEqual([LAPTOP.name])
-  await expect(here.call('remove', LAPTOP.id)).rejects.toThrow(`${LAPTOP.name} is this machine. Remove it from another machine.`)
+  expect(await resultOf(here.call('remove', LAPTOP.id))).toThrow(`${LAPTOP.name} is this machine. Remove it from another machine.`)
 }, 60_000)
 
 test('anyhost/Machines starts a session on another machine in its clone of the same repository as the agent named, as anyhost new does', async () => {

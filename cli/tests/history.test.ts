@@ -1,5 +1,5 @@
 import { expect, spyOn } from 'bun:test'
-import { test, whenTestEnds } from './test.ts'
+import { resultOf, test, whenTestEnds } from './test.ts'
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import zlib from 'node:zlib'
@@ -11,7 +11,7 @@ import { restore } from '../src/resume.ts'
 import { agentsOf, downloadJournal } from '../src/sessions.ts'
 import { forkedTranscript, piecesFrom } from '../src/transcript.ts'
 import { eventLoopDuring, failTest, memoryRelay, noCode, until, welcomed, type MemoryRelay } from './memory.ts'
-import { anyhostOn, captureOn, HOST, isUploaded, machineFor, metadataLine, serveOn, SESSION, temporaryFolder, uploadFiles } from './program.ts'
+import { anyhostOn, captureOn, HOST, machineFor, metadataLine, serveOn, SESSION, temporaryFolder, uploadFiles, watchList } from './program.ts'
 
 const mac: Device = { id: 'device-mac', name: 'mac', os: 'darwin', arch: 'arm64' }
 const server: Device = { id: 'device-server', name: 'server', os: 'linux', arch: 'x64' }
@@ -146,7 +146,7 @@ test('anyhost fork asks the program, which forks the session it holds into one t
   const folder = join(host.env['HOME'] ?? '', '.claude', 'projects', '-work')
   mkdirSync(folder, { recursive: true })
   writeFileSync(join(folder, `${SESSION}.jsonl`), conversation(SESSION, join(host.env['HOME'] ?? '', 'work'), 20))
-  await until(() => isUploaded(relay, SESSION, 'Plan the trip'), 'The source went up')
+  await watchList(host.socket, (agents) => agents.some(({ id }) => id === SESSION))
 
   const forked = await anyhostOn(host.env, ['fork', SESSION.slice(0, 8)])
   const session = /into ([0-9a-f-]{36}) on anyhost-a\.$/m.exec(forked.out)?.[1] ?? ''
@@ -416,7 +416,7 @@ test('a fork of version 1 derives exactly these bytes from this source, so every
       '',
     ].join('\n'),
   )
-  await expect(forkedTranscript(new TextEncoder().encode(source), { ...fork, version: 2 })).rejects.toThrow('of version 2, which a newer anyhost wrote')
+  expect(await resultOf(forkedTranscript(new TextEncoder().encode(source), { ...fork, version: 2 }))).toThrow('of version 2, which a newer anyhost wrote')
 })
 
 test("a fork's derivation over a 37 MB source lets timers run while it reads", async () => {

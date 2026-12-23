@@ -12,7 +12,7 @@ import type { AgentStatus } from '../../relay/protocol.ts'
 import { organize, pin, settle, snooze, type Organize, type Shared } from '../src/shared.ts'
 import { copyT3Marks } from '../src/t3.ts'
 import { SUMMARY_RULES } from '../src/transcript.ts'
-import { test } from './test.ts'
+import { resultOf, test } from './test.ts'
 import { failTest, memoryRelay, noCode, until, type MemoryRelay } from './memory.ts'
 import { captureOn, cmodNames, keyOf, SESSION, temporaryFolder, uploadFiles } from './program.ts'
 
@@ -207,8 +207,8 @@ test('a session another machine resumed refuses resume without --take, and --tak
   const onServer = captureOn(server, relay)
   await restore(onServer.capture, session, { take: false })
 
-  await expect(restore(onMac, session, { take: false })).rejects.toThrow(`This session continues on server. Run anyhost resume ${session} --take to continue it here.`)
-  await expect(takeClaim(onMac.relay, session, { take: false })).rejects.toBeInstanceOf(HeldElsewhere)
+  expect(await resultOf(restore(onMac, session, { take: false }))).toThrow(`This session continues on server. Run anyhost resume ${session} --take to continue it here.`)
+  expect(await resultOf(takeClaim(onMac.relay, session, { take: false }))).toThrow(HeldElsewhere)
   await restore(onMac, session, { take: true })
   expect((await relay.claims()).get(session)).toBe(mac.id)
 })
@@ -647,7 +647,7 @@ test('a session follows the first rule that matches it, a rule you define before
   const { agents } = await agentsOf(capture)
 
   expect(Object.fromEntries(agents.map(({ id, rule }) => [id.slice(0, 8), rule.name]))).toEqual({ aaaaaaaa: 'Agents', bbbbbbbb: 'Background', cccccccc: 'Nightly' })
-  await expect(organize(capture.relay, capture.marks, mac.id, [{ op: 'defineRules', rules: [{ name: 'Odd', match: {}, list: 'sideways' as 'inbox', open: 'tab', notify: true }] }])).rejects.toThrow('A rule lists a session in inbox, background or hidden, and opens it as a tab or a peek.')
+  expect(await resultOf(organize(capture.relay, capture.marks, mac.id, [{ op: 'defineRules', rules: [{ name: 'Odd', match: {}, list: 'sideways' as 'inbox', open: 'tab', notify: true }] }]))).toThrow('A rule lists a session in inbox, background or hidden, and opens it as a tab or a peek.')
 })
 
 test('a change of an op the program does not know, as an older pane sends, is refused and leaves shared.json as it was', async () => {
@@ -657,7 +657,7 @@ test('a change of an op the program does not know, as an older pane sends, is re
 
   const refused = organize(capture.relay, capture.marks, mac.id, [{ op: 'labelSession', session: SESSION, labels: { bug: '' } } as unknown as Organize])
 
-  await expect(refused).rejects.toThrow('anyhost changes nothing, as it knows no change called labelSession.')
+  expect(await resultOf(refused)).toThrow('anyhost changes nothing, as it knows no change called labelSession.')
   expect(capture.marks.shared().tags).toEqual({ bug: { name: 'Bug', color: 'red' } })
 })
 
