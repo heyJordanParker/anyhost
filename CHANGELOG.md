@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.31.0] - 2026-12-23
+
+### Added
+- The session list names each session's roles with their colors, on every computer and also while a session sleeps. `anyhost list --json --brief` answers them as `roles`. A changed role shows seconds after the edit.
+
 ## [0.30.3] - 2026-12-22
 
 ### Fixed
