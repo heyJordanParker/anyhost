@@ -109,7 +109,7 @@ test('forget keeps a snapshot a day for the days it is given, counted from the n
 
 const lineOf = (session: string, text: string): string => `{"type":"user","message":{"role":"user","content":"${text}"},"sessionId":"${session}"}\n`
 
-test('the program snapshots the sessions used in the last 7 days together as one of them changes, with their files and no subagent', async () => {
+test('the program snapshots the sessions used in the last 7 days together as one of them changes, with the files a resume reads and no other', async () => {
   const relay = await memoryRelay()
   const host = await machineFor(relay, HOST)
   const laptop = await backupOn(relay, LAPTOP)
@@ -117,7 +117,7 @@ test('the program snapshots the sessions used in the last 7 days together as one
   const inWork = (...path: readonly string[]): string => join(claude, 'projects', '-work', ...path)
   const old = '33333333-4444-5555-6666-777777777777'
   const kept = [inWork(`${SESSION}.jsonl`), inWork(`${OTHER_SESSION}.jsonl`), join(claude, 'file-history', SESSION, 'plan@v1')]
-  const left = [inWork(`${old}.jsonl`), inWork(SESSION, 'subagents', 'agent-1.jsonl')]
+  const left = [inWork(`${old}.jsonl`), inWork(SESSION, 'subagents', 'agent-1.jsonl'), inWork(SESSION, 'summarized', '1.jsonl')]
   for (const path of [...kept, ...left]) {
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, lineOf(SESSION, 'Plan the trip'))
