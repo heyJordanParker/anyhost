@@ -29,6 +29,7 @@ function running(faked: string): Listed[] {
   const parents = pairsOf(join(faked, 'cmod.parents'))
   const instances = [...pairsOf(join(faked, 'cmod.instances'))]
   const runners = pairsOf(join(faked, 'cmod.runners'))
+  const roles = pairsOf(join(faked, 'cmod.roles'))
   const terminals = join(faked, 'terminals')
   const terminalOfPid = new Map((existsSync(terminals) ? readdirSync(terminals) : []).map((address) => [Number(readFileSync(join(terminals, address), 'utf8').split(' ')[1]), address]))
   const records = recordsFolder()
@@ -49,6 +50,7 @@ function running(faked: string): Listed[] {
         device: { id: process.env['ANYHOST_DEVICE_ID'] },
         ...(parent === undefined ? {} : { parent }),
         ...(branches.length === 0 ? {} : { branches }),
+        roles: JSON.parse(roles.get(id) ?? '[]'),
         ...(record.activity === undefined ? {} : { activity: record.activity }),
         release: { idleAfterMs: 86400000 },
         process: {

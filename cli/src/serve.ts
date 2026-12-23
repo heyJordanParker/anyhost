@@ -9,7 +9,7 @@ import { provide, providers, type BoardTasks, type BoardThread, type BoardThread
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
 import { DeviceId } from '@cmodjs/core/ids.js'
 import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './activity.ts'
-import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordInstance, recordParent, recordPlace, unkeyedSessions, recordSource, type Repository, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Problems } from './capture.ts'
+import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordInstance, recordParent, recordRoles, recordPlace, unkeyedSessions, recordSource, type Repository, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Problems } from './capture.ts'
 import { pausedSessions, resumeStops } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
 import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, type SessionChange, sessionFolders, endSession, listedInCmod, stateFolder, type Running, type SessionRead, type DataFolder, type Device } from './device.ts'
@@ -35,6 +35,7 @@ import { filesUnder, ownerOf, transcriptOf, watchedFolders, type Tool } from './
 const BACKUP_MS = Number(process.env['ANYHOST_BACKUP_MS'] ?? 60_000)
 const SWEEP_ALL_MS = 60 * 60_000
 const START_ANSWER_MS = Number(process.env['ANYHOST_START_ANSWER_MS'] ?? 25_000)
+const ROLES_SETTLE_MS = 2000
 const LIST_EVERY_MS = Number(process.env['ANYHOST_LIST_EVERY_MS'] ?? 1000)
 const READ_MS = 1000
 const readFailed = (what: string) => (error: unknown) => console.error(`${new Date().toISOString()} anyhost could not read ${what}: ${error instanceof Error ? error.message : String(error)}`)
@@ -636,7 +637,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     const isEnded = runningNow.some(({ id }) => !found.some((each) => each.id === id))
     runningNow = found
     const instances = found.flatMap(({ id, instance, branches }): (readonly [string, string])[] => [...(instance === undefined ? [] : [[id, instance] as const]), ...(branches ?? []).map((branch) => [branch, id] as const)])
-    if ([...found.map(({ id, parent }) => recordParent(capture.db, id, parent ?? '')), ...instances.map(([id, instance]) => recordInstance(capture.db, id, instance))].some(Boolean)) sessionsChanged()
+    if ([...found.map(({ id, parent }) => recordParent(capture.db, id, parent ?? '')), ...instances.map(([id, instance]) => recordInstance(capture.db, id, instance)), ...found.map(({ id, roles }) => recordRoles(capture.db, id, roles))].some(Boolean)) sessionsChanged()
     if (isEnded) archiveQuitsNow()
     for (const [session, stopped] of mover.stopping) if (found.some(({ id, process }) => id === session && process.id !== stopped)) mover.stopping.delete(session)
     isRunningRead = true
@@ -749,7 +750,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     const hourAgo = new Date(Date.now() - 3_600_000).toISOString()
     const listed = await listedInCmod(device.id, isEveryListed ? '1h' : undefined)
     isEveryListed = true
-    if (listed.flatMap(({ id, branches }) => (branches ?? []).map((branch) => recordInstance(capture.db, branch, id))).some(Boolean)) sessionsChanged()
+    if (listed.flatMap(({ id, branches, roles }) => [recordRoles(capture.db, id, roles), ...(branches ?? []).map((branch) => recordInstance(capture.db, branch, id))]).some(Boolean)) sessionsChanged()
     for (const { id, end } of listed) {
       if (end?.reason !== 'quit' || end.at < hourAgo || (archived[id]?.at ?? '') >= end.at) continue
       await unlabelShellsOf(id)
@@ -758,11 +759,18 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       sessionsChanged()
     }
   }
-  let isArchivingQuits = false
+  let archivingQuits: Promise<void> | undefined
   const archiveQuitsNow = (): void => {
-    if (isArchivingQuits) return
-    isArchivingQuits = true
-    void settle('quit sessions', () => archiveQuits()).finally(() => (isArchivingQuits = false))
+    archivingQuits ??= settle('quit sessions', () => archiveQuits()).finally(() => (archivingQuits = undefined))
+  }
+  let rolesSettling: Timer | undefined
+  const rolesChanged = (): void => {
+    clearTimeout(rolesSettling)
+    rolesSettling = setTimeout(async () => {
+      await archivingQuits
+      isEveryListed = false
+      archiveQuitsNow()
+    }, ROLES_SETTLE_MS)
   }
   let archivesChanged = (): void => undefined
   const archivedNow = async (): Promise<ReadonlySet<string>> => new Set((await listedAgents()).filter(({ state }) => state === 'archived').map(({ id }) => id))
@@ -1649,6 +1657,9 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         sweepSoon(session, event === 'turnEnd' || event === 'ended')
         return Response.json({})
       }
+      case '/roles/changed':
+        rolesChanged()
+        return Response.json({})
       case '/agents/pin':
         return await answered(async () => void (await pin(marks, await sessionNamed(session), pinned)))
       case '/organize':

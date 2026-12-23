@@ -3,7 +3,7 @@ import { test } from './test.ts'
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
-import { anyhostOn, cmodServeOf, hookOn, isUploaded, LAPTOP, loggedIn, logOf, machineFor, OTHER_SESSION, runningOn, script, serveOn, SESSION, watchList, watchMachines, whenUploaded, withCmod, WORKER, workerOn, type ListedAgent, type ListedMachine } from './program.ts'
+import { anyhostOn, cmodServeOf, hookOn, isUploaded, LAPTOP, loggedIn, logOf, machineFor, OTHER_SESSION, postTo, runningOn, script, serveOn, SESSION, watchList, watchMachines, whenUploaded, withCmod, WORKER, workerOn, type ListedAgent, type ListedMachine } from './program.ts'
 
 const THIRD_SESSION = '33333333-4444-5555-6666-777777777777'
 
@@ -163,6 +163,58 @@ test("a mail branch that ended before anyhost saw it run lists under the agent c
   const agents = (JSON.parse((await anyhostOn(laptop.env, ['list', '--json'])).out) as { agents: ListedAgent[] }).agents
   expect(agents.find(({ id }) => id === OTHER_SESSION)).toMatchObject({ instance: SESSION, parent: '' })
   expect(agents.find(({ id }) => id === THIRD_SESSION)?.instance).toBeUndefined()
+}, 60_000)
+
+const ORCHESTRATOR = { name: 'orchestrator', color: 'yellow' }
+const ARCHITECT = { name: 'architect', color: 'purple' }
+const asCmodSays = (role: { readonly name: string; readonly color: string }): object => ({ ...role, description: 'Runs a project.', instructions: 'Own the work.', permissions: { deny: [], ask: [] }, metadata: {} })
+const rolesOn = async (env: Record<string, string>, session: string): Promise<unknown> => (JSON.parse((await anyhostOn(env, ['list', '--json', '--brief'])).out) as { agents: ListedAgent[] }).agents.find(({ id }) => id === session)?.roles
+
+test("a running session lists the name and color of each of its roles, on its computer and on another one, and still does once it ended", async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay, LAPTOP, {}, ['sleep', '600'], { ANYHOST_BACKUP_MS: '1000' })
+  const worker = await workerOn(relay)
+  expect(await rolesOn(laptop.env, SESSION)).toEqual([])
+  writeFileSync(join(laptop.folder, 'cmod.roles'), `${SESSION} ${JSON.stringify([ORCHESTRATOR, ARCHITECT].map(asCmodSays))}\n`)
+  await laptop.status('busy')
+
+  const hasRoles = (agents: readonly ListedAgent[]): boolean => agents.some(({ id, roles = [] }) => id === SESSION && roles.length === 2)
+  await watchList(laptop.socket, hasRoles)
+  await watchList(worker.socket, hasRoles)
+  laptop.claude.kill('SIGKILL')
+  await laptop.claude.exited
+  await hookOn(laptop.socket, 'ended', laptop.cwd)
+  await watchList(laptop.socket, (agents) => agents.some(({ id, status }) => id === SESSION && status === ''))
+
+  expect(await rolesOn(laptop.env, SESSION)).toEqual([ORCHESTRATOR, ARCHITECT])
+  expect(await rolesOn(worker.env, SESSION)).toEqual([ORCHESTRATOR, ARCHITECT])
+}, 60_000)
+
+test("a sleeping session lists the roles cmod answers as anyhost starts, and new ones after a session tells of a change, which ten tells at once read once and no clock reads", async () => {
+  const relay = await memoryRelay()
+  const env = { ANYHOST_BACKUP_MS: '1000', ANYHOST_RESYNC_MS: '100' }
+  const laptop = await runningOn(relay, LAPTOP, {}, ['sleep', '600'], env)
+  const asleep = (roles: readonly object[]): void => writeFileSync(join(laptop.folder, 'cmod.asleep'), JSON.stringify([{ id: OTHER_SESSION, roles }]))
+  const wholeReads = (): number => logOf(laptop.folder, 'lists.log').filter((line) => line.startsWith('sessions list --every-project') && !line.includes('--since')).length
+  const lists = async (roles: readonly object[]): Promise<void> => await watchList(laptop.socket, (agents) => agents.some((agent) => agent.id === OTHER_SESSION && Bun.deepEquals(agent.roles ?? [], roles)))
+  writeFileSync(join(dirname(laptop.transcript), `${OTHER_SESSION}.jsonl`), `{"type":"user","cwd":"${laptop.cwd}","sessionId":"${OTHER_SESSION}","message":{"role":"user","content":"Answer the review"}}\n`)
+  await hookOn(laptop.socket, 'started', laptop.cwd, OTHER_SESSION)
+  await lists([])
+  laptop.child.kill()
+  await laptop.child.exited
+  asleep([asCmodSays(ORCHESTRATOR)])
+  await serveOn({ ...laptop.env, ...env })
+  await lists([ORCHESTRATOR])
+  const before = wholeReads()
+
+  asleep([asCmodSays({ ...ORCHESTRATOR, color: 'green' })])
+  await Promise.all(Array.from({ length: 10 }, () => postTo(laptop.socket, '/roles/changed', {})))
+  await lists([{ ...ORCHESTRATOR, color: 'green' }])
+  asleep([])
+  await postTo(laptop.socket, '/roles/changed', {})
+  await lists([])
+
+  expect(wholeReads() - before).toBe(2)
 }, 60_000)
 
 test("a change Claude Code reports, a new session, a /rename and a /cd alike, reaches a list read that waits for it at once, long before the next upload", async () => {
