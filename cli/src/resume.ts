@@ -359,47 +359,13 @@ const flagsOf = ({ all, ...options }: Readonly<Record<string, unknown>>): string
   ...(all === true ? ['--nested'] : []),
 ]
 
-export async function exportJournal(capture: Capture, id: string, path: string): Promise<void> {
-  const { relay, db } = capture
-  const devices = await devicesOf(relay)
-  const [indexes, claims] = await Promise.all([indexesOf(relay, devices.keys()), claimsOf(relay, id)])
-  const session = (await listSessions(capture, { devices, indexes, holders: new Map([...claims].map(([held, holder]) => [held, holder.id])) })).find((entry) => entry.id === id)
-  if (session === undefined) throw new Error(`No machine lists the session ${id}, so anyhost cannot say where its journal's files belong.`)
-  const rootsOf = writersOf(devices, indexes, session)
-  const roots = rootsOf({ device: session.device })
-  const folder = await mkdtemp(join(tmpdir(), 'anyhost-export-'))
-  try {
-    const replayed = await downloadJournal(relay, id, folder, relocatedTo(rootsOf, roots), basesOf(db))
-    const writers: Writers = { rootsOf, tracked: await trackedFilesOf(replayed, id) }
-    const under = `${roots.claudeHome}/`
-    const files = [...replayed.files].filter(([file]) => file.startsWith(under) && !file.startsWith(`${under}jobs/`))
-    if (!files.some(([file]) => basename(file) === `${id}.jsonl`)) throw new Error(`The journal of ${id} holds no transcript.`)
-    const out = Bun.file(path).writer()
-    const { home, claudeHome: claude, claudeTmp, checkout } = roots
-    out.write(`${JSON.stringify({ format: 'cmod-export', version: 2, harness: 'claude-code', session: id, roots: { home, claude, claudeTmp, cmod: join(home, '.local/share/cmod/data/cmod'), checkout }, cwd: session.cwd === '' ? home : session.cwd })}\n`)
-    for (const [file, content] of files) {
-      const isLines = linesFiles(roots).has(file)
-      if (!isLines) await checkFile(content, writers)
-      let length = 0
-      for await (const part of viewOf(content, writers, roots)) length += part.length
-      out.write(`${JSON.stringify({ name: `claude/${file.slice(under.length)}`, from: 0, length, ...(isLines ? { kind: 'lines' } : {}) })}\n`)
-      for await (const part of viewOf(content, writers, roots)) {
-        out.write(part)
-        await out.flush()
-      }
-    }
-    await out.end()
-  } finally {
-    await rm(folder, { recursive: true, force: true })
-  }
-}
-export async function readSession(capture: Capture, session: ListedSession, part: string, options: Readonly<Record<string, unknown>>, restoreSnapshot: (session: string, path: string) => Promise<boolean>): Promise<unknown> {
+export async function readSession(capture: Capture, session: ListedSession, part: string, options: Readonly<Record<string, unknown>>, restoreSnapshot: (session: string, path: string, changedAt: number) => Promise<boolean>): Promise<unknown> {
   const { relay, db } = capture
   const folder = await mkdtemp(join(tmpdir(), 'anyhost-read-'))
   const readFrom = async (source: readonly string[]): Promise<unknown> => JSON.parse(await cmod(['sessions', 'read', part, session.id, ...source, ...flagsOf(options), '--json'], { deadlineMs: Infinity }))
   try {
     const exported = join(folder, 'export')
-    if (await restoreSnapshot(session.id, exported)) return await readFrom(['--exports', exported])
+    if (await restoreSnapshot(session.id, exported, Date.parse(session.lastActivity) || 0)) return await readFrom(['--exports', exported])
     const devices = await devicesOf(relay)
     const rootsOf = writersOf(devices, await indexesOf(relay, devices.keys()), session)
     const claudeHome = join(folder, 'claude')
