@@ -28,7 +28,7 @@ export type Backup = {
 type Ran = { readonly code: number; readonly error: string }
 
 const SESSION_TAG = 'session='
-const LOW_PRIORITY = ['nice', '-n', '19']
+const LOW_PRIORITY = ['nice', '-n', process.env['ANYHOST_BACKUP_NICE'] ?? '19']
 const tagOf = (session: string): string => `${SESSION_TAG}${session}`
 const timeOf = (at: number): string => new Date(at).toISOString().slice(0, -1).replace('T', ' ')
 
