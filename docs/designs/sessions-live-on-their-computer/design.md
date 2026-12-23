@@ -27,7 +27,7 @@ Jordan works on three computers. A relay in Cloudflare decides where each sessio
 ```
 anyhost gives cmod one link to each computer.
 - **`add`** lists the computers of his network that run cmod, and links the one he picks.
-- **`remove`** writes a mark in the shared data. Both sides check it on each call, and refuse. Its sessions stay in the backup, so each can still be moved.
+- **`remove`** writes a mark in the shared data. Both sides check it on each call. Its sessions stay in the backup, so each can still be moved.
 ### Depends on
 Tailscale, which lists his computers.
 
@@ -76,6 +76,7 @@ Computers, Backup.
 ### API changes
 ```diff
 + anyhost backup    connect  status  keep <7|30|90|never>
++                   restore <mod> --from <computer>     today's resume --data
 - cmod/Repository, anyhost/KeyValue, anyhost resume, anyhost purge
 ```
 `anyhost/KeyValue`'s drafts and picks of cmod-web-ui become documents of `cmod/Database`.
@@ -98,14 +99,14 @@ Computers, Backup.
 
 **Calls: under 9,000 a day, of 33,000 free:** 7,500 for three computers' snapshots, and up to 860 for the times above.
 
-**He decides: may the backup pass the free 10 GB?** R2 holds 70 GB now: 0.90 USD a month, and 1.11 from March 2027, when R2's price rises. The table uses that. "Whole" and "way below" the free limits can't both hold for long. With agents' sessions leaving after 30 days:
+**He decides: may it pass the free 10 GB?** R2 holds 70 GB now: 0.90 USD a month, and 1.11 from March 2027, when R2's price rises. The table uses that. "Whole" and "way below" the free limits can't both hold for long. With agents' sessions leaving after 30 days:
 
 | Pace of new sessions that stay | Passes 10 GB | In a year |
 | --- | --- | --- |
 | September to November: 0.2 to 0.8 GB a month | in 2 to 15 months | 10 to 20 GB, up to 0.18 USD a month |
 | December: 4.5 GB a month | within a month | 64 GB, 1.00 USD a month |
 
-December is too high: 40.9 of this Mac's 60.8 GB name no starter, and the agents' part of them leaves after 30 days.
+December is too high: 40.9 of this Mac's 60.8 GB name no starter, and the agents' part leaves.
 
 - **Yes (recommended):** each session he started stays, whole.
 - **No:** the sessions unused the longest leave first. Each stays on its computer, and is lost if that disk dies.
@@ -177,6 +178,3 @@ Each Precedent still holds, and today's code supports it.
 - `cmod sessions read`, `search`, and `move` take the same arguments for a session here, on mac-studio, and on mac-studio while it is off.
 - R2 holds one backup, under 10 GB on the day it is complete, at under 9,000 calls a day.
 - With mac-studio off, an idle session's last 10 messages show here within 3 s.
-
-## Revisions
-Every anyhost command has a place.
