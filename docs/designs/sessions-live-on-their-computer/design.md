@@ -1,6 +1,6 @@
 # Your sessions on every device: the link, the move, and the backup
 
-Board thread th_t2pzmc4hizny. cmod's part: [what you can call in cmod](https://github.com/heyJordanParker/cmod/blob/c8197172/docs/designs/what-you-can-call/design.md).
+Board thread th_t2pzmc4hizny. cmod's part: [what you can call in cmod](https://github.com/heyJordanParker/cmod/blob/218a6464/docs/designs/what-you-can-call/design.md).
 
 ## Problem
 A relay in Cloudflare decides where sessions run, R2 stores 70 GB, and a daily limit stopped work for 20 hours. Source: #th_t2pzmc4hizny-47iapj.
@@ -24,7 +24,7 @@ A relay in Cloudflare decides where sessions run, R2 stores 70 GB, and a daily l
 ```
 - **`add`** works as today, from his Tailscale network or an ssh address. The link brings the shared data and the key.
 - **ssh can't reach it:** he installs anyhost there, and adds this device from it.
-- **`remove`** writes a mark in the shared data, checked on each call.
+- **`remove`** writes a mark in the shared data.
 ### Depends on
 Tailscale.
 
@@ -36,22 +36,22 @@ Tailscale.
 ```
 ### Precedent
 **Fly.io's platform**, kept: the device that runs a session is the truth about it.
-- Deviation: the old copy goes last <- a failed move leaves the session where it was.
+- Deviation: the old copy goes last <- a failed move closes nothing.
 - Deviation: turns the backup lacked become a separate session <- no turn is lost.
 ### API changes
 `cmod sessions move <session> <device>`. It picks one of these inside:
-1. **The device answers.** The new one copies the session while it runs. Its turn ends, then its process, and the old one hands over the last rows, its record, and its waiting mail. From then on nothing starts it there, and a message that arrives goes on. A failure before that leaves it where it was.
-2. **It is off.** The new one leaves a request in R2, and takes the files, the record, and the waiting mail from the backup. Back on, the old one passes on each waiting message the new one lacks.
+1. **The device answers.** The new one copies the session while it runs. At the turn's end the old one takes no prompt and no mail, and the new one stores the last rows, the record, and the waiting mail. Then the old process ends, and the new one starts it. A message that still arrives there goes on. A failure before the end leaves it open where it was.
+2. **It is off.** The new one leaves a request in R2, and takes the files, the record, and the waiting mail from the backup. Back on, the old one passes on each message the new one lacks.
 
-**Each session, a branch too, counts its own moves,** also in R2. The higher count wins, and the other copy ends. The request is one file per device, written with R2's `If-Match`, so one of two writes wins.
+**Each session, a branch too, counts its own moves,** also in R2. The higher count wins, and the other copy ends. The request is one file per device, written with `If-Match`, so one of two writes wins.
 
 | The old device | What happens |
 | --- | --- |
 | is on, and cmod stalls there | **Nothing moves until it answers.** Only its network answers |
-| works, but the others can't reach it | It reads the request within a minute, ends its turn, however long, backs up the last rows, and hands over |
+| works, but the others can't reach it | It reads the request within a minute, ends its turn, however long, and hands over through the backup |
 | is off: it answers neither the link nor the request for 2 minutes | The new one takes the session and starts it |
 
-**While a device misses another, it writes the time in its request file every 5 minutes.** The move window says a device is off once its time is 6 minutes old.
+**While a device misses another, it writes the time in its request file every 5 minutes.** The window says a device is off once its time is 6 minutes old.
 
 **A taken session stops, also with cmod stalled.** `cmod serve` reads its request each minute while a device is missing. After a minute with no sign of life, the session's own hook reads it before the next prompt or tool call, 5 s at most. A copy that can't reach R2 goes on, and its extra turns become a separate session.
 
@@ -125,7 +125,7 @@ None.
 `cmod/Database`.
 
 ## Overlaps
-cmod owns session actions and copying, so anyhost's nine and `sync.ts` go. In [the plan of 12-20](https://github.com/heyJordanParker/cmod/blob/0ab2e572/docs/plans/systems/README.md), anyhost copied, and Move's Precedent was Dropbox. cmod-herdr-ui and cmod-web-ui draw a session whose device is off.
+cmod owns session actions and copying, so anyhost's nine and `sync.ts` go. In [the plan of 12-20](https://github.com/heyJordanParker/cmod/blob/0ab2e572/docs/plans/systems/README.md), anyhost copied, and Move's Precedent was Dropbox. cmod-herdr-ui and cmod-web-ui draw a session whose device is off, as cmod's design says.
 
 ## UX changes
 ```diff
@@ -159,7 +159,7 @@ The move window stays as approved.
 | Wait | Only the first row is measured |
 | --- | --- |
 | last 10 messages, device on | 0.2 to 0.6 s here, 0.6 to 1.0 s from the Mac Studio |
-| device off, session idle for 7 days | about 2 s |
+| device off, idle for 7 days | about 2 s |
 | the same, used this week | under 6 s for 99 of 100, 30 s for the largest |
 | continue it, after 2 minutes | the same. Older parts follow |
 
@@ -172,7 +172,7 @@ The move window stays as approved.
 ## Verification
 - `backup.test.ts`: a deleted session opens again. A lost disk gives back every session, its record, and its waiting mail, byte for byte but pictures. One past its days leaves R2 and stays on disk. An agent's own line wins.
 - `network.test.ts`: with no relay, two devices search, read, post, and open a picture. A removed one is refused, both ways. An offline row in Herdr opens its session, and turns live.
-- `move.test.ts`: a kill after each step leaves one running copy. Each row of the table holds. With `cmod serve` stalled after a take, the old copy runs no tool. Three waiting messages move with their session, and each enters once, also off a dead device. An inbox moves with the agent's main session only. One post wakes one agent.
+- `move.test.ts`: a kill after each step leaves one running copy. Each row of the table holds. With `cmod serve` stalled after a take, the old copy runs no tool. Three waiting messages move along, and each enters once. Off a dead device none is lost. An inbox moves with the agent's main session only. One post wakes one agent.
 
 ## Done when
 - `cmod sessions read`, `search`, and `move` take the same arguments for a session here, and on mac-studio, on or off.
