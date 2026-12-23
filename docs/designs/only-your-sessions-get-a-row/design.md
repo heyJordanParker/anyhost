@@ -16,20 +16,23 @@ Jordan opens the sidebar in Herdr to find his own sessions. On 12-23 it held 14 
 > also cmod should not know or care about claude code.
 > <cite>Jordan, 12-23, #th_lluv4auzgwdi-49iopj</cite>
 
-Three causes, each read in the code and in the data of this Mac:
+Four causes, each read in the code and in the data of this Mac. Together they explain all 14 rows:
 
 1. **The starter is lost.** cmod has three ways to find it, and `cmod sessions start` uses the weakest: it reads `CLAUDE_CODE_SESSION_ID` alone. A script of dotfiles unset that variable, and its six "walk test" sessions have no starter.
 2. **A session whose starter works in another repository gets a row.** That rule came on 12-19 for three project agents that jarvis started. 134 sessions pass it today, and three of them are project agents.
 3. **A deleted session can stay.** anyhost drops a delete from cmod when the session has no journal in R2 yet. Three rows of 12-23 are of sessions that no computer holds.
 
+4. **A session with its mods off never gets a starter.** The search runs inside the cmod plugin of the new session. On 12-23 at 08:16 UTC a script of cmod's agent measured typing with and without mods, and started Claude Code four times with every mod off and the prompt "x". Those are the four "x" rows. Its sessions with mods on have cmod's agent as their starter.
+
 ## The rule
-**A session with no starter has its own row. Every other session is under its starter.**
+**A session with no starter has its own row. Every other session is under its starter.** A fork that has none takes the starter of the session it copies, as `Precedent.md` already says.
 
 | Session | Starter in cmod | Row |
 | --- | --- | --- |
 | one Jordan starts | none | its own |
 | a project's agent | none, removed once with `cmod sessions update <session> --parent ''` | its own |
 | a test, in any repository | the agent | under that agent |
+| `builder` of constructor, a fork | none, and its source has constructor's agent | under constructor's agent |
 
 ## anyhost
 ### Capabilities
@@ -46,7 +49,7 @@ None in `Module.md`. In the code:
 - marks the session deleted when it has a journal
 + marks it deleted when it is listed
 ```
-A session that stopped keeps its last parent, as today.
+A session that stopped keeps its last parent, as today. The fork's line stays in `parentsOf`. Of the 12 sessions of the last two days that cmod names no starter for and anyhost does, three are the project agents, eight are such forks, and one stopped.
 ### Depends on
 Nothing new.
 
@@ -63,11 +66,28 @@ None. Inside, one way to find a starter replaces three:
 - cmod serve             walks up from the new process, over the sessions it knows
 + cmod serve             walks up from the process that asks, over the sessions it knows
 ```
-The start command sends its own process id. A session that appeared without a start command is walked from its own process. `--parent` still wins.
+For the start command that is the command's own process. For every other session it is the session's own process, which cmod serve knows from the harness's adapter, with mods on or off. `--parent` still wins.
+
+**When the walk finds nobody,** because tmux or tuistory cut the chain, cmod serve takes the session the adapter says the process carries. The walk always comes first, so there is one answer.
 
 **Why there are three:** each one fixed a single way of starting. The variable served the start command, whose new session is a child of cmod and not of the agent. The walk in the plugin came on 12-07 for a session another program starts, and the same walk came to cmod serve on 12-13. On 12-14 the plugin's walk also learned to read the environment, because tmux and tuistory cut the chain of processes. Nobody asked what all of them need, which is the process that asked.
 
-**Claude Code leaves this code.** Only cmod-claude-code can read which session a Claude Code process carries in its environment, so it tells cmod that when it registers the session. cmod reads no file and no variable of Claude Code for it.
+cmod reads no file and no variable of Claude Code for this any more.
+### Depends on
+cmod-claude-code, for the process of each running session and for the session it carries.
+
+## cmod-claude-code
+### Capabilities
+None change.
+### Precedent
+As its own files say.
+### API changes
+Its adapter tells cmod two facts about each running Claude Code, mods on or off:
+```diff
++ its process id
++ the session its environment carries, only when no person typed the command
+```
+The check that a person typed it moves here from cmod's plugin unchanged (`isTypedInto`). It keeps a session Jordan types in a terminal that an agent opened: such a terminal carries the agent's session, and the check drops it. This part is built in #th_p5liujbfhjvj, with the rest of the adapter.
 ### Depends on
 Nothing new.
 
@@ -99,11 +119,9 @@ None that Jordan did not ask for. The tests leave his list and stand under their
 
 ### Order
 1. anyhost follows cmod's starter and every delete, and is released.
-2. cmod finds every starter in one place, and cmod-claude-code tells it what a Claude Code process carries.
+2. cmod-claude-code's adapter tells the two facts, in #th_p5liujbfhjvj. cmod serve then finds every starter, and the other two searches are deleted in the same release, never before.
 3. Both apps drop their rule.
 4. `/create-orchestrator` removes the starter of a new project agent. The rows that no rule can sort are deleted once by the agent that made them.
-
-**Not covered:** four sessions titled "x" were typed into Claude Code in a terminal at 08:16 to 08:20 UTC, with no starter recorded. cmod's part has to find what ran that terminal.
 
 **Undo:** revert each commit. A removed starter stays removed.
 
@@ -113,6 +131,8 @@ None that Jordan did not ask for. The tests leave his list and stand under their
 - On this Mac, `anyhost list --json` names no parent for the three project agents.
 
 ## Done when
+- A test started with every mod off, and one started through tmux, each have the agent as their starter.
+- A session typed in a terminal that an agent opened has its own row.
 - A test started from a script with the variable unset, in another repository, has no row in Herdr or in the browser app.
 - Each project's agent has its row.
 - The 14 rows are gone from the open list.
@@ -121,3 +141,4 @@ None that Jordan did not ask for. The tests leave his list and stand under their
 1. The first design.
 2. One way to find a starter in cmod, in place of three, and none of it knows Claude Code.
 3. The dates of the three ways.
+4. The cause of the last four rows, the fork's rule, what a carried session proves, and cmod-claude-code's part.
