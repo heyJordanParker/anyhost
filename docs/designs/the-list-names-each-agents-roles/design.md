@@ -14,7 +14,7 @@ Source: the systems architecture Jordan approved in th_b63knez6ij4m-ikf: each se
 + A person can list every session of all their machines, with its roles.
 ```
 ### Precedent
-The Module's own: the list copies T3 Code's sidebar. Roles are stored and carried as a session's `instance` name is today. Deviation: an agent that lost its roles lists none, and an `instance` name stays <- a role decides what an agent may do now.
+The Module's own: the list copies T3 Code's sidebar. Roles are stored and carried as a session's `instance` name is today. Deviation: roles are also read again for sessions that sleep, and an `instance` name is not <- cmod works out roles from its files at each read, so an edit changes a sleeping session's roles.
 ### API changes
 ```diff
   anyhost list --json --brief, and each row of serve.sock's list
@@ -22,29 +22,39 @@ The Module's own: the list copies T3 Code's sidebar. Roles are stored and carrie
 ```
 A role's instructions, permissions, and settings stay out of the list. A row is sent on each change, and one role's instructions are 4 KB.
 ### Depends on
-`cmod sessions list --json`, which answers `roles` for each session.
+`cmod sessions list --json`, which answers `roles` for each session, sleeping ones too. cmod tells no program when a role file changes, so anyhost reads the list again.
 
 ## Overlaps
 None. cmod decides an agent's roles, and anyhost copies their names and colors into its list, as it does the `instance` name.
 
 ## UX changes
-None here. Herdr draws the labels in its own project's thread.
+None from this change alone. Herdr draws the labels, in the task this thread filed for it. Jordan will read, after the title of an orchestrator, `orchestrator` in yellow and `architect` in purple. A session with no role shows nothing.
 
 ## Architecture
 1. **One Precedent?** Yes.
 2. **Does it still hold?** Yes.
 3. **First principles?** A role belongs to the session, so it is listed while the session sleeps and on every computer. The sessions table and its index already carry facts like that. A session's activity is told only while it runs, so roles do not take that path, which the task first named.
-4. **Does today's code support it?** Yes. One column in `MIGRATIONS`, written where `runningFound` writes `instance`.
+4. **Does today's code support it?** Yes. One column in `MIGRATIONS`, written from three reads:
 
-A session that sleeps when this ships lists its roles from its next run.
+| Read | Exists today | Roles it brings |
+| --- | --- | --- |
+| the running sessions, on each change | yes | a running session's, at once |
+| every session, once as anyhost starts | yes, `archiveQuits` | every sleeping session's, the day this ships |
+| every session, when a list is read and the last such read is over 5 minutes old | the rule exists for other lists, `RESYNC_MS` | an edited role or agent file's, up to 5 minutes later |
+
+The third read takes 3 seconds in the background for the 3,679 sessions of this Mac. The list never waits for it, and nothing runs while nobody reads a list. A computer that is off lists what it last knew.
 
 **Undo:** publish a version that leaves `roles` out of the list and keeps the column, because anyhost refuses a database newer than itself.
 
 ## Verification
-- `list.test.ts`: a session with a role lists its name and color on its own computer and on another one, and still does after it ends. One whose agent loses its role lists `[]`.
+- `list.test.ts`: a session with a role lists its name and color on its own computer and on another one, and still does after it ends. One that slept before anyhost started lists its role. A sleeping one whose role changes color, or whose agent loses it, lists that after the next read.
 
 ## Done when
-- `anyhost list --json --brief` on this Mac and on devbox shows `orchestrator` and `architect` for the running session `anyhost`
+- On this Mac, `anyhost list --json --brief` answers for every session the role names and colors `cmod sessions list --every-project --json` answers, sleeping sessions included.
+- On devbox, the same command shows `orchestrator` and `architect` for this Mac's session `anyhost`.
+
+cmod answers no roles for 5 running orchestrators today. Its fix is th_exjukqlf5v52, and anyhost lists them once cmod does.
 
 ## Revisions
 1. The first design.
+2. A sleeping session's roles are read again, and Herdr has its task.
