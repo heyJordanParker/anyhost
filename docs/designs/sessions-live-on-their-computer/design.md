@@ -1,6 +1,6 @@
 # Your sessions on every computer: the link, the move, and the backup
 
-Board thread th_t2pzmc4hizny. cmod's part is what anyone can call, and how the Board is stored: [what you can call in cmod](https://github.com/heyJordanParker/cmod/blob/57334364/docs/designs/what-you-can-call/design.md).
+Board thread th_t2pzmc4hizny. cmod's part is what anyone can call, and how the Board is stored: [what you can call in cmod](https://github.com/heyJordanParker/cmod/blob/93ba7eee/docs/designs/what-you-can-call/design.md).
 
 ## Problem
 A relay in Cloudflare decides where each session runs, R2 stores 70 GB, and a daily limit stopped Jordan's work for 20 hours. Source: #th_t2pzmc4hizny-47iapj.
@@ -23,10 +23,10 @@ A relay in Cloudflare decides where each session runs, R2 stores 70 GB, and a da
 - the relay
 ```
 anyhost gives cmod one link to each computer.
-- **`add`** works as today: it lists the Macs and Linux computers of his Tailscale network, or takes an ssh address, and installs herdr-core, cmod, and anyhost there. The new one gets the shared data and the key over the link.
+- **`add`** works as today: it lists the Macs and Linux computers of his Tailscale network, or takes an ssh address, and installs herdr-core, cmod, and anyhost there. It gets the shared data and the key over the link.
 - **One that ssh can't reach:** he installs anyhost on it, and adds this computer from there. Tailscale vouches for both.
-- **The screens stay:** Machines in the web app and Herdr, `/machines`, and `add_machine`. In place of the invite they show the install command.
-- **`remove`** writes a mark in the shared data. Both sides check it on each call. Its sessions stay in the backup.
+- **The screens stay.** In place of the invite they show the install command.
+- **`remove`** writes a mark in the shared data, checked on each call. Its sessions stay in the backup.
 ### Depends on
 Tailscale, which lists his computers.
 
@@ -42,7 +42,7 @@ Tailscale, which lists his computers.
 - Deviation: turns the backup lacked become a separate session <- no turn is lost.
 ### API changes
 `cmod sessions move <session> <computer>`. It picks one of these inside:
-1. **The computer answers.** The new one copies the session while it runs. At the turn's end the old one holds new prompts, sends the last rows, and hands over. An earlier failure cancels the move.
+1. **The computer answers.** The new one copies the session while it runs. At the turn's end the old one holds new prompts, sends the last rows, and hands over. An earlier failure cancels it.
 2. **It is off.** The new one leaves a request in R2 and starts from the backup.
 
 **The session carries a count of its moves,** also in R2. The higher count wins, and the other copy ends. The request is one file per computer, written with R2's `If-Match`, so one of two writes wins.
@@ -102,7 +102,7 @@ Computers, Backup.
 **He decides: may it pass the free 10 GB?** R2 holds 70 GB now: 0.90 USD a month, and 1.11 from March 2027, when R2's price rises. With agents' sessions leaving:
 
 - **September to November,** 0.2 to 0.8 GB a month: passes 10 GB in 2 to 15 months, and is 10 to 20 GB in a year, up to 0.18 USD a month.
-- **December,** 4.5 GB a month: within a month, and 64 GB in a year, 1.00 USD a month. Too high, since 40.9 of 60.8 GB here name no starter.
+- **December,** 4.5 GB a month: within a month, and 64 GB in a year, 1.00 USD a month. Too high: 40.9 of 60.8 GB here name no starter.
 
 - **Yes (recommended):** each session he started stays, whole.
 - **No:** those unused the longest leave first, and are lost if their disk dies.
@@ -113,7 +113,7 @@ R2, restic.
 ### Capabilities
 None changes.
 ### Precedent
-**`git config`**.
+`git config`.
 ### API changes
 ```diff
 + anyhost config    list  get  set  unset     tags, stages, list rules, project names, orders, preferences
@@ -124,7 +124,7 @@ None changes.
 `cmod/Database`.
 
 ## Overlaps
-cmod owns session actions and copying shared data, so anyhost's nine and `cli/src/sync.ts` go.
+cmod owns session actions and copying shared data, so anyhost's nine and its `sync.ts` go.
 
 ## UX changes
 ```diff
@@ -140,7 +140,8 @@ cmod owns session actions and copying shared data, so anyhost's nine and `cli/sr
 + it says to press Add for each other computer
   Open a session of a computer that is off, in Herdr
 - the error "Jordans-Mac-Studio is offline"
-+ cmod's `open --here` draws the backup there, the web app's line, and a message box
++ cmod's `open --here` draws the backup, the web app's line, and a message box
++ once it is on, waiting messages go out, and the tab becomes the live session. Unsent text stays
   Read or move one
 - up to 1 minute old
 + up to 15. A line over the message box names the time of the last backup
@@ -164,14 +165,14 @@ The move window stays as approved in #th_d6ejx74gt74p-35zgpj.
 | continue it, after the 2 minutes | the same. Older parts follow, about 3 minutes for dent's 9.7 GB |
 
 ### Order
-1. **Backup.** The old 70 GB go once 50 random sessions read back whole and Jordan saw the list.
+1. **Backup.** The old 70 GB go once 50 random sessions read back whole and he saw the list.
 2. **The link and cmod's copier,** then the new names, in cmod's order.
 3. **Move.**
 4. **The relay goes.** Each step is a release.
 
 ## Verification
 - `backup.test.ts`: a deleted session opens again. A lost disk gives back every session, byte for byte but pictures.
-- `network.test.ts`: with no relay, two computers search, read, post, and open a picture. A removed one is refused, both ways. A computer with no cmod is added from each screen. Pressing an offline row in Herdr shows its session.
+- `network.test.ts`: with no relay, two computers search, read, post, and open a picture. A removed one is refused, both ways. A computer with no cmod is added from each screen. An offline row in Herdr opens its session, and the tab turns live by itself.
 - `move.test.ts`: a kill after each step leaves one running copy. Each row of the table holds. With `cmod serve` stalled after a take, the old copy runs no further tool. An inbox moves with the agent's last session only. One post wakes one agent.
 
 ## Done when
