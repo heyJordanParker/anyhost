@@ -2121,7 +2121,7 @@ export async function recordSummaryFrom(capture: Pick<Capture, 'db' | 'roots' | 
 }
 
 export function recordParent(db: Database, id: string, parent: string): boolean {
-  if (parent === '' || parent === id) return false
+  if (parent === id) return false
   return db.query('update sessions set parent = ? where id = ? and parent != ?').run(parent, id, parent).changes > 0
 }
 
@@ -2162,6 +2162,8 @@ export const unkeyedSessions = (db: Database): readonly Pick<SessionRow, 'id' | 
 
 export const unnamedForks = (db: Database): readonly string[] =>
   db.query<Pick<SessionRow, 'id'>, []>("select id from sessions where source != '' and instance = ''").all().map(({ id }) => id)
+
+export const isListedHere = (db: Database, id: string): boolean => db.query('select 1 from sessions where id = ?').get(id) !== null
 
 export const recordName = (db: Database, id: string, name: string): boolean =>
   oneLine(name) !== '' && db.query('update sessions set title = ?, title_rank = ? where id = ? and (title != ? or title_rank < ?)').run(oneLine(name), RENAMED_RANK, id, oneLine(name), RENAMED_RANK).changes > 0

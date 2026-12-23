@@ -136,6 +136,20 @@ test("a task keeps the parent cmod names for it once it stops running, so it sta
   expect(parentOf(JSON.parse((await anyhostOn(laptop.env, ['list', '--json'])).out).agents)).toBe(OTHER_SESSION)
 }, 60_000)
 
+test('a running session whose parent cmod removed lists with none, so it gets a row of its own', async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay)
+  const parentOf = (agents: readonly ListedAgent[]): string | undefined => agents.find(({ id }) => id === SESSION)?.parent
+  writeFileSync(join(laptop.folder, 'cmod.parents'), `${SESSION} ${OTHER_SESSION}\n`)
+  await laptop.status('busy')
+  await watchList(laptop.socket, (agents) => parentOf(agents) === OTHER_SESSION)
+
+  writeFileSync(join(laptop.folder, 'cmod.parents'), '')
+  await laptop.status('idle')
+
+  await watchList(laptop.socket, (agents) => parentOf(agents) === '')
+}, 60_000)
+
 const forkFile = (folder: string, session: string, source: string, cwd: string): void =>
   writeFileSync(join(folder, `${session}.jsonl`), `{"type":"user","cwd":"${cwd}","sessionId":"${session}","forkedFrom":{"sessionId":"${source}","messageUuid":"${crypto.randomUUID()}"},"message":{"role":"user","content":"Answer the review"}}\n`)
 
