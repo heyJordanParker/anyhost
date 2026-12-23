@@ -113,7 +113,7 @@ His terminal, Herdr, and the web app start `cto`. Since 12-23, a start that name
 
 **It may pass the free 10 GB.** **Calls: under 9,000 a day, of 33,000 free.**
 ### Depends on
-R2, restic, cmod's agent settings, and a check that no agent starts another as `cto`.
+R2, restic, cmod's agent settings, and agents that never start `cto`.
 
 ## Settings of the list (anyhost)
 ### Capabilities
