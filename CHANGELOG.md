@@ -2,6 +2,17 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.32.0] - 2026-12-23
+
+### Added
+- `anyhost new --agent-type <type>` and Claude's `start_agent` tool name the agent the new session runs, on this computer and on another. Left out, it is that computer's default, as before.
+
+### Changed
+- Each computer backs up the sessions used in its last 7 days as one snapshot, at most every 15 minutes and only when one changed. Before, each session was a snapshot of its own, and each one listed the whole backup in R2 again. The snapshot runs at low priority on one core. The old copies in R2 stay.
+
+### Fixed
+- Pins, archives and settings of a computer that came on just as anyhost started reach this one. Before, they stayed missing until that computer connected again.
+
 ## [0.31.0] - 2026-12-23
 
 ### Added
