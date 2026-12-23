@@ -11,9 +11,14 @@ Jordan opens the sidebar in Herdr to find his own sessions. On 12-23 it held 14 
 > HOW?
 > <cite>Jordan, 12-23, #th_lluv4auzgwdi-48s4pj</cite>
 
+> find why we have branching in our processes. this is duplicated logic
+>
+> also cmod should not know or care about claude code.
+> <cite>Jordan, 12-23, #th_lluv4auzgwdi-49iopj</cite>
+
 Three causes, each read in the code and in the data of this Mac:
 
-1. **The starter is lost.** `cmod sessions start` reads it from `CLAUDE_CODE_SESSION_ID` alone. A script of dotfiles unset that variable, and its six "walk test" sessions have no starter.
+1. **The starter is lost.** cmod has three ways to find it, and `cmod sessions start` uses the weakest: it reads `CLAUDE_CODE_SESSION_ID` alone. A script of dotfiles unset that variable, and its six "walk test" sessions have no starter.
 2. **A session whose starter works in another repository gets a row.** That rule came on 12-19 for three project agents that jarvis started. 134 sessions pass it today, and three of them are project agents.
 3. **A deleted session can stay.** anyhost drops a delete from cmod when the session has no journal in R2 yet. Three rows of 12-23 are of sessions that no computer holds.
 
@@ -51,7 +56,18 @@ None change. This one is met again: a session started by another session's proce
 ### Precedent
 As its own files say.
 ### API changes
-None. `cmod sessions start` finds its starter by walking up its own processes, as cmod already does for a Claude Code that a script runs. `--parent` still wins.
+None. Inside, one way to find a starter replaces three:
+```diff
+- cmod sessions start    reads CLAUDE_CODE_SESSION_ID
+- the cmod plugin        walks up from the new Claude Code, and reads Claude Code's own files and environment
+- cmod serve             walks up from the new process, over the sessions it knows
++ cmod serve             walks up from the process that asks, over the sessions it knows
+```
+The start command sends its own process id. A session that appeared without a start command is walked from its own process. `--parent` still wins.
+
+**Why there are three:** each one fixed a single way of starting. The variable served the start command, whose new session is a child of cmod and not of the agent. The walk in cmod serve came for a session another program starts. The walk in the plugin came on 12-14 for tmux and tuistory, which cut the chain of processes, so it reads the environment. Nobody asked what all of them need, which is the process that asked.
+
+**Claude Code leaves this code.** Only cmod-claude-code can read which session a Claude Code process carries in its environment, so it tells cmod that when it registers the session. cmod reads no file and no variable of Claude Code for it.
 ### Depends on
 Nothing new.
 
@@ -67,6 +83,7 @@ The anyhost release that follows a removed starter. Before it, the three project
 
 ## Overlaps
 - **Who started a session:** cmod owns it. anyhost copies it for the computers that are off.
+- **How a starter is found:** three places in cmod do it. cmod serve alone keeps it.
 - **Which session has a row:** both apps had a rule of their own. Now both read the parent, and no rule is left.
 
 ## UX changes
@@ -78,11 +95,11 @@ None that Jordan did not ask for. The tests leave his list and stand under their
 3. **First principles?** One fact decides a row: who started the session. cmod stores it once. A role can not decide it, because 22 settled tests hold the orchestrator role.
 4. **Does today's Architecture support it?** Yes. The starter, its removal, and the walk are in cmod already.
 
-**Time:** the walk runs once for each start by a script, and reads one process table. The list does no new work.
+**Time:** the walk runs once for each start, and reads one process table. The list does no new work.
 
 ### Order
 1. anyhost follows cmod's starter and every delete, and is released.
-2. cmod walks the processes in `cmod sessions start`.
+2. cmod finds every starter in one place, and cmod-claude-code tells it what a Claude Code process carries.
 3. Both apps drop their rule.
 4. `/create-orchestrator` removes the starter of a new project agent. The rows that no rule can sort are deleted once by the agent that made them.
 
@@ -102,3 +119,4 @@ None that Jordan did not ask for. The tests leave his list and stand under their
 
 ## Revisions
 1. The first design.
+2. One way to find a starter in cmod, in place of three, and none of it knows Claude Code.
