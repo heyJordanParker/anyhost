@@ -65,7 +65,7 @@ The copier asks each device's Store for the changes meant for this one. It names
 | the Board's posts and tasks | every device | one thread has posts from three devices, and he posts while one is off |
 | his pins and other marks | every device | he sets them on any device, for a session of any other |
 | where a session runs, and each agent's main session | every device | it says which device to ask |
-| a waiting message | the device of its session | its sender's device can be off when the session wakes |
+| a waiting message | its sender's device and its session's | the sender's can be off later |
 
 ### Move
 **Where a session runs is one document in cmod's Store, `{ session, device }`, on every device.** A start writes it, and after that only a move does. The Store picks the same winner on every device.
@@ -166,4 +166,4 @@ The move window stays.
 - With the relay deleted, all of cmod's commands work.
 
 ## Revisions
-- 45: one document says where a session runs, R2 only backs up, and the list goes to cmod.
+- 46: one document says where a session runs, R2 only backs up, and the list goes to cmod.
