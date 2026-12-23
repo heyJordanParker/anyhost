@@ -9,7 +9,7 @@ import { provide, providers, type BoardTasks, type BoardThread, type BoardThread
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
 import { DeviceId } from '@cmodjs/core/ids.js'
 import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './activity.ts'
-import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isUpkeepDue, journalOf, openCapture, recordFolder, recordInstance, recordParent, recordRoles, recordPlace, unkeyedSessions, unnamedForks, recordSource, type Repository, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Problems } from './capture.ts'
+import { changedFiles, countedRelay, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isListedHere, isUpkeepDue, journalOf, openCapture, recordFolder, recordInstance, recordParent, recordRoles, recordPlace, unkeyedSessions, unnamedForks, recordSource, type Repository, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Problems } from './capture.ts'
 import { pausedSessions, resumeStops, RUNNING_MS } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
 import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, type SessionChange, sessionFolders, endSession, listedInCmod, stateFolder, type Running, type SessionRead, type DataFolder, type Device } from './device.ts'
@@ -2169,7 +2169,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           const { session } = told as SessionChange
           void sharedNow().then(async (shared) => {
             if (shared.deleted[session]?.deleted === true || shared.purgeAsked[session] !== undefined || shared.purged[session] !== undefined) return
-            if (journalOf(capture.db, session) !== undefined) await deleteSession(session)
+            if (isListedHere(capture.db, session)) await deleteSession(session)
           }).catch(readFailed(`the delete of ${session.slice(0, 8)}`))
         },
         { matcher: { part: ['deleted'] } },

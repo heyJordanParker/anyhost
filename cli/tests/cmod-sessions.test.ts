@@ -1,6 +1,6 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { backupOn, exportOf, installRestic } from './backups.ts'
 import { memoryRelay, until } from './memory.ts'
@@ -78,6 +78,27 @@ test('a session cmod deletes on this machine lists as Deleted in anyhost', async
   await ownSessionOn(worker)
   await watchList(worker.socket, (agents) => agents.some(({ id, deleted }) => id === OTHER_SESSION && !deleted))
   await cmod.listens('cmod/Sessions', 'Change')
+
+  await cmod.tell('cmod/Sessions', 'Change', { session: OTHER_SESSION, part: 'deleted' })
+
+  await watchList(worker.socket, (agents) => agents.some(({ id, deleted }) => id === OTHER_SESSION && deleted))
+}, 60_000)
+
+test('a session cmod deletes before anything of it reached R2 lists as Deleted in anyhost', async () => {
+  const relay = await memoryRelay()
+  const worker = await machineFor(relay, WORKER, { uploadEvery: 3600 })
+  const cmod = cmodServeOf(worker)
+  await serveOn(withCmod(worker.env))
+  await cmod.provides('cmod/Sessions')
+  await cmod.listens('cmod/Sessions', 'Change')
+  const cwd = join(worker.env['HOME'] ?? '', 'notes')
+  const transcript = join(worker.env['HOME'] ?? '', '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${OTHER_SESSION}.jsonl`)
+  mkdirSync(cwd, { recursive: true })
+  mkdirSync(dirname(transcript), { recursive: true })
+  writeFileSync(transcript, `{"type":"user","cwd":"${cwd}","sessionId":"${OTHER_SESSION}","message":{"role":"user","content":"Reply with ok"}}\n`)
+  await hookOn(worker.socket, 'started', cwd, OTHER_SESSION)
+  await watchList(worker.socket, (agents) => agents.some(({ id, holder, deleted }) => id === OTHER_SESSION && holder === '' && !deleted))
+  rmSync(transcript)
 
   await cmod.tell('cmod/Sessions', 'Change', { session: OTHER_SESSION, part: 'deleted' })
 
