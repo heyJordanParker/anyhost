@@ -94,13 +94,16 @@ const writeClaudeRun = async (file: string, programs: Programs, run: readonly st
   if (JSON.stringify(written) !== JSON.stringify(programs)) await writeFile(file, `${JSON.stringify(written, null, 2)}\n`)
 }
 
+const START = ['sessions', 'start', '--attach']
+
 async function startClaudeThroughCmod(home: string, was: Installed): Promise<Installed['claude']> {
   const file = join(home, 'programs.json')
   const read = await textOf(file)
   if (read === undefined) return was.claude
   const programs = JSON.parse(read) as Programs
   const run = programs.programs?.['claude']?.run
-  await writeClaudeRun(file, programs, [await cmodPath(), 'sessions', 'start', '--attach'])
+  const added = START.every((word, index) => run?.[index + 1] === word) ? (run ?? []).slice(START.length + 1) : []
+  await writeClaudeRun(file, programs, [await cmodPath(), ...START, ...added])
   return was.claude ?? { run: run ?? null }
 }
 

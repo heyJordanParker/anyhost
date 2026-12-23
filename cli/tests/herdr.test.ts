@@ -33,6 +33,21 @@ test("the Herdr app's Claude Code starts through cmod, which releases it once id
   expect(jsonOf(join(herdr, 'programs.json'))).toEqual({ programs: { claude: { name: 'Claude', run: ['claude', '--model', 'opus'] } } })
 })
 
+test("an install keeps what the person added after cmod's start command, and an uninstall still gives back the command from before anyhost", async () => {
+  const { herdr, record, cmod } = herdrHomeIn()
+  const file = join(herdr, 'programs.json')
+  writeFileSync(file, JSON.stringify({ programs: { claude: { name: 'Claude', run: ['claude', '--model', 'opus'] } } }))
+  await installHerdr(record, herdr)
+  writeFileSync(file, JSON.stringify({ programs: { claude: { name: 'Claude', run: ['/old/cmod', 'sessions', 'start', '--attach', '--agent-type', 'cto'] } } }))
+
+  await installHerdr(record, herdr)
+  const installed = jsonOf(file)
+  await uninstallHerdr(record, herdr)
+
+  expect(installed).toEqual({ programs: { claude: { name: 'Claude', run: [cmod, 'sessions', 'start', '--attach', '--agent-type', 'cto'] } } })
+  expect(jsonOf(file)).toEqual({ programs: { claude: { name: 'Claude', run: ['claude', '--model', 'opus'] } } })
+})
+
 test("an update takes out the pane, the anyhost layout with its sizes and clicks, and the keys an earlier anyhost placed in the Herdr app, and keeps a key the person changed since", async () => {
   const { herdr, record } = herdrHomeIn()
   const pane = 'export default class Pane {}\n'
