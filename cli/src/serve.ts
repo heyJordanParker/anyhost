@@ -2207,10 +2207,12 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           copied: (database, from, documents) => console.error(`${new Date().toISOString()} anyhost copied ${documents} documents of ${database} from ${from.name}.`),
           failed: (database, from, error) => console.error(`${new Date().toISOString()} anyhost could not copy ${database} from ${from.name}: ${error instanceof Error ? error.message : String(error)}`),
         })
-        refreshSync()
-        void providers('cmod/Providers').then(([watch]) => watch?.onChange({ interface: 'cmod/Database' }, ({ device: changed }) => {
-          if (changed.id !== device.id) refreshSync()
-        }), syncFailed)
+        void providers('cmod/Providers').then(([watch]) => {
+          watch?.onChange({ interface: 'cmod/Database' }, ({ device: changed }) => {
+            if (changed.id !== device.id) refreshSync()
+          })
+          refreshSync()
+        }, syncFailed)
       }, syncFailed)
     },
     (error: unknown) => {
