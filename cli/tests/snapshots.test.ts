@@ -2,6 +2,7 @@ import { expect } from 'bun:test'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Backup } from '../src/backup.ts'
+import { openDatabase } from '../src/capture.ts'
 import { backupOn, exportOf, installRestic } from './backups.ts'
 import { memoryRelay, until } from './memory.ts'
 import { anyhostOn, databasesOn, dataFolderOn, HOST, LAPTOP, machineFor, OTHER_SESSION, PASS_MS, serveOn, SESSION, spawnForTest, temporaryFolder, WORKER } from './program.ts'
@@ -109,7 +110,7 @@ test('forget keeps a snapshot a day for the days it is given, counted from the n
 
 const lineOf = (session: string, text: string): string => `{"type":"user","message":{"role":"user","content":"${text}"},"sessionId":"${session}"}\n`
 
-test('the program snapshots the sessions used in the last 7 days together as one of them changes, with the files a resume reads and no other', async () => {
+test('the program snapshots the sessions used in the last 7 days together as one of them changes, with the files a resume reads and never the project it works in', async () => {
   const relay = await memoryRelay()
   const host = await machineFor(relay, HOST)
   const laptop = await backupOn(relay, LAPTOP)
@@ -117,13 +118,17 @@ test('the program snapshots the sessions used in the last 7 days together as one
   const inWork = (...path: readonly string[]): string => join(claude, 'projects', '-work', ...path)
   const old = '33333333-4444-5555-6666-777777777777'
   const kept = [inWork(`${SESSION}.jsonl`), inWork(`${OTHER_SESSION}.jsonl`), join(claude, 'file-history', SESSION, 'plan@v1')]
-  const left = [inWork(`${old}.jsonl`), inWork(SESSION, 'subagents', 'agent-1.jsonl'), inWork(SESSION, 'summarized', '1.jsonl')]
+  const project = join(host.env['HOME'] ?? '', 'trip')
+  const left = [inWork(`${old}.jsonl`), inWork(SESSION, 'subagents', 'agent-1.jsonl'), inWork(SESSION, 'summarized', '1.jsonl'), join(project, 'route.md')]
   for (const path of [...kept, ...left]) {
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, lineOf(SESSION, 'Plan the trip'))
   }
   const weekAgo = new Date(Date.now() - 8 * 86_400_000)
   utimesSync(left[0] ?? '', weekAgo, weekAgo)
+  const db = openDatabase(join(host.env['XDG_STATE_HOME'] ?? '', 'anyhost'))
+  db.query('insert into files (session, path) values (?, ?)').run(SESSION, `${project}/`)
+  db.close()
   const holdsAll = async (): Promise<boolean> => {
     const restored = await restoredFrom(laptop.backup, 'sessions')
     return kept.every((path) => existsSync(join(restored, path)) && readFileSync(join(restored, path), 'utf8') === readFileSync(path, 'utf8'))
