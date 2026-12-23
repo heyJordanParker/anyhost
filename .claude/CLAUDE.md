@@ -33,7 +33,7 @@ CI on the land branch is the gate. It runs every check on Linux, as devbox runs.
 
 ## Code
 
-- `anyhost.db` changes shape only by a new step in `MIGRATIONS`.
+- A new table, index or trigger of `anyhost.db` goes in `makeTables`, and a change to one that exists is a new step in `MIGRATIONS`.
 - No file in a temp folder belongs to a session, and a session with no parent in a temp folder stays off the list.
 - All file watches run together in one process apart from `anyhost serve`, as `docs/architecture/decisions/0002-file-watches-run-in-their-own-process.md` says.
 - Each relay socket pings as it opens, as `docs/architecture/decisions/0003-relay-sockets-ping-as-they-open.md` says.
