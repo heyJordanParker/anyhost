@@ -1,6 +1,6 @@
 # Your sessions on every device: the link, the move, and the backup
 
-Board thread th_t2pzmc4hizny. cmod's part: [what you can call in cmod](https://github.com/heyJordanParker/cmod/blob/0066476b/docs/designs/what-you-can-call/design.md).
+Board thread th_t2pzmc4hizny. cmod's part: [what you can call in cmod](https://github.com/heyJordanParker/cmod/blob/db2824ec/docs/designs/what-you-can-call/design.md).
 
 ## Problem
 A relay in Cloudflare decides where sessions run, R2 stores 70 GB, and a daily limit stopped work for 20 hours. Source: #th_t2pzmc4hizny-47iapj.
@@ -153,7 +153,7 @@ cmod owns session actions and copying, so anyhost's nine and `sync.ts` go. In [t
 - through the relay
 + on but not responding: once it responds. Off: from the last backup
 ```
-The move window stays as approved, and no new button opens it.
+The move window stays as approved.
 
 ## Architecture
 | Wait | Only the first row is measured |
