@@ -10,6 +10,7 @@
 - A person can fork a session.
 - A person can add a machine, and remove one.
 - A person can restore a session whose machine is gone.
+- A person can set how long the backup keeps the sessions of a role or an agent. (not built)
 - A person can put tags on a session.
 - A person can pin, archive, settle, snooze, stage, and delete a session for all their machines, with no Cloudflare.
 - A person can define tags, stages, list rules, project names, orders, and preferences for all their machines, with no Cloudflare.
