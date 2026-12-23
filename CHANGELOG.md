@@ -10,6 +10,9 @@ What changed in each version of anyhost, for the people who use it. cmod publish
 ### Changed
 - Each computer backs up the sessions used in its last 7 days as one snapshot, at most every 15 minutes and only when one changed. Before, each session was a snapshot of its own, and each one listed the whole backup in R2 again. The snapshot runs at low priority on one core. The old copies in R2 stay.
 
+### Fixed
+- An install of anyhost keeps what you added after `cmod sessions start --attach` in Herdr's claude command, such as `--agent-type`. Before, each update erased it.
+
 ## [0.31.0] - 2026-12-23
 
 ### Added
