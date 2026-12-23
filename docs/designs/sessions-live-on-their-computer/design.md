@@ -1,6 +1,6 @@
 # Your sessions on every computer: the link, the move, and the backup
 
-Board thread th_t2pzmc4hizny. cmod's part is what anyone can call, and how the Board is stored: [what you can call in cmod](https://github.com/heyJordanParker/cmod/blob/d50974da/docs/designs/what-you-can-call/design.md).
+Board thread th_t2pzmc4hizny. cmod's part is what anyone can call, and how the Board is stored: [what you can call in cmod](https://github.com/heyJordanParker/cmod/blob/9f9fc652/docs/designs/what-you-can-call/design.md).
 
 ## Problem
 A relay in Cloudflare decides where each session runs, R2 stores 70 GB, and a daily limit stopped work for 20 hours. Source: #th_t2pzmc4hizny-47iapj.
@@ -55,9 +55,9 @@ Tailscale, which lists his computers.
 
 **A taken session stops, also with cmod stalled.** `cmod serve` reads its request each minute while a computer is missing. After a minute with no sign of life, the session's own hook reads it before the next prompt or tool call, 5 s at most. A copy that can't reach R2 goes on, and its extra turns become a separate session.
 
-**An inbox belongs to an agent, not to a session.** It lives on one computer, and only that one wakes the agent. It has its own move count.
-- It moves with the agent's last session there. Until then, the moved session reads it over the link.
-- Off a computer that is off, it comes along at once. That computer looks before it wakes an agent.
+**An inbox goes where its agent's main session is.** cmod's record of the agent, on every computer, names both and counts the main session's moves.
+- Moving the main session moves the inbox and raises that count. A branch moves alone.
+- Off a computer that is off, the request in R2 carries the count too. That computer looks before it wakes an agent.
 ### Depends on
 Computers, Backup.
 
@@ -177,7 +177,7 @@ The move window stays as approved in #th_d6ejx74gt74p-35zgpj.
 ## Verification
 - `backup.test.ts`: a deleted session opens again. A lost disk gives back every session, byte for byte but pictures. One past its role's days leaves R2 and stays on disk, and an agent's own line wins.
 - `network.test.ts`: with no relay, two computers search, read, post, and open a picture. A removed one is refused, both ways. An offline row in Herdr opens its session, and turns live.
-- `move.test.ts`: a kill after each step leaves one running copy. Each row of the table holds. With `cmod serve` stalled after a take, the old copy runs no further tool. An inbox moves with the agent's last session only. One post wakes one agent.
+- `move.test.ts`: a kill after each step leaves one running copy. Each row of the table holds. With `cmod serve` stalled after a take, the old copy runs no further tool. An inbox moves with the agent's main session only. One post wakes one agent.
 
 ## Done when
 - `cmod sessions read`, `search`, and `move` take the same arguments for a session here, and on mac-studio, on or off.
