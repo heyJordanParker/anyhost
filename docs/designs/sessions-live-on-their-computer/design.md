@@ -85,7 +85,7 @@ Computers, Backup.
 | the shared data, agents' inboxes, and mods' data | every 15 minutes, when changed | 30 days of versions | 0.04 GB |
 | small pictures of the Board | when posted | as long as the post | 0.9 GB a year |
 
-**Whole means** the conversation, what it held before each compaction, its plan, tasks, saved tool output, and the checkpoints `/rewind` uses. The transcripts of Claude Code's built-in subagents stay out.
+**Whole means** the conversation, what it held before each compaction, its plan, tasks, saved tool output, and the checkpoints `/rewind` uses. Claude Code's built-in subagents stay out.
 
 **A deleted session opens from Deleted, as today.** "My agents stay available forever; real deletion is ONLY for subagents" (Jordan, 12-01), so only deleting a session an agent started takes it out.
 
