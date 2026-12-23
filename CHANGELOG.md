@@ -2,6 +2,14 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.32.2] - 2026-12-23
+
+### Changed
+- anyhost needs cmod 33.9.0 or later.
+
+### Fixed
+- The list and Herdr's sidebar show each agent once. Since cmod 33.9.0, each copy cmod made of an agent, such as one that answers a message while the agent works, counted as an agent of its own.
+
 ## [0.32.1] - 2026-12-23
 
 ### Fixed
