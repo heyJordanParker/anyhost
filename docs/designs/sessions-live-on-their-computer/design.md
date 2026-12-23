@@ -3,7 +3,7 @@
 Board thread th_t2pzmc4hizny. cmod's part is what anyone can call, and how the Board is stored: [what you can call in cmod](https://github.com/heyJordanParker/cmod/blob/37613045/docs/designs/what-you-can-call/design.md).
 
 ## Problem
-Jordan works on three computers. A relay in Cloudflare decides where it runs, R2 stores 70 GB, and a daily limit stopped work for 20 hours on 12-20.
+Jordan works on three computers. A relay in Cloudflare decides where each session runs, R2 stores 70 GB, and a daily limit stopped work for 20 hours on 12-20.
 
 > Our INTERFACES should expose simple actions & primitives. I.e. a "MOVE" action should just MOVE the f*cking session. HOW we move the session is internal.
 > <cite>Jordan, #th_t2pzmc4hizny-47iapj</cite>
@@ -25,11 +25,11 @@ Jordan works on three computers. A relay in Cloudflare decides where it runs, R2
 - anyhost/Machines, anyhost machines, connect, join
 - the relay
 ```
-anyhost gives cmod one link to each computer. Everything uses it.
+anyhost gives cmod one link to each computer.
 - **`add`** lists the computers of his network that run cmod, and links the one he picks.
 - **`remove`** writes a mark in the shared data. Both sides check it on each call, and refuse. Its sessions stay in the backup, so each can still be moved.
 ### Depends on
-Tailscale, which lists his computers and proves whose each one is.
+Tailscale, which lists his computers.
 
 ## Move (cmod's `move`, anyhost's steps under it)
 ### Capabilities
@@ -90,15 +90,15 @@ Computers, Backup.
 
 **Whole means** the conversation, what it held before each compaction, its plan, tasks, saved tool output, and the checkpoints `/rewind` uses. Claude Code's built-in subagents stay out.
 
-**A deleted session opens again.** "My agents stay available forever; real deletion is ONLY for subagents" (Jordan, 12-01), so only deleting a session an agent started takes it out.
+**A deleted session opens again.** "real deletion is ONLY for subagents" (Jordan, 12-01), so only deleting a session an agent started takes it out.
 
-**An agent's session leaves R2 30 days after its last turn, once it is settled or archived.** `keep` changes the days, as `anyhost purge --after` does today. Its files stay on its computer, where today they go too. #th_lfnxpnuxglkf then sets the days by role.
+**An agent's session leaves R2 30 days after its last turn, once it is settled or archived.** `keep` changes the days, as `anyhost purge --after` does today. Its files stay on its computer, where today they go too. #th_lfnxpnuxglkf sets the days by role.
 
-**6.5 to 8.6 GB today, of 10 free,** from samples. This Mac's 53.4 GB of conversations shrink to 9%.
+**6.5 to 8.6 GB today, of 10 free,** from samples.
 
 **Calls: under 9,000 a day, of 33,000 free:** 7,500 for three computers' snapshots, and up to 860 for the times above.
 
-**He decides: may the backup pass the free 10 GB?** R2 holds 70 GB now: 0.90 USD a month, and 1.11 from March 2027, when R2's price rises. The table uses the new price. "Whole" and "way below" the free limits can't both hold for long. With agents' sessions leaving after 30 days:
+**He decides: may the backup pass the free 10 GB?** R2 holds 70 GB now: 0.90 USD a month, and 1.11 from March 2027, when R2's price rises. The table uses that. "Whole" and "way below" the free limits can't both hold for long. With agents' sessions leaving after 30 days:
 
 | Pace of new sessions that stay | Passes 10 GB | In a year |
 | --- | --- | --- |
@@ -112,10 +112,23 @@ December is too high: 40.9 of this Mac's 60.8 GB name no starter, and the agents
 ### Depends on
 R2, restic.
 
+## Settings of the list (anyhost)
+### Capabilities
+None changes.
+### Precedent
+**`git config`**.
+### API changes
+```diff
++ anyhost config    list  get  set  unset     tags, stages, list rules, project names, orders, preferences
+- anyhost organize, project-name, settle --after, doctor
+```
+`computers list` and `backup status` say what `doctor` did. The mod and the apps still run `serve`, `shell`, `shown`, `work`, and `herdr`.
+### Depends on
+`cmod/Database`.
+
 ## Overlaps
 - **Session actions:** cmod owns them. anyhost's own copies of nine go.
-- **Where a session lives:** the computer that runs it, not the relay.
-- **Copying shared data:** cmod's copier. `cli/src/sync.ts` goes once it carries all four kinds.
+- **Copying shared data:** cmod's copier, so `cli/src/sync.ts` goes.
 
 ## UX changes
 ```diff
@@ -138,12 +151,9 @@ R2, restic.
 The move window keeps the lines Jordan approved in #th_d6ejx74gt74p-35zgpj.
 
 ## Architecture
-1. **One Precedent each?** Yes.
-2. **Do they hold?** Yes.
-3. **First principles?** Yes.
-4. **Today's code supports it?** Yes.
+Each Precedent still holds, and today's code supports it.
 
-**How long he waits.** The first row is measured, the others worked out.
+**How long he waits.** Only the first row is measured.
 
 | Wait | Today's sessions |
 | --- | --- |
@@ -161,7 +171,7 @@ The move window keeps the lines Jordan approved in #th_d6ejx74gt74p-35zgpj.
 ## Verification
 - `backup.test.ts`: a deleted session opens again. A lost disk gives back every session, byte for byte but pictures.
 - `network.test.ts`: with no relay, two computers search, read, post, and open a picture. A removed one is refused, both ways.
-- `move.test.ts`: a kill after each step leaves one running copy. Each row of the table is one test. One more stalls `cmod serve` after a take: the old copy runs no further tool. An inbox moves with the agent's last session only. One post wakes one agent.
+- `move.test.ts`: a kill after each step leaves one running copy. Each row of the table is a test. One stalls `cmod serve` after a take: the old copy runs no further tool. An inbox moves with the agent's last session only. One post wakes one agent.
 
 ## Done when
 - `cmod sessions read`, `search`, and `move` take the same arguments for a session here, on mac-studio, and on mac-studio while it is off.
@@ -169,5 +179,4 @@ The move window keeps the lines Jordan approved in #th_d6ejx74gt74p-35zgpj.
 - With mac-studio off, an idle session's last 10 messages show here within 3 s.
 
 ## Revisions
-22. The time a computer writes runs out after 6 minutes.
-21. One price. An agent's session leaves R2 only.
+Every anyhost command has a place.
