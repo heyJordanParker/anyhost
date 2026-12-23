@@ -59,20 +59,24 @@ None change. This one is met again: a session started by another session's proce
 ### Precedent
 As its own files say.
 ### API changes
-None. Inside, one way to find a starter replaces three:
+None. Inside, one search replaces three. cmod serve runs it for every start:
 ```diff
-- cmod sessions start    reads CLAUDE_CODE_SESSION_ID
+- cmod sessions start    reads CLAUDE_CODE_SESSION_ID, and so does cmod task start
 - the cmod plugin        walks up from the new Claude Code, and reads Claude Code's own files and environment
 - cmod serve             walks up from the new process, over the sessions it knows
 + cmod serve             walks up from the process that asks, over the sessions it knows
 ```
-For the start command that is the command's own process. For every other session it is the session's own process, which cmod serve knows from the harness's adapter, with mods on or off. `--parent` still wins.
+Both start commands send their own process id. For every other session it is the session's process, which the harness's adapter names, with mods on or off. `--parent` still wins. The search asks in this order and stops at the first answer:
 
-**When the walk finds nobody,** because tmux or tuistory cut the chain, cmod serve takes the session the adapter says the process carries. The walk always comes first, so there is one answer.
+1. **The processes above it.** A schedule's shell counts as the session that owns the schedule, because cmod serve started that shell and knows whose it is. So the project manager's retro stays under the project manager.
+2. **The session the process carries,** when no person typed the command (`isTypedInto`, which stays in cmod). This is for tmux and tuistory, which cut the chain. For a session the adapter answers it. For a start command cmod reads it from that process, under the variable name the adapter gave when it registered.
+3. **Nobody.** The session is Jordan's.
+
+`isTypedInto` keeps a session Jordan types in a terminal that an agent opened: that terminal carries the agent's session, and the check drops it.
 
 **Why there are three:** each one fixed a single way of starting. The variable served the start command, whose new session is a child of cmod and not of the agent. The walk in the plugin came on 12-07 for a session another program starts, and the same walk came to cmod serve on 12-13. On 12-14 the plugin's walk also learned to read the environment, because tmux and tuistory cut the chain of processes. Nobody asked what all of them need, which is the process that asked.
 
-cmod reads no file and no variable of Claude Code for this any more.
+cmod names no file and no variable of Claude Code for this any more. `cmod task start` goes into `cmod sessions start` in the design of #th_t2pzmc4hizny, and uses this search until then.
 ### Depends on
 cmod-claude-code, for the process of each running session and for the session it carries.
 
@@ -82,12 +86,12 @@ None change.
 ### Precedent
 As its own files say.
 ### API changes
-Its adapter tells cmod two facts about each running Claude Code, mods on or off:
+As its own design in #th_p5liujbfhjvj has them, plus the last line:
 ```diff
-+ its process id
-+ the session its environment carries, only when no person typed the command
++ list: each running Claude Code, mods on or off, with its process
++ list: `carries`, the session whose environment it was started in
++ at registration: the name of the variable that holds the session, for a start command run inside Claude Code
 ```
-The check that a person typed it moves here from cmod's plugin unchanged (`isTypedInto`). It keeps a session Jordan types in a terminal that an agent opened: such a terminal carries the agent's session, and the check drops it. This part is built in #th_p5liujbfhjvj, with the rest of the adapter.
 ### Depends on
 Nothing new.
 
@@ -131,6 +135,7 @@ None that Jordan did not ask for. The tests leave his list and stand under their
 - On this Mac, `anyhost list --json` names no parent for the three project agents.
 
 ## Done when
+- The project manager's next retro stands under the project manager.
 - A test started with every mod off, and one started through tmux, each have the agent as their starter.
 - A session typed in a terminal that an agent opened has its own row.
 - A test started from a script with the variable unset, in another repository, has no row in Herdr or in the browser app.
@@ -142,3 +147,4 @@ None that Jordan did not ask for. The tests leave his list and stand under their
 2. One way to find a starter in cmod, in place of three, and none of it knows Claude Code.
 3. The dates of the three ways.
 4. The cause of the last four rows, the fork's rule, what a carried session proves, and cmod-claude-code's part.
+5. A schedule's start, both start commands, and `isTypedInto` in cmod.
