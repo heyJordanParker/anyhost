@@ -1,6 +1,6 @@
 # Your sessions on every computer: the link, the move, and the backup
 
-Board thread th_t2pzmc4hizny. cmod's part is what anyone can call, and how the Board is stored: [what you can call in cmod](https://github.com/heyJordanParker/cmod/blob/7ee4d818/docs/designs/what-you-can-call/design.md).
+Board thread th_t2pzmc4hizny. cmod's part is what anyone can call, and how the Board is stored: [what you can call in cmod](https://github.com/heyJordanParker/cmod/blob/d50974da/docs/designs/what-you-can-call/design.md).
 
 ## Problem
 A relay in Cloudflare decides where each session runs, R2 stores 70 GB, and a daily limit stopped work for 20 hours. Source: #th_t2pzmc4hizny-47iapj.
