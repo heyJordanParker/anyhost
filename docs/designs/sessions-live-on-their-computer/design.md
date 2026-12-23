@@ -1,6 +1,6 @@
 # Your sessions on every device: the link, the move, and the backup
 
-Board thread th_t2pzmc4hizny. cmod's part: [what you can call in cmod](https://github.com/heyJordanParker/cmod/blob/9c181711/docs/designs/what-you-can-call/design.md).
+Board thread th_t2pzmc4hizny. cmod's part: [what you can call in cmod](https://github.com/heyJordanParker/cmod/blob/0066476b/docs/designs/what-you-can-call/design.md).
 
 ## Problem
 A relay in Cloudflare decides where sessions run, R2 stores 70 GB, and a daily limit stopped work for 20 hours. Source: #th_t2pzmc4hizny-47iapj.
@@ -141,7 +141,7 @@ cmod owns session actions and copying, so anyhost's nine and `sync.ts` go. In [t
 + it says to press Add for each other device
   Open a session of a device that is off, in Herdr
 - the error "Jordans-Mac-Studio is offline"
-+ cmod-herdr-ui draws the backup in its tab, the web app's line, a message box, and **Move here**
++ cmod-herdr-ui draws the backup in its tab, the web app's line, and a message box
 + once it is on, the tab becomes the live session. While he types, it waits for his Enter
   Read or move one
 - up to 1 minute old
@@ -153,7 +153,7 @@ cmod owns session actions and copying, so anyhost's nine and `sync.ts` go. In [t
 - through the relay
 + on but not responding: once it responds. Off: from the last backup
 ```
-The move window stays as approved.
+The move window stays as approved, and no new button opens it.
 
 ## Architecture
 | Wait | Only the first row is measured |
