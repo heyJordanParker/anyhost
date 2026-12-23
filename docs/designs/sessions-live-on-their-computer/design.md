@@ -15,7 +15,7 @@ A relay in Cloudflare decides where each session runs, R2 stores 70 GB, and a da
 + A person can remove a computer.
 ```
 ### Precedent
-**Tailscale**, kept: computers link to each other directly.
+**Tailscale**, kept: direct links.
 ### API changes
 ```diff
 + anyhost computers    add  remove          cmod computers list shows them
@@ -26,7 +26,7 @@ anyhost gives cmod one link to each computer.
 - **`add`** works as today: it lists the Macs and Linux computers of his Tailscale network, or takes an ssh address, and installs herdr-core, cmod, and anyhost there. The new one gets the shared data and the key over the link.
 - **One that ssh can't reach:** he installs anyhost on it, and adds this computer from there. Tailscale vouches for both.
 - **The screens stay:** Machines in the web app and Herdr, `/machines`, and `add_machine`. In place of the invite they show the install command.
-- **`remove`** writes a mark in the shared data. Both sides check it on each call. Its sessions stay in the backup, and can still move.
+- **`remove`** writes a mark in the shared data. Both sides check it on each call. Its sessions stay in the backup.
 ### Depends on
 Tailscale, which lists his computers.
 
@@ -42,7 +42,7 @@ Tailscale, which lists his computers.
 - Deviation: turns the backup lacked become a separate session <- no turn is lost.
 ### API changes
 `cmod sessions move <session> <computer>`. It picks one of these inside:
-1. **The computer answers.** The new one copies the session while it runs. At the turn's end the old one holds new prompts, sends the last rows, and hands over. A failure before that cancels the move.
+1. **The computer answers.** The new one copies the session while it runs. At the turn's end the old one holds new prompts, sends the last rows, and hands over. An earlier failure cancels the move.
 2. **It is off.** The new one leaves a request in R2 and starts from the backup.
 
 **The session carries a count of its moves,** also in R2. The higher count wins, and the other copy ends. The request is one file per computer, written with R2's `If-Match`, so one of two writes wins.
@@ -86,7 +86,7 @@ Computers, Backup.
 | Backed up | When | Kept | Size |
 | --- | --- | --- | --- |
 | sessions used in the last 7 days, whole | every 15 minutes, in one snapshot | the newest version | 2.1 GB |
-| every session, whole, its pictures as WebP | once, when it is 7 days unused | for good, deleted ones too. An agent's: below | 6.2 GB if all were idle today |
+| every session, whole | once, when it is 7 days unused | for good, deleted ones too. An agent's: below | 6.2 GB if all were idle today |
 | sessions only R2 has today | once | for good | 0.2 GB |
 | the shared data, agents' inboxes, and mods' data | every 15 minutes, when changed | 30 days of versions | 0.04 GB |
 | small pictures of the Board | when posted | as long as the post | 0.9 GB a year |
