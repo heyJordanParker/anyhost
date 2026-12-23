@@ -1,7 +1,7 @@
 # Computers ask each other, and R2 is the backup
 
 ## Problem
-Jordan wants local work at local speed, three computers that answer each other directly, and a small backup in R2. Today R2 is the hub: a relay in Cloudflare decides where a session runs, 82 GB is stored, and work stopped for 20 hours on 20 December at its daily limit.
+Jordan wants local speed, three computers that answer each other directly, and a small backup in R2. Today R2 is the hub: a relay in Cloudflare decides where a session runs, R2 stores 82 GB, and work stopped for 20 hours at a daily limit.
 
 > I want a SIMPLE architecture that is wildly extensible.
 > <cite>Jordan, #th_t2pzmc4hizny-3m4jpj</cite>
@@ -23,7 +23,7 @@ Jordan wants local work at local speed, three computers that answer each other d
 + A person can add any computer of their Tailscale network, and remove one.
 ```
 ### Precedent
-**Tailscale**, as it is. It finds computers, proves whose they are, links them directly, and falls back to its own servers. One whose Tailscale is stuck works on, shows as "not reachable", and catches up after. **Today the relay carries its messages. That is lost.**
+**Tailscale**, as it is. It finds computers, proves whose they are, links them directly, and falls back to its own servers. One whose Tailscale is stuck works on, shows as "not reachable", and catches up after. **Its messages, which the relay carries today, are lost.**
 ### API changes
 ```diff
   cmod/Devices
@@ -119,7 +119,7 @@ Network, shared facts, Backup.
 ```diff
 - cmod/Repository
   cmod/Sessions.export
-+   words: true  each prompt and reply, without tool output, pictures and signatures
++   words: true  each row with its id and link: prompts, replies, what a tool was asked
 ```
 | Kept | For | Size in R2 |
 | --- | --- | --- |
@@ -128,26 +128,26 @@ Network, shared facts, Backup.
 | the shared facts, mods' data without caches | old versions 30 days | under 0.5 GB |
 | small pictures | their post's life | 0.9 GB a year |
 
-- **3 GB now, of 10 free**, measured on this Mac.
-- **When:** every 15 minutes, if something changed. Three busy computers make 7,500 Class A calls a day, of 33,000 free.
+- **3 GB now, of 10 free**, measured here.
+- **When:** every 15 minutes, if something changed. Three computers make 7,500 Class A calls a day, 33,000 are free.
 - **Deleting a session** keeps its words <- "My agents stay available forever". `anyhost purge` removes them.
 - **A role sets how long its sessions stay**, with `backup.keep`. Jordan agreed to 30 days for agents, words too, once he approves the roles (#th_fxw7zpeo2in4-gwj). Until #th_lfnxpnuxglkf, none leaves. Who started one decides nothing.
 
-**He decides: words, or whole.** On 20 December he wanted "full history, forever" for his own, and took 0.02 USD a month. On 22 December he asked for "way below" the free limits.
+**He decides: words, or whole.** On 20 December he wanted "full history, forever", on 22 December "way below" the free limits.
 
 | Past 7 days unused, R2 keeps | Now | More a month | Past 10 GB | Cost in a year |
 | --- | --- | --- | --- | --- |
 | **words**, so a lost disk takes tool output and pictures (recommended) | 3 GB | 0.6 GB, or 0.4 once agents' go after 30 days | in 12 months, or 18 | 0 |
 | everything | 10 GB | 2 to 4 GB | at once | 0.40 to 0.90 USD a month, growing |
 
-R2 takes 0.0185 USD per GB a month past 10. Agents' sessions, by recorded parent, are 0.2 GB of the words a month.
+R2 takes 0.0185 USD per GB a month past 10. Agents' sessions are 0.2 GB of the words a month.
 
-Tested: a session cut to its words continued and knew its past.
+The cut empties a row of tool output, pictures, signatures, and any attachment but a prompt typed during a turn (`queued_command`). Tested: a compacted session continued, and output put back by row id gave the original rows.
 ### Depends on
 R2, restic, `cmod/Sessions`.
 
 ## Overlaps
-- Where a session lives: cmod's record, not the relay's claims.
+Where a session lives: cmod's record, not claims.
 
 ## UX changes
 ```diff
@@ -193,6 +193,5 @@ One release each.
 - R2 holds under 4 GB, at under 8,000 Class A calls a day.
 
 ## Revisions
-1. to 8. Work goes to the data, and R2 answers for a home not reachable.
-9. The clock shows a wake.
-13. Sizes.
+1. to 8. Work goes to the data.
+14. The cut keeps each row.
