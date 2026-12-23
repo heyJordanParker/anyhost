@@ -71,9 +71,10 @@ const agentStartingSubagents = async () => {
     if (busyRecord() === '') for await (const { filename } of changes) if (filename !== null && busyRecord() !== '') break
     stop.abort()
     const record = busyRecord()
-    const turn = (status: string, more: object = {}): number => {
+    const turn = async (status: string, more: object = {}): Promise<number> => {
       const at = Date.now()
       writeFileSync(record, JSON.stringify({ ...(JSON.parse(readFileSync(record, 'utf8')) as object), status, statusUpdatedAt: at, ...more }))
+      await hookOn(worker.socket, 'asked', checkout, child)
       return at
     }
     const id = child.slice(0, 8)
@@ -87,7 +88,7 @@ test('an agent that waits past the hold for input an MCP server asked for tells 
   const { laptop, subagent } = await agentStartingSubagents()
   const { turn, note } = await subagent('Book the train')
 
-  const waitingAt = turn('waiting', { waitingFor: 'input needed' })
+  const waitingAt = await turn('waiting', { waitingFor: 'input needed' })
   await workingAgain(laptop.socket)
 
   expect(Date.now() - waitingAt).toBeGreaterThanOrEqual(WAIT_HOLD_MS)
