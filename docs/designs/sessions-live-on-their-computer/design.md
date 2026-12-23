@@ -195,4 +195,4 @@ One release each.
 ## Revisions
 1. to 8. Work goes to the data, and R2 answers for a home not reachable.
 9. The clock shows a wake.
-13. Measured sizes.
+13. Sizes.
