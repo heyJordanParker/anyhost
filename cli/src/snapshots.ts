@@ -12,7 +12,7 @@ const SNAPSHOT_MS = Number(process.env['ANYHOST_SNAPSHOT_MS'] ?? 15 * 60_000)
 const DAY_MS = 86_400_000
 const RESUMABLE_DAYS = 7
 const isTranscriptOf = (session: string, path: string): boolean => path.endsWith(`/${session}.jsonl`)
-const isOfSubagent = (path: string): boolean => path.includes('/subagents/')
+const isReadByResume = (path: string): boolean => !/\/(subagents\/|summarized[/.])/.test(path)
 const isThere = (path: string): Promise<boolean> => access(path).then(() => true, () => false)
 
 export type DatabaseBackup = {
@@ -66,8 +66,8 @@ export function keepSnapshots({ relay, device, db, problems, holders, dataFolder
     const held = holders()
     const since = Date.now() - RESUMABLE_DAYS * DAY_MS
     const used = [...usedAt].filter(([session, at]) => at >= since && (held.get(session) ?? device.id) === device.id).map(([session]) => session)
-    const captured = db.query<{ path: string }, [string]>("select distinct path from files where session in (select value from json_each(?1)) and path not like '%/subagents/%'").all(JSON.stringify(used))
-    const paths = [...new Set([...captured.map(({ path }) => path), ...used.flatMap((session) => [...(heardPaths.get(session) ?? [])])])]
+    const captured = db.query<{ path: string }, [string]>("select distinct path from files where session in (select value from json_each(?1))").all(JSON.stringify(used))
+    const paths = [...new Set([...captured.map(({ path }) => path), ...used.flatMap((session) => [...(heardPaths.get(session) ?? [])])])].filter(isReadByResume)
     const isKept = await Promise.all(paths.map(isThere))
     return paths.filter((_, index) => isKept[index])
   }
@@ -122,8 +122,8 @@ export function keepSnapshots({ relay, device, db, problems, holders, dataFolder
 
   return {
     changed(session, path) {
-      if (isOfSubagent(path)) return
       if (session.includes('@')) return void (changedAt.data = Date.now())
+      if (!isReadByResume(path)) return
       heardPaths.set(session, (heardPaths.get(session) ?? new Set()).add(path))
       if (isTranscriptOf(session, path)) usedAt.set(session, Math.max(statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0, usedAt.get(session) ?? 0))
       if (usedAt.has(session)) changedAt.sessions = Date.now()
