@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.32.4] - 2026-12-23
+
+### Fixed
+- A running agent that cmod names no parent for stands on its own in the list. Before, the list kept the first parent it ever saw.
+- A session deleted before its first upload lists as Deleted. Before, its row stayed as if it were still there.
+
 ## [0.32.3] - 2026-12-23
 
 ### Fixed
