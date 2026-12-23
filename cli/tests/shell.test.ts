@@ -94,33 +94,14 @@ test('a resting subagent leaves the shell and counts on its parent, and a workin
   expect(rows.find(({ id }) => id === 'middle')?.restingChildren).toBe(0)
 })
 
-test("a mail branch folds under the agent it joined as a subagent does, and its row names that agent as its instance and no parent", () => {
-  const source = agent('source', { state: 'working', status: 'working' })
-  const running = agent('running', { instance: 'source', state: 'working', status: 'working' })
-  const ended = agent('ended', { instance: 'source', state: 'settled' })
-
-  const { rows } = shellOf([source, running, ended], new Set())
-
-  expect(idsOf(rows)).toEqual(['running', 'source'])
-  expect(rows.find(({ id }) => id === 'running')).toMatchObject({ instance: 'source', parent: '' })
-  expect(rows.find(({ id }) => id === 'source')?.restingChildren).toBe(0)
-  expect(idsOf(familyOf([source, running, ended], 'source'))).toEqual(['ended', 'running'])
-})
-
-test("the inbox holds only sessions you started: an agent's finished subagents and branches fold into it, and it counts only the subagents cmod lists, never a branch", () => {
+test("the inbox holds only sessions you started: an agent's finished subagents fold into it and count on it, and one that asks stays", () => {
   const agent_ = agent('agent', { pinned: '2026-12-01T00:00:00.000Z' })
   const finished = agent('finished', { parent: 'agent' })
   const asking = agent('asking', { parent: 'agent', status: 'waiting', isAsking: true })
-  const branches = [
-    agent('branch-replied', { instance: 'agent' }),
-    agent('branch-ended', { instance: 'agent', state: 'settled' }),
-    agent('branch-older-cmod', { instance: 'agent', parent: 'agent', state: 'settled' }),
-    agent('branch-working', { instance: 'agent', state: 'working', status: 'working' }),
-  ]
 
-  const { rows } = shellOf([agent_, finished, asking, ...branches], new Set())
+  const { rows } = shellOf([agent_, finished, asking], new Set())
 
-  expect(idsOf(rows)).toEqual(['agent', 'asking', 'branch-working'])
+  expect(idsOf(rows)).toEqual(['agent', 'asking'])
   expect(rows.find(({ id }) => id === 'agent')?.restingChildren).toBe(1)
 })
 

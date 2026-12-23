@@ -159,6 +159,8 @@ const isSameAgent = (a: Agent, b: Agent): boolean => {
   return Object.keys(a).length === keys.length && keys.every((key) => isSameValue(a[key], b[key]))
 }
 
+export const isCopy = ({ instance = '' }: Pick<IndexedSession, 'instance'>): boolean => instance !== ''
+
 export const isSameListing = (a: Listing, b: Listing): boolean => a.generation === b.generation && a.ids === b.ids
 
 export const changesSince = (agents: readonly Agent[], listing: Listing, before: Listing): { readonly agents: Agent[]; readonly removed: string[] } => ({
@@ -178,12 +180,13 @@ export type ListRead = { readonly devices: ReadonlyMap<string, Protocol.Device>;
 
 export function parentsOf(sessions: readonly Pick<IndexedSession, 'id' | 'parent' | 'source' | 'instance'>[]): ReadonlyMap<string, string> {
   const started = new Map(sessions.map(({ id, parent }) => [id, parent]))
+  const above = new Map(sessions.map(({ id, parent, instance = '' }) => [id, parent || instance]))
   const topOf = (id: string): string => {
     const seen = new Set([id])
     let top = id
-    for (let above = started.get(top) ?? ''; above !== '' && !seen.has(above); above = started.get(top) ?? '') {
-      seen.add(above)
-      top = above
+    for (let next = above.get(top) ?? ''; next !== '' && !seen.has(next); next = above.get(top) ?? '') {
+      seen.add(next)
+      top = next
     }
     return top
   }
@@ -309,7 +312,8 @@ export async function agentsOf(
     }
   }
   if (isEveryStale) Object.assign(store, { shared, syncedAt: now })
-  if (store.ids.size !== byId.size || [...byId.keys()].some((id) => !store.ids.has(id))) store.ids = new Set(byId.keys())
+  const ids = listed.flatMap((session) => (isCopy(session) ? [] : [session.id]))
+  if (store.ids.size !== ids.length || ids.some((id) => !store.ids.has(id))) store.ids = new Set(ids)
   let changesAt = ''
   const agents = listed.map((session) => {
     const kept = store.built.get(session.id) as Built

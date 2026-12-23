@@ -2,6 +2,7 @@ import { expect } from 'bun:test'
 import { test } from './test.ts'
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { openDatabase } from '../src/capture.ts'
 import { memoryRelay, until } from './memory.ts'
 import { anyhostOn, cmodServeOf, hookOn, isUploaded, LAPTOP, loggedIn, logOf, machineFor, OTHER_SESSION, postTo, runningOn, script, serveOn, SESSION, watchList, watchMachines, whenUploaded, withCmod, WORKER, workerOn, type ListedAgent, type ListedMachine } from './program.ts'
 
@@ -135,34 +136,47 @@ test("a task keeps the parent cmod names for it once it stops running, so it sta
   expect(parentOf(JSON.parse((await anyhostOn(laptop.env, ['list', '--json'])).out).agents)).toBe(OTHER_SESSION)
 }, 60_000)
 
-test("a mail branch cmod runs as its source's agent lists with that source as its instance and no parent, so the pane folds it under the agent and never pulls it into the agent's tab", async () => {
+const forkFile = (folder: string, session: string, source: string, cwd: string): void =>
+  writeFileSync(join(folder, `${session}.jsonl`), `{"type":"user","cwd":"${cwd}","sessionId":"${session}","forkedFrom":{"sessionId":"${source}","messageUuid":"${crypto.randomUUID()}"},"message":{"role":"user","content":"Answer the review"}}\n`)
+
+test("a session cmod runs as a copy of an agent is on no list, and a fork that is no copy keeps its own row", async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
-  writeFileSync(join(dirname(laptop.transcript), `${OTHER_SESSION}.jsonl`), `{"type":"user","cwd":"${laptop.cwd}","sessionId":"${OTHER_SESSION}","forkedFrom":{"sessionId":"${SESSION}","messageUuid":"${crypto.randomUUID()}"},"message":{"role":"user","content":"Answer the review"}}\n`)
-  await hookOn(laptop.socket, 'started', laptop.cwd, OTHER_SESSION)
-  writeFileSync(join(laptop.folder, 'cmod.instances'), `${OTHER_SESSION} ${SESSION}\n`)
-  await laptop.status('busy')
+  cmodServeOf(laptop).keys.set(OTHER_SESSION, { instance: SESSION })
+  for (const session of [OTHER_SESSION, THIRD_SESSION]) {
+    forkFile(dirname(laptop.transcript), session, SESSION, laptop.cwd)
+    await hookOn(laptop.socket, 'started', laptop.cwd, session)
+  }
 
-  await watchList(laptop.socket, (agents) => agents.some(({ id, instance }) => id === OTHER_SESSION && instance === SESSION))
+  await watchList(laptop.socket, (agents) => agents.some(({ id }) => id === THIRD_SESSION))
 
-  expect((JSON.parse((await anyhostOn(laptop.env, ['list', '--json'])).out) as { agents: ListedAgent[] }).agents.find(({ id }) => id === OTHER_SESSION)).toMatchObject({ instance: SESSION, parent: '' })
+  const idsIn = async (...options: string[]): Promise<string[]> => (JSON.parse((await anyhostOn(laptop.env, ['list', '--json', ...options])).out) as { agents: ListedAgent[] }).agents.map(({ id }) => id).toSorted()
+  expect(await idsIn()).toEqual([SESSION, THIRD_SESSION].toSorted())
+  expect(await idsIn('--brief')).toEqual([SESSION, THIRD_SESSION].toSorted())
 }, 60_000)
 
-test("a mail branch that ended before anyhost saw it run lists under the agent cmod's list names it a branch of, and a fork that is no branch keeps its own row", async () => {
+test("a copy anyhost listed before it reached cmod leaves the list, and a client that follows the list hears it go", async () => {
   const relay = await memoryRelay()
-  const laptop = await runningOn(relay, LAPTOP, {}, ['sleep', '600'], { ANYHOST_BACKUP_MS: '1000' })
-  const transcriptOf = (session: string, fork: string): void =>
-    writeFileSync(join(dirname(laptop.transcript), `${session}.jsonl`), `{"type":"user","cwd":"${laptop.cwd}","sessionId":"${session}","forkedFrom":{"sessionId":"${fork}","messageUuid":"${crypto.randomUUID()}"},"message":{"role":"user","content":"Answer the review"}}\n`)
-  transcriptOf(OTHER_SESSION, SESSION)
-  transcriptOf(THIRD_SESSION, SESSION)
-  for (const session of [OTHER_SESSION, THIRD_SESSION]) await hookOn(laptop.socket, 'started', laptop.cwd, session)
-  writeFileSync(join(laptop.folder, 'cmod.ended'), JSON.stringify([{ id: SESSION, branches: [OTHER_SESSION] }]))
+  const worker = await machineFor(relay, WORKER, { uploadEvery: 0 })
+  cmodServeOf(worker).keys.set(OTHER_SESSION, { instance: SESSION })
+  const db = openDatabase(join(worker.env['XDG_STATE_HOME'] ?? '', 'anyhost'))
+  for (const [id, source] of [[SESSION, ''], [OTHER_SESSION, SESSION], [THIRD_SESSION, SESSION]] as const) {
+    db.query("insert into sessions (id, tool, title, first_prompt, cwd, source, last_activity) values (?, 'claude', 'Ship it', 'Ship it', ?, ?, '2026-12-14T10:00:00.000Z')").run(id, join(worker.env['HOME'] ?? '', 'work'), source)
+  }
+  db.close()
+  await serveOn(withCmod(worker.env))
 
-  await watchList(laptop.socket, (agents) => agents.some(({ id, instance }) => id === OTHER_SESSION && instance === SESSION) && agents.some(({ id }) => id === THIRD_SESSION))
+  const listed = new Set<string>()
+  type Answer = { readonly version: string; readonly since?: string; readonly agents: readonly ListedAgent[]; readonly removed?: readonly string[] }
+  for (let version = ''; !listed.has(THIRD_SESSION) || listed.has(OTHER_SESSION); ) {
+    const answer = (await (await fetch(`http://localhost/agents?after=${version}`, { unix: worker.socket })).json()) as Answer
+    if (answer.since === undefined) listed.clear()
+    for (const { id } of answer.agents) listed.add(id)
+    for (const id of answer.removed ?? []) listed.delete(id)
+    version = answer.version
+  }
 
-  const agents = (JSON.parse((await anyhostOn(laptop.env, ['list', '--json'])).out) as { agents: ListedAgent[] }).agents
-  expect(agents.find(({ id }) => id === OTHER_SESSION)).toMatchObject({ instance: SESSION, parent: '' })
-  expect(agents.find(({ id }) => id === THIRD_SESSION)?.instance).toBeUndefined()
+  expect([...listed].toSorted()).toEqual([SESSION, THIRD_SESSION].toSorted())
 }, 60_000)
 
 const ORCHESTRATOR = { name: 'orchestrator', color: 'yellow' }

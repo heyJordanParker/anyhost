@@ -68,8 +68,8 @@ export async function cmod(args: readonly string[], { stdin, env = process.env, 
 type Listed = ReturnType<CmodInterfaces['cmod/Sessions']['methods']['sessions']>[number]
 type SessionProcess = Awaited<ReturnType<CmodInterfaces['cmod/Sessions']['methods']['open']>>
 type WithRoles = { readonly roles?: readonly Role[] }
-type Listing = Pick<Listed, 'id' | 'release' | 'device' | 'parent' | 'repository' | 'repositoryUrl' | 'root' | 'activity'> & WithRoles & { readonly instance?: string; readonly branches?: readonly string[]; readonly process?: SessionProcess }
-export type Running = Pick<Listing, 'id' | 'release' | 'parent' | 'instance' | 'branches' | 'activity' | 'roles'> & { readonly process: SessionProcess }
+type Listing = Pick<Listed, 'id' | 'release' | 'device' | 'parent' | 'repository' | 'repositoryUrl' | 'root' | 'activity'> & WithRoles & { readonly instance?: string; readonly process?: SessionProcess }
+export type Running = Pick<Listing, 'id' | 'release' | 'parent' | 'activity' | 'roles'> & { readonly process: SessionProcess }
 type WaitCondition = SessionProcess['status'] | 'ended'
 
 export type SessionRead = (session: string) => Promise<Listing | undefined>
@@ -158,7 +158,7 @@ export const callerSession = async (): Promise<string> =>
 
 export const endSession = async (session: string, message = ''): Promise<void> => void (await cmod(['sessions', 'end', session, ...(message === '' ? [] : ['--message', message])], { deadlineMs: Infinity }))
 
-type ListedInCmod = Pick<Listed, 'id' | 'end'> & WithRoles & Pick<Listing, 'branches'>
+type ListedInCmod = Pick<Listed, 'id' | 'end'> & WithRoles
 
 export const listedInCmod = async (device: string, since?: string): Promise<readonly ListedInCmod[]> =>
   JSON.parse(await cmod(['sessions', 'list', '--every-project', '--device', device, ...(since === undefined ? [] : ['--since', since]), '--json'])) as ListedInCmod[]

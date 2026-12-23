@@ -483,7 +483,7 @@ export const postTo = async (socket: string, path: string, body: object): Promis
   const answer = await fetch(`http://localhost${path}`, { unix: socket, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
   return { status: answer.status, body: (await answer.json()) as Record<string, unknown> }
 }
-export type ListedAgent = { readonly id: string; readonly status: string; readonly holder: string; readonly deleted: boolean; readonly parent: string; readonly instance?: string; readonly roles?: readonly { readonly name: string; readonly color: string }[]; readonly pinned: string; readonly board?: boolean }
+export type ListedAgent = { readonly id: string; readonly status: string; readonly holder: string; readonly deleted: boolean; readonly parent: string; readonly roles?: readonly { readonly name: string; readonly color: string }[]; readonly pinned: string; readonly board?: boolean }
 export type ListedMachine = { readonly id: string; readonly connected: boolean }
 type Listing = { readonly agents: readonly ListedAgent[]; readonly machines: readonly ListedMachine[]; readonly version: string }
 async function watchListing(socket: string, isDone: (listed: Listing) => boolean | Promise<boolean>): Promise<void> {
@@ -710,7 +710,7 @@ function startCmodServe(machine: { readonly env: Record<string, string> }, relay
     const isKilledAtTestEnd = child.signalCode !== null
     return isKilledAtTestEnd ? [] : (JSON.parse(listed) as { readonly id: string; readonly process?: unknown }[])
   }
-  const keys = new Map<string, Repository>()
+  const keys = new Map<string, Repository & { readonly instance?: string }>()
   const remembered = new Map<string, Repository>()
   const given = new Set<string>()
   const guarded = new Set<string>()

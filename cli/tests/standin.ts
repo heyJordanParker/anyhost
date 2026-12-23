@@ -27,7 +27,6 @@ type Listed = { readonly id: string; readonly process: { readonly status: string
 function running(faked: string): Listed[] {
   const unowned = new Set(linesOf(join(faked, 'cmod.unowned')))
   const parents = pairsOf(join(faked, 'cmod.parents'))
-  const instances = [...pairsOf(join(faked, 'cmod.instances'))]
   const runners = pairsOf(join(faked, 'cmod.runners'))
   const roles = pairsOf(join(faked, 'cmod.roles'))
   const terminals = join(faked, 'terminals')
@@ -43,13 +42,11 @@ function running(faked: string): Listed[] {
     const since = new Date(record.statusUpdatedAt ?? statSync(path).mtimeMs).toISOString()
     const parent = parents.get(id)
     const runner = runners.get(id) ?? terminalOfPid.get(pid)
-    const branches = instances.filter(([, instance]) => instance === id).map(([branch]) => branch)
     return [
       {
         id,
         device: { id: process.env['ANYHOST_DEVICE_ID'] },
         ...(parent === undefined ? {} : { parent }),
-        ...(branches.length === 0 ? {} : { branches }),
         roles: JSON.parse(roles.get(id) ?? '[]'),
         ...(record.activity === undefined ? {} : { activity: record.activity }),
         release: { idleAfterMs: 86400000 },
