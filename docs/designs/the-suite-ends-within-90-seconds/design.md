@@ -36,7 +36,7 @@ None.
 1. **One Precedent?** Yes, Bun's test runner.
 2. **Does it still hold?** Yes.
 3. **First principles?** The tests mostly wait, so the tests of one file can wait together.
-4. **Does today's Architecture support it?** Yes. 24 files run this way already.
+4. **Does today's Architecture support it?** Yes. 20 files run this way already.
 
 More tests at once was the other choice, and it is dropped. With 8 processes of 8 tests the slowest machine took 94 s, and with 4 of 12 it took 102 s and two tests failed.
 
