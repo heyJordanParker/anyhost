@@ -4,6 +4,7 @@ description: |
   releases, builds each thread itself, and judges the result.
 roles: [orchestrator, architect]
 color: blue
+icon: link
 model: opus
 effort: medium
 recall: project
