@@ -66,7 +66,7 @@ Whoever owns data hands the backup its name, its files, and until when to keep t
 
 - He writes nothing. The Board stays forever, and a session 30 days after its last turn.
 - One line changes that for a role or an agent.
-- He gives up a session's backup after those days, his own too. Its files stay on its computer. When that computer is off or lost, he can't open the session from another one, where R2 still holds it today.
+- He gives up a session's backup within a week after those days, his own too. Its files stay on its computer. When that computer is off or lost, he can't open the session from another one, where R2 still holds it today.
 - Of the sessions from before the change, those that ran as `cto` or with no agent stay, 5,000 of 5,547. Some hold plans that are on no Board, the rest are tests and agents' work, and nothing on record tells which. The ones of builders and other named agents leave after 30 days. A line he writes, or a delete, reaches all of them.
 
 ## UX
@@ -91,13 +91,13 @@ He opens `~/.agents/roles/builder.md` and writes `backup: none`. Within a day no
 
 **The boundary:** an owner knows what its data is and how long it matters. The backup knows files, days, and R2.
 
-- **Until** is a date, or none. The owner works it out, so the backup counts nothing. When a file changes or goes, its older version stays 30 days, as today, so a mistake can be undone.
+- **Until** is a date, or none. The owner works it out, so the backup counts nothing. The newest version stays until then, and an older one 7 days, for every owner alike. So one snapshot holds everything, with one rule to forget.
 - **What the one app takes over:** the one call, the line, and every snapshot in R2, because restic reads them from any language. The code around restic is about 400 lines of TypeScript, and is written again in PHP#.
 - **What changes there:** who owns the data. A sessions part that knows OpenCode hands over other files.
 - **Pictures** inside a session's conversation are part of it, 11% of its size, and stay, because a backup holds no partial data. The Board's full pictures stay out, as he decided.
 - **What stays out:** copies of code, which git holds, and Claude Code's built-in subagents.
 - **The line** is a number of days as `90d`, `forever`, or `none`. [policy.md](policy.md) holds two roles, a wrong value, and an agent whose file is gone.
-- **The snapshots** are in [snapshots.md](snapshots.md).
+- **What the call means in each case** is in [snapshots.md](snapshots.md).
 
 ### What this does not touch
 
@@ -105,7 +105,7 @@ The move, the network, and the old copies a move reads belong to the design of t
 
 ### Cost
 
-The backup itself is about 15 GB and 4,500 paid calls a day, 14% of the free million a month. R2 as a whole goes from 92 GB to about 26, and to about 15 with the one app. [cost.md](cost.md) holds each number with its source.
+The backup itself is at most 15 GB. It makes one snapshot where three kinds are made today, so at most 3,500 paid calls a day, 11% of the free million a month. R2 as a whole goes from 92 GB to about 26, and to about 15 with the one app. [cost.md](cost.md) holds each number with its source.
 
 ### The five questions
 
@@ -159,10 +159,11 @@ Designs: [the-board-is-in-the-backup](../the-board-is-in-the-backup/design.md) i
 
 ## Plan
 
-1. **The one call,** with the databases, the mods' data, and every session whole.
-2. **The line** in roles and agents.
-3. **50 sessions read back,** and he gets the list of what leaves R2.
-4. **After his yes,** the copies of idle sessions leave.
+1. **The 508 sessions that only R2 has** are placed on the Mac Studio.
+2. **The one call,** with the databases, the mods' data, and every session whole.
+3. **The line** in roles and agents.
+4. **50 sessions read back,** and he gets the list of what leaves R2.
+5. **After his yes,** the copies of idle sessions leave.
 
 ## Verification
 
@@ -171,7 +172,8 @@ Designs: [the-board-is-in-the-backup](../the-board-is-in-the-backup/design.md) i
 - A new owner's files are in the next snapshot, with no change in the backup's code.
 - A session idle for 8 days restores byte for byte, and moves from a computer that is off.
 - A mod's data unchanged for 40 days is still in the newest snapshot.
-- `backup: 90d` leaves on day 91, `none` never goes in, and `forever` stays.
+- `backup: 90d` is in the snapshot of day 90 and in none after day 97, `none` never goes in, and `forever` stays.
+- A file an owner still names and that is gone holds back the cleanup, and doctor names it.
 - The agent's line wins over its role's. A wrong value deletes nothing, and `anyhost doctor` names it.
 - One snapshot makes at most 4 lists and 5 puts.
 
@@ -183,6 +185,7 @@ Designs: [the-board-is-in-the-backup](../the-board-is-in-the-backup/design.md) i
 
 ## Revisions
 
+- 9: the call has one meaning for every owner, so one snapshot and one rule take the place of three. The sort of old sessions is out of every file.
 - 8: when the days start, what of it is written again in PHP#, pictures, old builders' sessions leave, and a move between this and the one app.
 - 7: shaped again. The backup knows no kind of data, the line is one word, and the move's store is left to the one app. Refused in 6: it tuned what the one app removes.
 - 1 to 6: retention on top of both stores.
