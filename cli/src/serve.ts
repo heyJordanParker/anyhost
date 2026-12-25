@@ -758,7 +758,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     const hourAgo = new Date(Date.now() - 3_600_000).toISOString()
     const listed = await listedInCmod(device.id, isEveryListed ? '1h' : undefined)
     isEveryListed = true
-    if (listed.map(({ id, roles }) => recordRoles(capture.db, id, roles)).some(Boolean)) sessionsChanged()
+    if (listed.map(({ id, roles, parent }) => [recordRoles(capture.db, id, roles), parent !== undefined && recordParent(capture.db, id, parent)].some(Boolean)).some(Boolean)) sessionsChanged()
     for (const { id, end } of listed) {
       if (end?.reason !== 'quit' || end.at < hourAgo || (archived[id]?.at ?? '') >= end.at) continue
       await unlabelShellsOf(id)
