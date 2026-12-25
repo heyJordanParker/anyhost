@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.33.1] - 2026-12-25
+
+### Fixed
+- A session you just started moves to another machine on the first try. In its first 15 minutes it stayed where it was, and anyhost said "Kept here" though nobody had kept it.
+- A deleted session's pane closes in the Herdr app.
+
 ## [0.33.0] - 2026-12-25
 
 ### Added
