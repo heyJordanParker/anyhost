@@ -2,6 +2,13 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.32.6] - 2026-12-25
+
+### Fixed
+- The backup holds the whole Board again: every post, edit, and task, and the data of every other cmod database. Since cmod moved the Board into its database on 2026-12-20, none of it reached your backup.
+- A new machine that starts while no other one runs gets the Board from the backup.
+- A new machine shows your project names without a wait of a minute.
+
 ## [0.32.5] - 2026-12-23
 
 ### Fixed
