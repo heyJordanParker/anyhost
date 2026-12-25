@@ -83,6 +83,8 @@ UX.md: none until he has answered.
   R2: the backup, read when a computer is off
 ```
 
+[map.html](map.html) draws the systems, a session's states, a move, and a computer's network.
+
 An app calls the node beside it. That node answers itself, calls the node that holds the session directly, or reads the backup when that computer is off.
 
 **Who writes what**
@@ -201,3 +203,4 @@ Jordan decides whether the backup may hold the newest code.
 ## Revisions
 
 - 1: the first design.
+- 2: the drawings, and the line that keeps an agent on the folder's branch, tried.
