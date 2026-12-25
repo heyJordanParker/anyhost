@@ -1,0 +1,99 @@
+# Capabilities of `sessions`
+
+Every line of today moves here unchanged.
+
+## From cmod
+
+- A person can find, search, and read every session.
+- A person can start a session in any folder, on any computer.
+- A person can start a session from another one's conversation.
+- A person can have every agent of a session run on the profile that session runs on.
+- A person can set once, in a role, what every agent with that role does.
+- A person can give an agent several roles, and it gets what each of them sets.
+- A person can change in an agent's own file what its roles set.
+- A person can see which value in a role or an agent file has the wrong type.
+- A person can see which roles and agents a session in a folder runs with.
+- A person can send a session a message.
+- A person can send a message that enters its session once, also when the session restarts, crashes, or ends. (not built)
+- A person can stop a session's turn, end the session, restart it, and delete it.
+- A person can restart a session and still have one of it.
+- A person can keep reading a session that has finished its work.
+- A person can move a session to another computer.
+- A person can change a session's title, model, effort, agent, color, and tags.
+- A person can shorten a session's conversation.
+- A person can keep a session on screen in a terminal.
+- A person can keep a session open in any tab until they close it. (not built)
+- A person can read why a session ended.
+- A person can see that a session waits at a question, also one that asks before its first turn.
+- A person can see which session started another.
+- A person can turn a subagent into a session of its own.
+- A person can read what a session cost and did.
+- A person can see what work cost by Board task, agent, project, commit, or day.
+- An agent can do all of this too.
+- An agent can see which session it runs in.
+- An agent can hand a task to a new session, and hears its answer.
+- An agent can wait for a session, and follow what happens in it.
+- An agent can hear when a session it started goes idle or needs something.
+- An agent can answer the question that stops a session it started.
+- An agent can use a tool, a screen, or the terminal of another session.
+- An agent can reload a session's plugins and Skills.
+- An agent can script sessions in TypeScript.
+- An agent on another computer of the person can read and drive the sessions here.
+- An app can keep a copy of a session, and bring it back.
+- An app can keep its own facts on a session.
+
+## From anyhost
+
+- A person can list every session of all their machines, with its roles.
+- A person can see whether a session works, waits for them, or is done.
+- A person can see what a working session does right now.
+- A person can see which agent started a session.
+- A person can see which session a fork came from.
+- A person can see which sessions they have not read since their last turn.
+- A person can read a session on any of their machines.
+- A person can message a session on any of their machines.
+- A person can answer a session's permission prompt on any of their machines.
+- A person can put a session to sleep.
+- A person can restart a session.
+- A person can start a session on any of their machines.
+- A person can pick the agent a new session runs as.
+- A person can continue a session on any of their machines.
+- A person can continue a session with the code it was working on.
+- A person can show any session in the Herdr app.
+- A person can open a session of another machine without moving it. (not built)
+- A person can move a session to another machine.
+- A person can stop a move and keep the session where it is.
+- A person can keep the turn they typed into a session that another machine took over.
+- A person can fork a session from any of its messages.
+- A person can pin a session for all their machines.
+- A person can archive a session for all their machines.
+- A person can settle a session for all their machines.
+- A person can set after how many idle days a session settles.
+- A person can snooze a session for all their machines.
+- A person can mark a session read or unread for all their machines.
+- A person can put a session in a stage for all their machines.
+- A person can define the stages.
+- A person can put tags on a session.
+- A person can define tags, each with a name and a color.
+- A person can define rules for where a session lists, how it opens, and whether it notifies them.
+- A person can name a project for all their machines.
+- A person can order their projects, pins, and worktrees for all their machines.
+- A person can keep the preferences of their session list on all their machines.
+- A person can see a thread they settled or archived in T3 Code settled or archived here.
+- A person can delete a session for all their machines.
+- A person can bring back a session they deleted.
+- A person can set after how many days a finished subagent's history is deleted.
+- A person can see which subagents' histories are deleted next.
+- An agent can list the agents of every machine, and the ones it started.
+- An agent can start an agent on any machine, with its task, title, model, and effort.
+- An agent can message an agent on any machine.
+- An agent can read an agent's screen or its messages on any machine.
+- An agent can answer another agent's permission prompt.
+- An agent can hear that an agent it started waits for an answer.
+- An agent can put an agent to sleep, and restart it.
+- An agent can show an agent on the person's screen.
+- An agent can open an agent on its own machine.
+- An agent can move an agent to another machine.
+- An agent can fork an agent onto a new task.
+- An agent can archive, settle, snooze, and delete an agent.
+- An agent can list, add, and remove machines.
