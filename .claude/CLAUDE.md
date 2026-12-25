@@ -4,6 +4,7 @@ anyhost keeps every Claude Code session of every machine the Architect works on 
 
 @../Module.md
 @../Capabilities.md
+@../UX.md
 @../Precedent.md
 
 # Facts
