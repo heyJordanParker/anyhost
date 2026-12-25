@@ -1,16 +1,23 @@
-# What is in restic
+# How the backup keeps what an owner names
 
 Part of [the design](design.md).
 
-| Snapshot, per device | Taken | Leaves |
+**`keeps(name, files, until)` has one meaning:** the newest version of these files stays in R2 until that date, or for good with no date. An older version stays 7 days.
+
+- **One snapshot** on each computer, every 15 minutes when something changed, of every file an owner names. restic skips what did not change.
+- **One rule to forget:** a snapshot goes after 7 days. Of the last day one an hour stays, and one a day before that.
+- **An owner stops naming its files at the date.** So they leave R2 within 7 days after it, and a person can undo a mistake until then.
+- **A file that an owner still names and that is gone from the disk** holds back the cleanup, and `anyhost doctor` names the file. So the backup never loses what only it has left.
+- **A computer forgets only its own snapshots.** Those of a lost computer stay until a person removes that computer.
+
+## What each owner names
+
+| Owner | Files | Until |
 | --- | --- | --- |
-| `sessions`: used in the last 7 days | every 15 minutes, when one changed | as today |
-| `backup=<days>d`: such sessions used since the one before | once a day | after that many days |
-| `backup=forever`: every such session on the device, those from before the change included | once a day | after 30 days, when 30 newer ones hold the same |
-| `only-in-r2`: 508 sessions whose files no device has | once, from their journals, one snapshot per policy | once he deletes one, or writes a line that sends it away |
-| the mods' data | as today | as today |
-| cmod's databases, the Board among them | every 15 minutes, by [its own design](../the-board-is-in-the-backup/design.md) | the log holds every entry, so none leaves |
+| cmod's databases | the log of each, which holds every entry it ever had | no date |
+| a mod | its data folder | no date, while the mod is installed |
+| the sessions | a conversation, its plan, tasks, tool output, checkpoints, and what was before a compaction | its last turn plus the days of its line |
 
-A device forgets only its own snapshots, so those of a lost device stay. When a `forever` session's files are gone and nobody deleted or moved it, nothing is forgotten and `anyhost doctor` names it.
+The databases' logs keep the Board's older entries, because an edit or a delete is an entry of its own.
 
-A session is whole in each: its conversation, its plan, tasks, tool output, checkpoints, and what was before a compaction, which today's snapshot leaves out. Claude Code's built-in subagents stay out.
+**508 sessions stand only in R2,** 0.39 GB, because their computers are gone. Before the change they are placed on the Mac Studio, as `anyhost resume` places one, and are sessions like any other from then on.
