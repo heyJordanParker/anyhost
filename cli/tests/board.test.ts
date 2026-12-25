@@ -8,6 +8,7 @@ import { boardReadOn, cmodServeOf, isUploaded, LAPTOP, logOf, machineFor, OTHER_
 const THREADS = { threads: [{ message: { id: `${LAPTOP.id}-1`, text: 'Who books Porto?' }, replies: 0, last: null }], cursor: 'e30', older: null }
 const THREAD = { message: { id: `${SESSION}-1`, text: 'Wake when the fare drops' }, replies: [], cursor: 'e30' }
 const TASKS = { tasks: [{ id: `${LAPTOP.id}-2`, text: 'Book the train' }], cursor: null }
+const APP = { account: 'app+anyhost' }
 const storeOf = (line: string): string => line.split(' ')[line.split(' ').indexOf('--store') + 1] ?? ''
 
 test("cmod/Board reads the Board of a machine that is off from its journals in R2, its own threads and those of each session it holds, through cmod board --store with each query whole, and drops the copy once the machine is back", async () => {
@@ -38,15 +39,15 @@ test("cmod/Board reads the Board of a machine that is off from its journals in R
   const reconnect = relay.disconnect(LAPTOP.id)
   await cmod.once(() => toldOf() === 1)
 
-  const threads = await cmod.call('cmod/Board', 'threads', OTHER_SESSION, { channel: 'trips', label: { topic: 'porto' }, limit: 5 })
+  const threads = await cmod.call('cmod/Board', 'threads', { account: `person+${OTHER_SESSION}` }, { channel: 'trips', label: { topic: 'porto' }, limit: 5 })
   writeFileSync(join(seen, 'read.json'), JSON.stringify(THREAD))
-  const thread = await cmod.call('cmod/Board', 'thread', null, `${SESSION}-1`, {})
-  const latest = await cmod.call('cmod/Board', 'tasksList', null, { latest: true })
-  const tasks = await cmod.call('cmod/Board', 'tasksList', null, { state: 'open', cursor: 'p1' })
+  const thread = await cmod.call('cmod/Board', 'thread', { account: 'person', by: 'press' }, `${SESSION}-1`, {})
+  const latest = await cmod.call('cmod/Board', 'tasksList', APP, { latest: true })
+  const tasks = await cmod.call('cmod/Board', 'tasksList', APP, { state: 'open', cursor: 'p1' })
   const [readThreads = '', readThread = '', readLatest = '', readTasks = ''] = logOf(seen, 'argv.log')
   reconnect()
   await cmod.once(() => toldOf() === 2)
-  const back = await cmod.call('cmod/Board', 'threads', null, {})
+  const back = await cmod.call('cmod/Board', 'threads', APP, {})
 
   expect(threads).toEqual({ threads: THREADS.threads, cursor: '', older: null })
   expect(thread).toEqual(THREAD)
@@ -58,7 +59,7 @@ test("cmod/Board reads the Board of a machine that is off from its journals in R
     `board tasks list --cli-input-json {"latest":true} --store ${storeOf(readThreads)} --device ${LAPTOP.id} --json`,
     `board tasks list --cli-input-json {"state":"open","cursor":"p1"} --store ${storeOf(readThreads)} --device ${LAPTOP.id} --json`,
   ])
-  expect(logOf(seen, 'as.log')).toEqual([OTHER_SESSION, 'person', 'person', 'person'])
+  expect(logOf(seen, 'as.log')).toEqual([OTHER_SESSION, APP.account, APP.account, APP.account])
   for (const [path, text] of Object.entries(board)) expect(readFileSync(join(seen, 'store-1', path), 'utf8')).toBe(text)
   expect(back).toEqual({ threads: [], cursor: '', older: null })
   expect(existsSync(storeOf(readThreads))).toBe(false)
