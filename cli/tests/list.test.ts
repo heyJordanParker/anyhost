@@ -240,6 +240,28 @@ test("a sleeping session lists the roles cmod answers as anyhost starts, and new
   expect(wholeReads() - before).toBe(2)
 }, 60_000)
 
+test("a session an agent started lists under that agent when anyhost never heard it run, and still does once cmod lists it with none", async () => {
+  const relay = await memoryRelay()
+  const env = { ANYHOST_BACKUP_MS: '1000', ANYHOST_RESYNC_MS: '100' }
+  const laptop = await runningOn(relay, LAPTOP, {}, ['sleep', '600'], env)
+  const cmodLists = (session: object): void => writeFileSync(join(laptop.folder, 'cmod.asleep'), JSON.stringify([{ id: OTHER_SESSION, ...session }]))
+  const lists = async (parent: string): Promise<void> => await watchList(laptop.socket, (agents) => agents.some((agent) => agent.id === OTHER_SESSION && agent.parent === parent))
+  writeFileSync(join(dirname(laptop.transcript), `${OTHER_SESSION}.jsonl`), `{"type":"user","cwd":"${laptop.cwd}","sessionId":"${OTHER_SESSION}","message":{"role":"user","content":"Reply with ok"}}\n`)
+  await hookOn(laptop.socket, 'started', laptop.cwd, OTHER_SESSION)
+  await lists('')
+  laptop.child.kill()
+  await laptop.child.exited
+
+  cmodLists({ parent: SESSION })
+  await serveOn({ ...laptop.env, ...env })
+  await lists(SESSION)
+  cmodLists({ roles: [asCmodSays(ORCHESTRATOR)] })
+  await postTo(laptop.socket, '/roles/changed', {})
+  await watchList(laptop.socket, (agents) => agents.some(({ id, roles = [] }) => id === OTHER_SESSION && roles.length === 1))
+
+  await lists(SESSION)
+}, 60_000)
+
 test("a change Claude Code reports, a new session, a /rename and a /cd alike, reaches a list read that waits for it at once, long before the next upload", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP, { uploadEvery: 3600 })
