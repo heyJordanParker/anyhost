@@ -19,11 +19,15 @@ One line in a role or an agent.
 12-22:
 > Do this carefully. We store way too much in R2.
 
-About 52 of 92 GB leave, after a read-back and his yes to the list.
+About 66 of 92 GB leave, after a read-back and his yes to the list.
+
+> 43 gigs is still absurd. 99% of he sessions are on my machine and they don’t take that much space here. Something is wildly off and you’re half assing your checks
+
+Not fully met here. About 26 GB stay: 15 in restic, and 11 in the old store, which a move still reads. Those 11 leave with the move. What was off is that three sessions hold 13.1 GB, half of it repeated copies of php-sharp's built programs.
 
 > eveyrthing should stay way below the daily limits AND free limits of R2.
 
-Paid calls fall from about 40,000 to about 17,000 a day.
+Not fully met here. Paid calls fall from about 40,000 a day to between 16,500 and 19,000. With constructor that is 62 to 69% of the free million. About 11,800 a day are the old store's, and leave with the move.
 
 ## Related requests
 
@@ -71,14 +75,14 @@ Every session goes into restic whole, for as long as its role or agent says. The
 
 - He writes one line in a role or an agent, and the backup follows it.
 - He gives up the backup of agents' work 30 days after its last turn. Its files stay on their device.
-- He makes no key. Reading, moving, and opening a session work as today, but for one unused for a day, whose device is off, it took 7 to 14 seconds on this busy Mac, and not 0.3 to 2.5. About 3 are the calls, and up to 4.4 opening restic's key.
+- He makes no key. Moving and opening a session work as today. Reading one unused for a day, whose device is off, takes 0.6 to 0.7 seconds on the Mac Studio, where the old store takes 0.3 to 1.0. On dev-nbg-1 it takes 1.3 to 3.1, and not 0.5 to 1.6.
 - A session he deletes in his list keeps its files, so he can bring it back as today. One whose files were deleted leaves R2 30 days later, not never.
 
 ## UX
 
 He opens `~/.agents/roles/orchestrator.md` and writes `backup: { keep: forever }` at its top. Within a day the backup follows it.
 
-He did not ask for that slower read, nor that a sorted old session shows its new agent in his lists. No UX.md changes.
+He did not ask that a sorted old session shows its new agent in his lists. No UX.md changes.
 
 ## Architecture
 
@@ -90,6 +94,7 @@ He did not ask for that slower read, nor that a sorted old session shows its new
     snapshots.ts   decides what goes into a snapshot, and which one leaves
 +                  one a day for each policy
     backup.ts      runs restic, through the relay
++                  keeps restic's config and key in memory, as they never change
 + policy.ts        a session's policy, from its agent and roles
 ```
 
@@ -99,17 +104,7 @@ He did not ask for that slower read, nor that a sorted old session shows its new
 
 ### What is in restic
 
-| Snapshot, per device | Taken | Leaves |
-| --- | --- | --- |
-| `sessions`: used in the last 7 days | every 15 minutes, when one changed | as today |
-| `keep=forever`: every such session on the device | once a day | after 30 days, when 30 newer ones hold the same |
-| `keep=30d`: such sessions used since the one before | once a day | after 30 days |
-| `only-in-r2`: 508 sessions whose files no device has | once, from their journals | never |
-| the mods' data and the database | as today | as today |
-
-A device forgets only its own snapshots, so those of a lost device stay. When a `forever` session's files are gone and nobody deleted or moved it, nothing is forgotten and `anyhost doctor` names it.
-
-A session is whole in each: its conversation, its plan, tasks, tool output, checkpoints, and what was before a compaction, which today's snapshot leaves out. Claude Code's built-in subagents stay out.
+Each session is whole: its conversation, plan, tasks, tool output, checkpoints, and what was before a compaction. Claude Code's built-in subagents stay out. Each device takes `sessions` every 15 minutes as today, and one snapshot a day for each policy, tagged `keep=forever` or `keep=30d`. The 508 sessions whose files no device has go in once and never leave. [snapshots.md](snapshots.md) says when each one is taken and forgotten.
 
 ### The policy
 
@@ -131,22 +126,11 @@ Agents and test scripts ran as `cto`, so 4,042 of the 5,547 old sessions get the
 
 ### What leaves the old store
 
-A session's journal and chunks go once it is unused for a day and a snapshot newer than its last use holds it. So do 3.4 GB of batches of the Codex sessions dropped on 12-21, and 5,522 restic snapshots of single sessions from 12-22, which nothing forgets.
-
-`restore` in `resume.ts` places the snapshot's files when a session has no journal, with the same path rewriting. A session used again uploads its journal anew.
-
-R2 can't undo a delete. So none runs before each session has its snapshot, 50 random ones read back equal, and he said yes to the list.
+A session's old copy goes once it is unused for a day and a newer snapshot holds it. Five sessions are always in use, so theirs go once and begin anew. None goes before each session has its snapshot, 50 random ones read back equal, and he said yes to the list. [old-store.md](old-store.md) holds each step.
 
 ### Cost
 
-Each number and its source is in [cost.md](cost.md).
-
-| | Today | After |
-| --- | --- | --- |
-| R2, all three devices | 92.0 GB | about 40: 22 old store, 16 to 18 restic |
-| Paid calls a day | 39,887 | 17,000 to 19,500 |
-| Paid calls a month, with constructor's 124,000 | over 1,000,000 | 634,000 to 709,000 |
-| The relay's requests a day, of 100,000 | 39,300 | fewer, plus 700 once to fill restic |
+R2 goes from 92.0 GB to about 26, and paid calls from 39,887 a day to between 16,500 and 19,000. [cost.md](cost.md) holds each number with its source, and how long a read takes.
 
 `rewriteNext` goes, a session is sealed at most once an hour, the 6 MB list of a device's sessions is written once a minute, and no snapshot is per session.
 
@@ -218,18 +202,20 @@ Designs: [sessions-live-on-their-computer, revision 50](https://github.com/heyJo
 - A `30d` one leaves restic on day 31 and stays on the disk. A `forever` one stays.
 - An agent's own line wins. An agent whose file is gone loses no session.
 - A session with no snapshot keeps its journal, and one used again uploads it.
-- With 600 snapshots kept, one snapshot makes at most 5 lists and 5 puts.
+- With 600 snapshots kept, one snapshot makes at most 4 lists and 5 puts.
 - A session busy for 3 hours is sealed at most 3 times.
 
 ## Done when
 
 - 50 random idle sessions from restic equal their files by `sha256`.
 - Every key under `journals/` and `chunks/` is of a session used in the last day, or of a mod's data.
-- The bucket holds under 45 GB.
-- Cloudflare counts under 700,000 paid calls for anyhost in 30 days.
+- The bucket holds under 30 GB.
+- Cloudflare counts under 700,000 paid calls in 30 days for the whole account, constructor included.
+- On the Mac Studio, 6 idle sessions of this Mac each read from restic in under 1 second.
 
 ## Revisions
 
+- 4: what his 43 GB words still wait for, the three big sessions, restic's size by part, and a read timed on the computers that would do it, with restic's key kept in memory. Refused in 3: the sizes and the slower read.
 - 3: the measured time of the slower read.
 - 2: what leaves and what stays in R2, each source of paid calls, and the relay's limit. One snapshot a day per policy. Refused in 1: none of the three was shown.
 - 1: the backup of revision 50, built without the move, the list, or the relay.
