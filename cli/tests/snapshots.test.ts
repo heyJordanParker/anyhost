@@ -256,3 +256,17 @@ test('a new machine that is alone gets the whole Board another machine backed up
   expect([there.get('board', 'e/1'), there.get('board', 'e/2')]).toEqual([here.get('board', 'e/1'), here.get('board', 'e/2')])
   expect(there.names()).not.toContain('mod:dent')
 }, 120_000)
+
+test('the logs come back from a folder whose path holds a hidden folder, as every real one does', async () => {
+  const relay = await memoryRelay()
+  const host = await backupOn(relay, HOST)
+  const laptop = await backupOn(relay, LAPTOP)
+  const logs = join(host.folder, '.local', 'state', 'databases')
+  mkdirSync(join(logs, 'board'), { recursive: true })
+  writeFileSync(join(logs, 'board', '1.jsonl'), '{}\n')
+  await host.backup.snapshotFiles('databases', [logs])
+
+  const [restored = ''] = await laptop.backup.restoreFiles('databases', HOST.id, temporaryFolder(), [])
+
+  expect(readFileSync(join(restored, 'board', '1.jsonl'), 'utf8')).toBe('{}\n')
+}, 60_000)
