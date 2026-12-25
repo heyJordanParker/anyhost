@@ -63,7 +63,7 @@ Counted on this Mac from 12-24's objects and database, and by restic against a c
 | --- | --- | --- | --- |
 | Rewrites of old journals, 1,596 | 6,400 lists, 1,700 puts | 0 | `rewriteNext` goes. It began on 12-19 and 12-20 with new rules, before the snapshots |
 | Seals, 4,024 | 8,000 lists, 4,000 puts | 3,100 and 1,600 | at most one an hour for a session, not one per 10 quiet minutes |
-| Snapshots, about 500 | 5,300 lists, 2,500 puts | 2,000 lists, 2,500 puts | each lists 1 page of snapshots, not 6, and no keys |
+| Snapshots, about 500 | 5,300 lists, 2,500 puts | at most 1,540 lists, 1,920 puts | one kind and not three, so at most 384 a day, each with 4 lists and 5 puts |
 | Chunks and pictures | 2,100 puts | 2,100 | |
 | Batches, and the 6 MB list of sessions | the other 7,100 puts | about 5,000 | the list is written once a minute, not 8 times |
 | Not traced | 2,700 lists | 0 to 2,700 | |
