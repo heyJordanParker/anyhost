@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.32.8] - 2026-12-25
+
+### Fixed
+- A session that an agent started stands under that agent. Short tests lost their starter, and stood in your sidebar as if you had started them.
+
 ## [0.32.7] - 2026-12-25
 
 ### Fixed
