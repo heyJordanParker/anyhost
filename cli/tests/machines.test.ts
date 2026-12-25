@@ -4,7 +4,7 @@ import { realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Machine } from '../../types/index.d.ts'
 import { memoryRelay } from './memory.ts'
-import { cmodServeOf, LAPTOP, logOf, machineFor, runningOn, runsOn, serveOn, SESSION, stepsOf, tripOn, withCmod, WORKER, workerOn } from './program.ts'
+import { cmodServeOf, copiesOn, LAPTOP, logOf, machineFor, runningOn, runsOn, serveOn, SESSION, stepsOf, tripOn, withCmod, WORKER, workerOn } from './program.ts'
 
 function machinesOn(machine: { readonly env: Record<string, string> }) {
   const cmod = cmodServeOf(machine)
@@ -81,6 +81,28 @@ test('anyhost/Machines starts a session on another machine in its clone of the s
   expect((await relay.claims()).get(run?.session ?? '')).toBe(WORKER.id)
   expect(realpathSync(run?.cwd ?? '')).toBe(realpathSync(join(worker.env['HOME'] ?? '', 'trip', 'plans')))
   expect(logOf(worker.folder, 'cmod.log').filter((line) => line.startsWith('sessions start'))).toEqual([`sessions start Book the train --agent-type planner --cwd ${run?.cwd} --id ${run?.session}`])
+}, 60_000)
+
+test('anyhost/Machines starts one session for one id, asked twice at once and again once that session sleeps, and answers it each time', async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP)
+  const here = machinesOn(laptop)
+  await serveOn(withCmod(laptop.env))
+  await here.cmod.provides('anyhost/Machines')
+  await here.cmod.listen('anyhost/Machines', 'Change')
+  const worker = await workerOn(relay)
+  await here.reaching([LAPTOP.name, WORKER.name])
+  const plans = join(tripOn(laptop), 'plans')
+  const start = () => here.call('start', WORKER.id, plans, 'Book the train', { id: SESSION })
+
+  const atOnce = await Promise.all([start(), start()])
+  Bun.spawnSync([join(worker.env['XDG_DATA_HOME'] ?? '', 'cmod', 'programs', 'cmod'), 'sessions', 'release', SESSION], { env: worker.env })
+  const asleep = await start()
+
+  expect([...atOnce, asleep]).toEqual(Array.from({ length: 3 }, () => ({ session: SESSION, machine: WORKER.name })))
+  expect(runsOn(worker.folder).map(({ session }) => session)).toEqual([SESSION])
+  expect(copiesOn(worker.folder).map(({ isRunning }) => isRunning)).toEqual([false])
+  expect((await relay.claims()).get(SESSION)).toBe(WORKER.id)
 }, 60_000)
 
 test('anyhost/Machines moves a session to another machine once its turn ends, and answers where the move stands', async () => {

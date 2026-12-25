@@ -401,6 +401,9 @@ async function takeSession(capture: Capture, session: string, here: MoveHere): P
 
 export async function startNew(capture: Capture, machine: string, cwd: string, prompt: string, here: MoveHere, task?: Task, session: string = crypto.randomUUID()): Promise<string> {
   const { relay, device, holders } = capture
+  await holders.current()
+  const { device: holder, spec: placing } = holders.placementOf(session)
+  if (holder !== '' && placing === undefined) return session
   if (machine === '' || machine === device.name) return await startIn(capture, cwd, prompt, task, session)
   const target = await otherMachine(relay, device, machine, 'Run claude here.')
   if (!target.connected) throw new Error(`${machine} is offline, so no session starts there.`)
