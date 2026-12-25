@@ -43,3 +43,4 @@ It answers 100,000 requests a day, and used 39,300 on 12-24. A WebSocket message
 - **The fill:** about 700, once.
 - **Each day:** fewer than today. About 20,000 paid calls less cross it, and so do most of the 6 MB uploads.
 - **Not again as on 12-22:** this Mac then took 5,392 snapshots, one per session. No snapshot is per session now.
+- **Its database rows,** the limit of 12-20 and 12-21: restic's puts, gets, lists, and deletes name no session, so the Pool reads and writes no row for them. Fewer seals and no rewrites read fewer.
