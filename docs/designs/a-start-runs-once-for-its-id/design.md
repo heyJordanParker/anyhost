@@ -185,7 +185,7 @@ One call of `anyhost/Machines` changes:
 ```
 ### Depends on
 - cmod 33.9.0 or later: `cmod/Database`, whose documents hold the marks, and `cmod/Sessions`, which runs the sessions
-- [the relay](relay/protocol.ts): reaches a machine with no direct link, and fronts R2
+- the relay, `relay/protocol.ts`: reaches a machine with no direct link, and fronts R2
 
 ## Related work
 Decisions: none
@@ -206,4 +206,5 @@ none. The web app keeps the id until it has the answer. cmod decides a repeated 
 - `start` called again with one `id` answers the same session, and one session runs. `bun test --cwd cli ./tests/machines.test.ts` shows it.
 
 ## Revisions
+2. The relay is named by its file.
 1. The first design.
