@@ -2,6 +2,13 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.33.2] - 2026-12-25
+
+### Fixed
+- A session you just started moves to another machine once its first turn ends. In 0.33.1 it still stayed where it was, and anyhost said "Kept here" though nobody had kept it. Both machines need cmod 36.0.1.
+- A move that the other machine calls off says why.
+- An agent that reads the Board of a machine that is off reads it as itself, and a read that names nobody no longer counts as yours.
+
 ## [0.33.1] - 2026-12-25
 
 ### Fixed
