@@ -180,9 +180,11 @@ test('Restart of a session that runs in a tab of its own, as an older anyhost st
   await serveOn(laptop.env)
   await hookOn(laptop.socket, 'started', cwd)
 
+  const killed = [coreEvent('labels', 't0', { labels: { 'anyhost.session': SESSION } }), coreEvent('finished', 't0', { exit_code: null, finished_ms: Date.now(), reason: 'killed', signal: 1 })]
+  writeFileSync(join(laptop.folder, 'cmod.killed'), killed.map((event) => `${JSON.stringify(event)}\n`).join(''))
   const restarted = await postTo(laptop.socket, '/agents/tell', { session: SESSION, restart: true })
   await copy.exited
-  coreSays(laptop.folder, coreEvent('labels', 't0', { labels: { 'anyhost.session': SESSION } }), coreEvent('finished', 't0', { exit_code: null, finished_ms: Date.now(), reason: 'killed', signal: 1 }), coreEvent('finished', 't2', { exit_code: null, finished_ms: Date.now(), reason: 'killed', signal: 1 }))
+  coreSays(laptop.folder, coreEvent('finished', 't2', { exit_code: null, finished_ms: Date.now(), reason: 'killed', signal: 1 }))
   await watchList(laptop.socket, async () => (await sharedIn(relay)).archived?.[OTHER_SESSION]?.archived === true)
   await watchList(laptop.socket, () => logOf(laptop.folder, 'cmod.log').includes(`sessions open ${SESSION}`))
 
