@@ -45,6 +45,12 @@ const REPOSITORY = 'repositories/'
 const osOf = (os: string): 'darwin' | 'linux' => (os === 'linux' ? 'linux' : 'darwin')
 const archOf = (arch: string): 'arm64' | 'x64' => (arch === 'x64' ? 'x64' : 'arm64')
 type OffBoard = { readonly machine: string; readonly sessions: readonly string[]; readonly store: string; readonly files: number }
+type BoardCaller = { readonly account: string } | string | null
+const AGENT = 'person+'
+function callerEnv(as: BoardCaller): { readonly CLAUDE_CODE_SESSION_ID: string; readonly CMOD_AS: string } {
+  const account = typeof as === 'string' ? `${AGENT}${as}` : as?.account
+  return { CLAUDE_CODE_SESSION_ID: account?.startsWith(AGENT) === true ? account.slice(AGENT.length) : '', CMOD_AS: 'app+anyhost' }
+}
 export const WATCHER = `
 const { join, sep } = require('node:path')
 const { watch, writeFileSync } = require('node:fs')
@@ -2089,20 +2095,20 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         )
         return boards.filter(({ files }) => files > 0)
       }
-      const boardRead = async <Page,>({ machine, store }: OffBoard, as: string | null, args: readonly string[], query: object): Promise<Page> =>
-        JSON.parse(await cmod(['board', ...args, '--cli-input-json', JSON.stringify(query), '--store', store, '--device', machine, '--json'], { env: { ...process.env, CLAUDE_CODE_SESSION_ID: as ?? '' } })) as Page
+      const boardRead = async <Page,>({ machine, store }: OffBoard, as: BoardCaller, args: readonly string[], query: object): Promise<Page> =>
+        JSON.parse(await cmod(['board', ...args, '--cli-input-json', JSON.stringify(query), '--store', store, '--device', machine, '--json'], { env: { ...process.env, ...callerEnv(as) } })) as Page
       provide('cmod/Board', {
-        thread: async (as, id, range = {}) => {
+        thread: async (as: BoardCaller, id, range = {}) => {
           const holder = id.slice(0, id.lastIndexOf('-'))
           const board = (await boardsOff()).find(({ machine, sessions }) => machine === holder || sessions.includes(holder))
           if (board === undefined) throw new NotHeld(id, 'thread')
           return await boardRead<BoardThread>(board, as, ['read', id], range)
         },
-        threads: async (as, query = {}) => {
+        threads: async (as: BoardCaller, query = {}) => {
           const pages = await Promise.all((await boardsOff()).map((board) => boardRead<BoardThreads>(board, as, ['read'], query)))
           return { threads: pages.flatMap((page) => page.threads), cursor: '', older: pages.find((page) => page.older !== null)?.older ?? null }
         },
-        tasksList: async (as, query = {}) => {
+        tasksList: async (as: BoardCaller, query = {}) => {
           const pages = await Promise.all((await boardsOff()).map((board) => boardRead<BoardTasks>(board, as, ['tasks', 'list'], query)))
           return { tasks: pages.flatMap((page) => page.tasks), cursor: null }
         },

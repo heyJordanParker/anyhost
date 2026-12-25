@@ -613,7 +613,7 @@ export const boardReadOn = (machine: { readonly env: Record<string, string> }, a
   const seen = temporaryFolder()
   for (const [command, answer] of Object.entries(answers)) writeFileSync(join(seen, `${command}.json`), JSON.stringify(answer))
   const cmod = join(machine.env['XDG_DATA_HOME'] ?? '', 'cmod', 'programs', 'cmod')
-  const read = `echo "$*" >> '${seen}/argv.log'; echo "\${CLAUDE_CODE_SESSION_ID:-person}" >> '${seen}/as.log'; command="$2"; read=$(wc -l < '${seen}/argv.log' | tr -d ' '); while [ $# -gt 0 ]; do [ "$1" = --store ] && cp -R "$2" '${seen}/store-'"$read"; shift; done; cat '${seen}/'"$command.json"`
+  const read = `echo "$*" >> '${seen}/argv.log'; echo "\${CLAUDE_CODE_SESSION_ID:-\${CMOD_AS:-nobody}}" >> '${seen}/as.log'; command="$2"; read=$(wc -l < '${seen}/argv.log' | tr -d ' '); while [ $# -gt 0 ]; do [ "$1" = --store ] && cp -R "$2" '${seen}/store-'"$read"; shift; done; cat '${seen}/'"$command.json"`
   writeFileSync(cmod, readFileSync(cmod, 'utf8').replace(UNKNOWN_CMOD_COMMAND, `"board "*) ${read} ;;\n  ${UNKNOWN_CMOD_COMMAND}`))
   return seen
 }
