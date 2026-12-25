@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.33.0] - 2026-12-25
+
+### Added
+- `start` of `anyhost/Machines` takes an `id`. A mod whose start got no answer calls it again with the same `id` and gets the same session, so the other machine never runs two.
+
 ## [0.32.8] - 2026-12-25
 
 ### Fixed
