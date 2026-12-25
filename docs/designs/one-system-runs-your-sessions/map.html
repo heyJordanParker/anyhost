@@ -1,0 +1,190 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light dark;--radius:0.675rem}
+*{box-sizing:border-box}
+body{margin:0;font:0.875rem/1.5 ui-sans-serif,system-ui,-apple-system,sans-serif;background:var(--background);color:var(--foreground);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+.page{display:grid;gap:1rem;padding:1rem;max-width:64rem;margin:0 auto}
+.tabs{display:flex;flex-wrap:wrap;gap:0.25rem;padding:0.25rem;background:var(--muted);border-radius:calc(var(--radius) + 0.25rem);justify-self:start}
+.tab{border:0;background:transparent;padding:0.375rem 0.75rem;border-radius:var(--radius);color:var(--muted-foreground)}
+.tab:hover{color:var(--foreground)}
+.tab[aria-selected="true"]{background:var(--background);color:var(--foreground);box-shadow:0 0 0 1px var(--border)}
+.crumbs{display:flex;flex-wrap:wrap;gap:0.25rem;align-items:center}
+.crumbs:empty,.chips:empty,#side:empty{display:none}
+.crumb{border:0;background:transparent;padding:0.25rem 0.5rem;border-radius:var(--radius);color:var(--muted-foreground)}
+button.crumb:hover{background:var(--muted);color:var(--foreground)}
+.crumb[aria-current="true"]{color:var(--foreground);font-weight:600}
+.lead{margin:0;max-width:62ch;text-wrap:pretty}
+.split{display:grid;gap:1rem;align-items:start}
+.split[data-side="true"]{grid-template-columns:minmax(0,1fr) 17rem}
+.canvas{overflow-x:auto;border-radius:calc(var(--radius) + 0.25rem);background:var(--card);box-shadow:0 0 0 1px var(--border);padding:0.75rem}
+svg{display:block;width:100%;max-width:46rem;min-width:35rem;height:auto;margin:0 auto}
+.node{width:100%;height:100%;display:grid;align-content:center;gap:0.125rem;padding:0.375rem 0.625rem;border-radius:var(--radius);background:var(--background);border:1px solid var(--border);text-align:center;font-size:13px;line-height:1.35}
+.node b{font-weight:600}
+.node span{color:var(--muted-foreground);font-size:12px}
+.node--main{background:color-mix(in oklch,var(--chart-1) 14%,var(--background));border-color:color-mix(in oklch,var(--chart-1) 60%,transparent)}
+.node--outside{border-style:dashed;border-color:var(--muted-foreground);background:transparent}
+.node--top{align-content:start;padding-top:1rem}
+.node--note{border:0;background:var(--muted);font-size:12px;padding:0.25rem 0.5rem}
+.node .node__open{color:var(--foreground);text-decoration:underline;text-underline-offset:3px;font-size:12px}
+button.node:hover{border-color:var(--foreground)}
+button.node[aria-pressed="true"]{border:2px solid var(--foreground)}
+.edge{fill:none;stroke:var(--muted-foreground);stroke-width:1.25}
+.life{stroke:var(--border);stroke-width:1.5;stroke-dasharray:4 4}
+.lab{display:grid;height:100%;align-content:center;font-size:12px;line-height:1.3;color:var(--foreground);text-align:center}
+.lab--l{text-align:start}.lab--r{text-align:end}
+.region{fill:color-mix(in oklch,var(--chart-1) 5%,transparent);stroke:color-mix(in oklch,var(--chart-1) 45%,transparent);stroke-dasharray:4 4}
+.region-label{font-size:12px;font-weight:600;fill:var(--foreground)}
+.panel{display:grid;gap:0.5rem;padding:1rem;border-radius:calc(var(--radius) + 0.25rem);background:var(--card);box-shadow:0 0 0 1px var(--border);text-wrap:pretty}
+.panel h2{margin:0;font-size:1.125rem;font-weight:600}
+.panel p{margin:0}
+.panel h3{margin:0.5rem 0 0;font-size:0.875rem;font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:0.375rem}
+.chip{border:1px solid var(--border);padding:0.375rem 0.75rem;border-radius:999px;background:var(--secondary);color:var(--secondary-foreground)}
+.chip[aria-pressed="true"]{background:var(--primary);color:var(--primary-foreground)}
+ul{margin:0;padding-inline-start:1.125rem;display:grid;gap:0.375rem}
+li::marker{color:var(--muted-foreground)}
+@media (max-width:52rem){.split[data-side="true"]{grid-template-columns:minmax(0,1fr)}}
+.canvas{scrollbar-width:thin}
+</style>
+<div class="page">
+<div class="tabs" role="tablist" id="tabs"></div>
+<nav class="crumbs" id="crumbs"></nav>
+<p class="lead" id="lead"></p>
+<div class="chips" id="pick"></div>
+<div class="split" id="split"><div id="main"></div><div id="side"></div></div>
+</div>
+<script>
+const LINES={"records": {"Find and read": ["A person can find, search, and read every session.", "A person can keep reading a session that has finished its work.", "A person can read why a session ended.", "A person can see which session started another.", "A person can read what a session cost and did.", "A person can see what work cost by Board task, agent, project, commit, or day.", "An agent can do all of this too.", "An agent can see which session it runs in.", "An agent can script sessions in TypeScript.", "An app can keep a copy of a session, and bring it back.", "An app can keep its own facts on a session.", "A person can see which agent started a session.", "A person can see which session a fork came from.", "A person can read a session on any of their machines.", "An agent can read an agent's screen or its messages on any machine."], "Start and stop": ["A person can start a session in any folder, on any computer.", "A person can start a session from another one's conversation.", "A person can stop a session's turn, end the session, restart it, and delete it.", "A person can restart a session and still have one of it.", "A person can turn a subagent into a session of its own.", "A person can put a session to sleep.", "A person can restart a session.", "A person can start a session on any of their machines.", "A person can pick the agent a new session runs as.", "A person can continue a session on any of their machines.", "A person can fork a session from any of its messages.", "An agent can start an agent on any machine, with its task, title, model, and effort.", "An agent can put an agent to sleep, and restart it.", "An agent can fork an agent onto a new task.", "A mod author can start a session on a machine, and move one."]}, "harness": {"Its agent and process": ["A person can have every agent of a session run on the profile that session runs on.", "A person can set once, in a role, what every agent with that role does.", "A person can give an agent several roles, and it gets what each of them sets.", "A person can change in an agent's own file what its roles set.", "A person can see which value in a role or an agent file has the wrong type.", "A person can see which roles and agents a session in a folder runs with.", "A person can change a session's title, model, effort, agent, color, and tags.", "A person can shorten a session's conversation.", "A person can keep a session on screen in a terminal.", "A person can keep a session open in any tab until they close it. (not built)", "An agent can use a tool, a screen, or the terminal of another session.", "An agent can reload a session's plugins and Skills.", "A person can list every session of all their machines, with its roles.", "A person can show any session in the Herdr app.", "An agent can show an agent on the person's screen.", "An agent can open an agent on its own machine.", "A person can start Claude Code from the Herdr app as a session anyhost lists."]}, "messages": {"Message and answer": ["A person can send a session a message.", "A person can send a message that enters its session once, also when the session restarts, crashes, or ends. (not built)", "An agent can hand a task to a new session, and hears its answer.", "An agent can answer the question that stops a session it started.", "A person can message a session on any of their machines.", "A person can answer a session's permission prompt on any of their machines.", "An agent can message an agent on any machine.", "An agent can answer another agent's permission prompt."]}, "takeovers": {"Move and take over": ["A person can move a session to another computer.", "A person can open a session of another machine without moving it. (not built)", "A person can move a session to another machine.", "A person can stop a move and keep the session where it is.", "A person can keep the turn they typed into a session that another machine took over.", "An agent can move an agent to another machine."]}, "list": {"Follow the list": ["A person can see that a session waits at a question, also one that asks before its first turn.", "An agent can wait for a session, and follow what happens in it.", "An agent can hear when a session it started goes idle or needs something.", "A person can see whether a session works, waits for them, or is done.", "A person can see what a working session does right now.", "A person can see which sessions they have not read since their last turn.", "An agent can list the agents of every machine, and the ones it started.", "An agent can hear that an agent it started waits for an answer.", "A mod author can follow the person's session list as it changes."]}, "calls": {"Computers": ["An agent on another computer of the person can read and drive the sessions here.", "An agent can list, add, and remove machines.", "A person can list their machines, and see which are connected.", "A person can add a machine.", "A person can invite a machine that SSH does not reach.", "A person can remove a machine.", "A person can set the folder a missing repository is cloned into.", "A person can read the Board of any of their machines.", "A person can check what is wrong with anyhost on a machine, and how to fix it.", "A mod author can keep small values that every machine of the person has.", "A mod author can keep a database that every machine of the person has.", "A mod author can list, add, invite, and remove the person's machines, and hear when they change."]}, "code": {"Its code": ["A person can continue a session with the code it was working on."]}, "marks": {"Order your list": ["A person can pin a session for all their machines.", "A person can archive a session for all their machines.", "A person can settle a session for all their machines.", "A person can set after how many idle days a session settles.", "A person can snooze a session for all their machines.", "A person can mark a session read or unread for all their machines.", "A person can put a session in a stage for all their machines.", "A person can define the stages.", "A person can put tags on a session.", "A person can define tags, each with a name and a color.", "A person can define rules for where a session lists, how it opens, and whether it notifies them.", "A person can name a project for all their machines.", "A person can order their projects, pins, and worktrees for all their machines.", "A person can keep the preferences of their session list on all their machines.", "A person can see a thread they settled or archived in T3 Code settled or archived here.", "A person can delete a session for all their machines.", "A person can bring back a session they deleted.", "A person can set after how many days a finished subagent's history is deleted.", "A person can see which subagents' histories are deleted next.", "An agent can archive, settle, snooze, and delete an agent.", "A mod author can archive a session, and hear when one is archived."]}, "backup": {"Backup": ["A person can restore a session whose machine is gone.", "A person can restore a mod's data whose machine is gone.", "A person can restore the Board when every machine that held it is gone.", "A person can set how often their sessions are backed up.", "A person can set how long the backup keeps the sessions of a role or an agent. (not built)", "A person can keep the backup in their own Cloudflare account.", "A mod author can keep files in the person's backup."]}};
+LINES.places={"One line for each session":["the session","the computer that holds it","how often it has moved"],...LINES.places};
+const $=id=>document.getElementById(id);
+let n=0;
+// nodes: id,x,y,w,h,name,sub,cls,open|sel. edges: pts, label, lx,ly,lw,lh, al, both
+function draw([W,H],{nodes=[],edges=[],regions=[],lifes=[]}){const m="m"+(++n);
+ const fo=(x,y,w,h,html)=>`<foreignObject x="${x}" y="${y}" width="${w}" height="${h}">${html}</foreignObject>`;
+ const X='xmlns="http://www.w3.org/1999/xhtml"';
+ let s=`<svg viewBox="0 0 ${W} ${H}"><defs><marker id="${m}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--muted-foreground)"/></marker></defs>`;
+ for(const r of regions)s+=`<rect class="region" x="${r[0]}" y="${r[1]}" width="${r[2]}" height="${r[3]}" rx="14"/><text class="region-label" x="${r[0]+14}" y="${r[1]+22}">${r[4]}</text>`;
+ for(const l of lifes)s+=`<path class="life" d="M${l[0]} ${l[1]}V${l[2]}"/>`;
+ for(const e of edges){s+=`<path class="edge" d="${e.d}" marker-end="url(#${m})"${e.both?` marker-start="url(#${m})"`:""}/>`;
+  if(e.t)s+=fo(...e.at,`<div ${X} class="lab lab--${e.al||"c"}">${e.t}</div>`)}
+ for(const b of nodes){const t=b.open||b.sel?"button":"div";
+  s+=fo(b.x,b.y,b.w,b.h,`<${t} ${X} class="node node--${b.cls||"plain"}"${b.open?` data-open="${b.open}"`:""}${b.sel?` data-sel="${b.sel}" aria-pressed="${b.on?"true":"false"}"`:""}>${b.name?`<b>${b.name}</b>`:""}${b.sub?`<span>${b.sub}</span>`:""}${b.open?`<span class="node__open">Look inside</span>`:""}</${t}>`)}
+ return `<div class="canvas">${s}</svg></div>`}
+
+// 1. the architecture
+const L={
+top:{name:"Sessions and computers",lead:"Each computer runs its own sessions. One server knows them all. Computers call each other directly.",vb:[640,530],
+ nodes:[{x:20,y:16,w:230,h:66,name:"The app you use",sub:"Claude Code, Herdr, the web app"},
+ {x:390,y:6,w:230,h:106,name:"crew server",sub:"knows every session, and decides who takes over from a computer that is off",cls:"main",open:"server"},
+ {x:20,y:200,w:230,h:120,name:"crew node on the MacBook",sub:"runs the MacBook's sessions, also when crew server is down",cls:"main",open:"node"},
+ {x:390,y:200,w:230,h:120,name:"crew node on the Mac Studio",sub:"the same program. One runs on each computer",cls:"main",open:"node"},
+ {x:205,y:440,w:230,h:70,name:"R2",sub:"only the backup",cls:"outside"}],
+ edges:[{d:"M135 84V197",t:"asks the node<br>on its own computer",at:[142,112,135,54],al:"l"},
+ {d:"M505 114V197",both:1,t:"who holds a session,<br>your pins and tags",at:[512,130,124,50],al:"l"},
+ {d:"M388 92L253 214",both:1,t:"the same",at:[326,152,60,22],al:"l"},
+ {d:"M253 262H387",both:1,t:"read, message,<br>move, directly",at:[262,268,118,40]},
+ {d:"M135 322V474H202",t:"backs up<br>every 5 minutes",at:[24,370,106,40],al:"r"},
+ {d:"M438 474H505V323",t:"restores from it when<br>a computer is off",at:[512,370,128,40],al:"l"}]},
+server:{name:"crew server",lead:"It runs once, on dev-nbg-1, which is always on. Press a part to see what it does and what you can do with it.",vb:[640,390],regions:[[20,16,600,240,"crew server"]],
+ nodes:[{x:40,y:54,w:260,h:76,name:"The list",sub:"one row for each session of every computer",open:"list"},
+ {x:340,y:54,w:260,h:76,name:"Marks",sub:"what you decide about a session",open:"marks"},
+ {x:40,y:160,w:260,h:76,name:"Places",sub:"which computer holds each session",open:"places"},
+ {x:340,y:160,w:260,h:76,name:"Takeovers",sub:"moves a session off a computer that is off",open:"takeovers"},
+ {x:190,y:320,w:260,h:60,name:"crew node",sub:"on each computer",cls:"main",open:"node"}],
+ edges:[{d:"M338 198H303",},{d:"M250 318V239",t:"each session's row,<br>and each finished move",at:[96,262,148,46],al:"r"},{d:"M390 239V318",t:"your marks, and<br>who holds each session",at:[398,262,160,46],al:"l"}]},
+node:{name:"crew node",lead:"The same program runs on every computer. Press a part to see what it does and what you can do with it.",vb:[640,600],regions:[[20,96,600,370,"crew node"]],
+ nodes:[{x:40,y:10,w:250,h:52,name:"The app you use",cls:"outside"},{x:350,y:10,w:250,h:52,name:"crew node on another computer",cls:"outside"},
+ {x:40,y:134,w:560,h:64,name:"Calls",sub:"answers itself, or calls the node that holds the session",open:"calls"},
+ {x:40,y:246,w:260,h:76,name:"Records",sub:"each session's state, title, and conversation",open:"records"},
+ {x:340,y:246,w:260,h:76,name:"Messages",sub:"each one enters its session once",open:"messages"},
+ {x:40,y:370,w:170,h:76,name:"Harness adapter",sub:"one for each harness",open:"harness"},
+ {x:235,y:370,w:170,h:76,name:"Code",sub:"what the agent has not pushed",open:"code"},
+ {x:430,y:370,w:170,h:76,name:"Backup",sub:"every 5 minutes",open:"backup"},
+ {x:40,y:530,w:170,h:56,name:"Claude Code",sub:"and OpenCode next",cls:"outside"},{x:235,y:530,w:170,h:56,name:"Your folders",sub:"git",cls:"outside"},{x:430,y:530,w:170,h:56,name:"R2",cls:"outside"}],
+ edges:[{d:"M165 64V131"},{d:"M475 131V64",both:1,t:"directly",at:[482,68,80,24],al:"l"},
+ {d:"M170 200V243",t:"open, move, read",at:[178,206,120,30],al:"l"},{d:"M470 200V243",t:"send, answer",at:[478,206,100,30],al:"l"},
+ {d:"M125 324V367",t:"start, stop",at:[132,330,80,30],al:"l"},{d:"M338 284H303"},
+ {d:"M125 448V527",t:"runs it",at:[132,474,60,30],al:"l"},{d:"M320 448V527",both:1,t:"reads, clones",at:[327,474,84,30],al:"l"},{d:"M407 408H427"},{d:"M515 448V527",both:1,t:"stores, restores",at:[522,474,100,30],al:"l"}]}};
+const P={
+list:["The list","server","It holds one row for each session: its title, its state, and its computer. So every place shows the same list, also for a computer that is off."],
+marks:["Marks","server","Pinned, archived, settled, snoozed, read, stage, tags, and deleted. A mark you set while crew server is down waits on your computer, and the later one wins."],
+places:["Places","server","One line says which computer holds a session, and counts its moves. The higher count always wins, so an old copy can never take a session back."],
+takeovers:["Takeovers","server","When a computer has not answered for 2 minutes and you ask for its session, crew server gives it to the other computer. It never does that by itself, because a sleeping MacBook looks like a dead one."],
+calls:["Calls","node","Every action is one call, the same for an app, a command, and an agent. The node answers it itself, calls the computer that holds the session, or reads the backup when that computer is off."],
+records:["Records","node","The computer that holds a session is the only one that writes what the session does. So two parts never disagree about it."],
+messages:["Messages","node","A message waits until the conversation itself holds it. A crash or a restart in between neither loses it nor sends it twice."],
+harness:["Harness adapter","node","The only part that knows Claude Code. OpenCode gets its own, and nothing else changes."],
+code:["Code","node","After a move, the agent has its commits and edits in a git ref beside the folder. It brings its own into the folder, and leaves what other sessions wrote."],
+backup:["Backup","node","restic stores the newest version of each session and its code in R2. It is read only when a computer is off or lost."]};
+let path=["top"],grp=0;
+function arch(){const k=path[path.length-1];
+ $("crumbs").innerHTML=path.map((p,i)=>`${i?"›":""}<button class="crumb" data-i="${i}" aria-current="${i===path.length-1}">${(L[p]||{}).name||P[p][0]}</button>`).join("");
+ $("crumbs").querySelectorAll("button").forEach(b=>b.onclick=()=>{path=path.slice(0,+b.dataset.i+1);grp=0;arch()});
+ side(false);
+ if(L[k]){$("lead").textContent=L[k].lead;$("main").innerHTML=draw(L[k].vb,L[k])}
+ else{$("lead").textContent=P[k][2];
+  const g=Object.entries(LINES[k]||{});
+  $("main").innerHTML=g.length?`<div class="panel"><div class="chips">${g.length>1?g.map(([t],i)=>`<button class="chip" data-g="${i}" aria-pressed="${i===grp}">${t}</button>`).join(""):`<h2>${g[0][0]}</h2>`}</div><ul>${g[grp][1].map(l=>`<li>${l}</li>`).join("")}</ul></div>`:"";
+  $("main").querySelectorAll("[data-g]").forEach(b=>b.onclick=()=>{grp=+b.dataset.g;arch()})}
+ $("main").querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>{const o=b.dataset.open;grp=0;path=L[o]?["top",o]:[...path,o];arch()})}
+function side(on){$("split").dataset.side=on;$("side").innerHTML="";$("pick").innerHTML=""}
+function panel(t,p,groups=[]){$("side").innerHTML=`<div class="panel"><h2>${t}</h2><p>${p}</p>${groups.map(([h,l])=>`<h3>${h}</h3><ul>${l.map(x=>`<li>${x}</li>`).join("")}</ul>`).join("")}</div>`}
+
+// 2. the states of a session
+const S={
+created:["Starting","The session's start is written down before its process begins, so a crash here loses nothing.",[["What you can do",["send it a message, which waits for its first turn"]]]],
+running:["Running","Its process lives. It is ready, it works, or it waits for you.",[["What you can do",["everything, on any computer","end or restart it, once its turn is done"]]]],
+restarting:["Restarting","The old process ends first, then the new one starts. So a session never runs twice on its computer.",[["What gets it here",["you restart it","its process crashed, up to 2 times in 5 minutes"]]]],
+exited:["Asleep","No process runs. Its conversation, its messages, and its place in your list stay.",[["What gets it here",["it sleeps, or you end it","you archive it","a third crash in 5 minutes, with the reason shown"]],["What wakes it",["you open it","a message comes"]]]]};
+let st="running";
+function states(){$("crumbs").innerHTML="";side(true);$("lead").textContent="Each box is a state of one session. Each arrow is what moves it on. Press a state.";
+ const b=(id,x,y,w,h,name,sub,cls)=>({x,y,w,h,name,sub,cls,sel:id,on:id===st});
+ $("main").innerHTML=draw([600,520],{nodes:[b("created",200,20,200,64,"Starting","its start is written down"),b("running",120,172,360,130,"Running","","main node--top"),
+  {x:136,y:234,w:100,h:52,name:"Ready"},{x:250,y:234,w:100,h:52,name:"Works"},{x:364,y:234,w:100,h:52,name:"Waits for you"},
+  b("restarting",20,420,220,76,"Restarting","the old process ends first"),b("exited",360,420,220,76,"Asleep","no process runs")],
+  edges:[{d:"M300 86V169",t:"its process began",at:[308,110,130,30],al:"l"},
+  {d:"M160 304V417",t:"you restart it,<br>or it crashed",at:[44,340,108,40],al:"r"},{d:"M210 417V304",t:"the new<br>process began",at:[218,340,90,40],al:"l"},
+  {d:"M430 304V417",t:"it sleeps,<br>or you end it",at:[438,340,100,40],al:"l"},
+  {d:"M357 458H243",t:"you open it,<br>or a message comes",at:[246,464,110,44]}]});
+ $("main").querySelectorAll("[data-sel]").forEach(x=>x.onclick=()=>{st=x.dataset.sel;states()});panel(...S[st])}
+
+// 3. a move
+const M={
+on:["Both computers are on",["You","crew server","MacBook","Mac Studio"],[[0,1,"move it to the Mac Studio"],[1,2,"hand it over"],[2,3,"the conversation, while the agent works"],["n",2,"The turn ends. New messages wait."],[2,3,"the rest, its code, and waiting messages"],[3,2,"everything is stored"],[2,1,"the Mac Studio holds it now"],["n",2,"Its copy ends"],["n",3,"The session goes on"]],
+ "The MacBook gives the session away only after the Mac Studio stored everything. If a step before that fails, the session goes on where it was."],
+off:["The MacBook is off",["You","crew server","Mac Studio","R2"],[[0,1,"move it to the Mac Studio"],["n",1,"The MacBook has not answered for 2 minutes"],[1,2,"you hold it now"],[2,3,"asks for the newest backup"],[3,2,"the conversation and its code"],["n",2,"The session goes on"]],
+ "The session is at most about 5 minutes behind. One younger than its first backup has no copy yet, so it moves once the MacBook is on."],
+back:["The MacBook comes back",["MacBook","crew server","Mac Studio"],[["n",0,"Pauses each session in a turn"],[0,1,"who holds these sessions?"],[1,0,"the Mac Studio holds this one"],["n",0,"Ends its copy of that one. The others go on"],[0,2,"messages that still waited here"],["n",0,"Turns only it has become a copy of their own"]],
+ "The pause takes about 0.2 seconds, and 1 second at most. A push the old copy already sent can't be taken back."]};
+let mv="on";
+function moves(){$("crumbs").innerHTML="";side(false);$("lead").textContent=M[mv][3];
+ $("pick").innerHTML=Object.entries(M).map(([k,v])=>`<button class="chip" data-m="${k}" aria-pressed="${k===mv}">${v[0]}</button>`).join("");
+ $("pick").querySelectorAll("button").forEach(b=>b.onclick=()=>{mv=b.dataset.m;moves()});
+ const [,who,steps]=M[mv];const W=640,c=W/who.length,x=i=>c*i+c/2;let y=70;const nodes=who.map((w,i)=>({x:x(i)-66,y:10,w:132,h:42,name:w,cls:w.startsWith("crew")||w.startsWith("Mac")?"main":"outside"})),edges=[];
+ for(const s of steps){if(s[0]==="n"){nodes.push({x:x(s[1])-74,y:y+4,w:148,h:52,sub:s[2],cls:"note"});y+=68}
+  else{const [a,b,t]=s,l=Math.min(x(a),x(b));edges.push({d:`M${x(a)} ${y+42}H${x(b)+(b>a?-2:2)}`,t,at:[l+6,y,Math.abs(x(a)-x(b))-12,38]});y+=56}}
+ $("main").innerHTML=draw([W,y+10],{nodes,edges,lifes:who.map((_,i)=>[x(i),52,y+4])})}
+
+// 4. the network
+const N={
+on:["Connected","The computer reaches crew server and the other computers.",[["What works",["everything"]]]],
+cut:["Cut off","crew server is down, or this computer has no network. Its sessions run on.",[["What works",["open, start, read, and message this computer's own sessions","pin, archive, and tag them. The mark is passed on later"]],["What waits",["a move to another computer"]]]],
+check:["Checking","It asks crew server who holds each session that is in a turn, and pauses them until it knows. So a session that moved meanwhile does not go on twice.",[["How long",["about 0.2 seconds","1 second at most, then the sessions go on"]]]],
+off:["Off","It sleeps, or it is shut down. Its sessions stand still.",[["What works from the others",["see its sessions in the list","read them from the backup","move them to another computer"]]]]};
+let nt="on";
+function net(){$("crumbs").innerHTML="";side(true);$("lead").textContent="Each box is a state of one computer. Each arrow is what moves it on. Press a state.";
+ const b=(id,x,y,name,sub,cls)=>({x,y,w:200,h:84,name,sub,cls,sel:id,on:id===nt});
+ $("main").innerHTML=draw([600,480],{nodes:[b("on",200,20,"Connected","everything works","main"),b("cut",20,200,"Cut off","its own sessions run on"),b("off",380,200,"Off","its sessions stand still"),b("check",200,376,"Checking","asks who holds its sessions")],
+ edges:[{d:"M198 62H120V197",t:"crew server or<br>the network goes",at:[4,104,110,44],al:"r"},{d:"M402 62H480V197",t:"it sleeps,<br>or shuts down",at:[488,104,104,44],al:"l"},
+ {d:"M120 286V418H197",t:"it is reached<br>again",at:[20,330,94,44],al:"r"},{d:"M480 286V418H403",t:"it wakes",at:[488,336,80,30],al:"l"},
+ {d:"M300 374V107",t:"it goes on<br>with the<br>sessions it<br>still holds",at:[308,206,70,72],al:"l"}]});
+ $("main").querySelectorAll("[data-sel]").forEach(x=>x.onclick=()=>{nt=x.dataset.sel;net()});panel(...N[nt])}
+
+const T={arch:["The architecture",arch],states:["A session's states",states],moves:["A move",moves],net:["A computer's network",net]};
+let tab="arch";
+function go(k){tab=k;$("tabs").innerHTML=Object.entries(T).map(([i,t])=>`<button class="tab" role="tab" data-t="${i}" aria-selected="${i===k}">${t[0]}</button>`).join("");
+ $("tabs").querySelectorAll("button").forEach(b=>b.onclick=()=>go(b.dataset.t));T[k][1]()}
+go("arch");
+</script>
