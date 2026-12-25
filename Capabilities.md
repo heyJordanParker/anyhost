@@ -50,6 +50,7 @@ Backup:
 
 - A person can restore a session whose machine is gone.
 - A person can restore a mod's data whose machine is gone.
+- A person can restore the Board when every machine that held it is gone.
 - A person can set how often their sessions are backed up.
 - A person can set how long the backup keeps the sessions of a role or an agent. (not built)
 - A person can keep the backup in their own Cloudflare account.

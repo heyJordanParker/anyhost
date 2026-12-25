@@ -14,6 +14,8 @@ The lines below on sync, storage, journals, backup, placement, network, and move
 - The sidebar copies T3 Code's shell: serve streams open and newest settled sessions to cmod-herdr-ui's pane over a WebSocket, each patch once the pane is ready.
 - Network copies Tailscale: machines of the same Tailscale user link directly on port 47320 of their tailnet addresses, Tailscale's whois vouches for each caller, and cmod's messages go through the relay only to a machine with no direct link.
 - Sync copies CouchDB's replicator: each machine pulls every leaf revision of each replicated `cmod/Database` from every other machine cmod reaches, from a checkpoint it keeps with `putLocal`, and pulls again on each `Change`.
+- The backup of cmod's databases, the Board among them, copies CouchDB's couchbackup: each computer appends what `changes` names since its last line to a log for each database, and restic snapshots the logs.
+- Deviation: couchbackup writes the whole database each time <- the Board has 293,000 entries and changes every minute. A log starts over once it holds 10 times the database's documents.
 - Storage copies WarpStream's log on object storage, because R2 bills per request: a pass puts one `batches/<device>/` object, the Pool indexes it, and a seal writes `journals/<session>/`. Large files go up as `chunks/<session>/<sha256>`, deleted a day after a rewrite finds them unnamed. A restore fetches only the chunks of each file's last bytes.
 - Journals seal and compact as Kafka compacts a log, so a session's history stays one log however long it runs.
 - Backup copies LiteFS: the holder streams a session to the machines that read it and backs it up to R2 at an interval.

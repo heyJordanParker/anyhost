@@ -1,20 +1,13 @@
 import type { Database } from 'bun:sqlite'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
 import type { InterfaceProvider } from '@cmodjs/core/mod.js'
 import { isObject, type JsonValue } from '@cmodjs/core/records.js'
-import type { Document } from '@cmodjs/core/store.js'
 import { openDocuments, type DocumentDatabases, type Documents, type Entry, type Values } from './documents.ts'
 import type { Relay } from './relay.ts'
-import type { DatabaseBackup } from './snapshots.ts'
 import { EMPTY, marksInCopy, SHARED_KEY, storedShared, type Marks, type Rule, type Shared, type Stage, type Tag, type Worktree } from './shared.ts'
 
 export const MARKS_DATABASE = 'mod:anyhost'
 export const KEY_VALUE_PREFIX = 'state/'
 const REVISIONS_KEPT = 100
-const BACKUP_LOCAL = 'anyhost/backup'
-const backupOf = (device: string): string => `database@${MARKS_DATABASE}@${device}`
 const SESSION = 'session/'
 const PROJECT = 'project/'
 const PREFERENCE = 'preference/'
@@ -141,14 +134,13 @@ export async function importMarks(documents: Documents, relay: Pick<Relay, 'read
   await documents.write('imported', () => ({ shared: { value: true } }))
 }
 
-export type MarksDatabases = DocumentDatabases & Pick<InterfaceProvider<'cmod/Database'>, 'create' | 'setRevisionLimit' | 'bulkGet' | 'getLocal' | 'putLocal'>
+export type MarksDatabases = DocumentDatabases & Pick<InterfaceProvider<'cmod/Database'>, 'create' | 'setRevisionLimit'>
 
 export type FollowedMarks = Marks & {
   readonly opened: Promise<void>
   readonly open: (databases: MarksDatabases) => Promise<void>
   readonly openNone: () => void
   readonly isImported: () => boolean
-  readonly backup: DatabaseBackup
   readonly read: () => Promise<void>
   readonly readAgain: () => void
   readonly keyValue: {
@@ -161,18 +153,17 @@ export type FollowedMarks = Marks & {
 
 const isImportedIn = (documents: Documents | undefined): documents is Documents => documents?.get('imported')['shared']?.value === true
 
-export function followMarks({ relay, db, changed, keyValueChanged, failed, restore = async () => false }: {
+export function followMarks({ relay, db, changed, keyValueChanged, failed, restore = async () => undefined }: {
   readonly relay: Relay
   readonly db: Database
   readonly changed: () => void
   readonly keyValueChanged: (store: string, keys: readonly string[]) => void
   readonly failed: (error: unknown) => void
-  readonly restore?: (history: string, path: string) => Promise<boolean>
+  readonly restore?: (devices: readonly string[]) => Promise<void>
 }): FollowedMarks {
   const copy = marksInCopy(relay)
   const { promise: opened, resolve: openedDone } = Promise.withResolvers<void>()
   let documents: Documents | undefined
-  let stored: MarksDatabases | undefined
   let kept: Shared | undefined
   let changing: Promise<unknown> = Promise.resolve()
   let importing: Promise<void> | undefined
@@ -188,30 +179,9 @@ export function followMarks({ relay, db, changed, keyValueChanged, failed, resto
     if (isImportedIn(documents) && ids.some((id) => !id.startsWith(KEY_VALUE_PREFIX))) changed()
   }
   const restored = async (into: Documents): Promise<void> => {
-    if (stored === undefined || into.ids().length > 0) return
-    const folder = mkdtempSync(join(tmpdir(), 'anyhost-marks-'))
-    try {
-      for (const { id } of (await relay.runOne({ op: 'devices' })).devices) {
-        const path = join(folder, 'database')
-        if (await restore(backupOf(id), path)) await stored.bulkDocs(MARKS_DATABASE, JSON.parse(readFileSync(path, 'utf8')) as Document[])
-      }
-    } finally {
-      rmSync(folder, { recursive: true, force: true })
-    }
+    if (into.ids().length > 0) return
+    await restore((await relay.runOne({ op: 'devices' })).devices.map(({ id }) => id))
     await into.read()
-  }
-  const writeBackup = async (path: string): Promise<(() => Promise<void>) | undefined> => {
-    const from = stored
-    if (from === undefined) return undefined
-    const last = (await from.getLocal(MARKS_DATABASE, BACKUP_LOCAL)) as { readonly since?: number } | null
-    const [newer] = await from.changes(MARKS_DATABASE, { since: last?.since ?? 0, limit: 1 })
-    if (newer === undefined) return undefined
-    const changes = await from.changes(MARKS_DATABASE, { style: 'all_docs' })
-    const since = changes.at(-1)?.sequence ?? 0
-    const all = await from.bulkGet(MARKS_DATABASE, changes.flatMap(({ document, leaves = [document.revision] }) => leaves.map((revision) => ({ id: document.id, revision }))))
-    mkdirSync(dirname(path), { recursive: true })
-    writeFileSync(path, JSON.stringify(all))
-    return async () => void (await from.putLocal(MARKS_DATABASE, BACKUP_LOCAL, { since }))
   }
   const importNow = (): Promise<void> | undefined => {
     const into = documents
@@ -239,7 +209,6 @@ export function followMarks({ relay, db, changed, keyValueChanged, failed, resto
       try {
         await databases.create({ name: MARKS_DATABASE, isReplicated: true })
         await databases.setRevisionLimit(MARKS_DATABASE, REVISIONS_KEPT)
-        stored = databases
         documents = await openDocuments({ databases, name: MARKS_DATABASE, changed: heard, failed })
         void importNow()
       } finally {
@@ -247,7 +216,6 @@ export function followMarks({ relay, db, changed, keyValueChanged, failed, resto
       }
       heard(documents.ids())
     },
-    backup: { historyOf: backupOf, write: writeBackup },
     read: async () => await documents?.read(),
     readAgain: () => void documents?.readAgain().catch(failed),
     shared,
