@@ -28,7 +28,7 @@ declare module 'claude-code' {
         add(target: string): void
         invite(): Invite
         remove(machine: string): void
-        start(machine: string, folder: string, prompt?: string, options?: { readonly agentType?: string }): Started
+        start(machine: string, folder: string, prompt?: string, options?: { readonly agentType?: string; readonly id?: string }): Started
         move(session: string, machine: string): Moved
       }
       events: { Change: { readonly part: 'machines' | 'adding' } }
