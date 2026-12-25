@@ -6,8 +6,8 @@ Part of [the design](design.md).
 | --- | --- | --- |
 | `sessions`: used in the last 7 days | every 15 minutes, when one changed | as today |
 | `keep=<days>d`: such sessions used since the one before | once a day | after that many days |
-| `keep=forever`: every such session on the device, when a line asks for it | once a day | after 30 days, when 30 newer ones hold the same |
-| `before-policy`: every session of the device from before the change, and once 508 whose files no device has, from their journals | once | never |
+| `keep=forever`: every such session on the device, those from before the change included | once a day | after 30 days, when 30 newer ones hold the same |
+| `only-in-r2`: 508 sessions whose files no device has | once, from their journals, one snapshot per policy | once he deletes one, or writes a line that sends it away |
 | the mods' data | as today | as today |
 | cmod's databases, the Board among them | every 15 minutes, by [its own design](../the-board-is-in-the-backup/design.md) | the log holds every entry, so none leaves |
 
