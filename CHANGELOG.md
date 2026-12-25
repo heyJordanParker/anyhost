@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.33.4] - 2026-12-25
+
+### Fixed
+- A move uploads its session at once, also while the backup is busy. Right after an update of anyhost, the upload of a small session could wait over 10 minutes for the backup.
+
 ## [0.33.3] - 2026-12-25
 
 ### Fixed
