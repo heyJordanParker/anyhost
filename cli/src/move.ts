@@ -227,6 +227,7 @@ export async function move(capture: Capture, asked: string, machine: string, her
   const running = here.moves.get(session)
   if (running !== undefined && !isFinal(running)) throw new Error(`This session is moving to ${running.to} already.`)
   if (!target.connected) throw new Error(`${machine} is offline, so the session keeps running here.`)
+  await takeClaim(relay, session, { take: false })
   await want(relay, session, target.id, { spec: { kind: 'move' } })
   return await drainTo(capture, session, target, here)
 }
