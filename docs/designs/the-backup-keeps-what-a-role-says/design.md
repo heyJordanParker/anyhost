@@ -71,7 +71,7 @@ Every session goes into restic whole, for as long as its role or agent says. The
 
 - He writes one line in a role or an agent, and the backup follows it.
 - He gives up the backup of agents' work 30 days after its last turn. Its files stay on their device.
-- He makes no key. Reading, moving, and opening a session work as today, but for one unused for a day, whose device is off, it takes 3 to 7 seconds and not 0.3 to 2.5.
+- He makes no key. Reading, moving, and opening a session work as today, but for one unused for a day, whose device is off, it took 7 to 14 seconds on this busy Mac, and not 0.3 to 2.5. About 3 are the calls, and up to 4.4 opening restic's key.
 - A session he deletes in his list keeps its files, so he can bring it back as today. One whose files were deleted leaves R2 30 days later, not never.
 
 ## UX
@@ -230,5 +230,6 @@ Designs: [sessions-live-on-their-computer, revision 50](https://github.com/heyJo
 
 ## Revisions
 
+- 3: the measured time of the slower read.
 - 2: what leaves and what stays in R2, each source of paid calls, and the relay's limit. One snapshot a day per policy. Refused in 1: none of the three was shown.
 - 1: the backup of revision 50, built without the move, the list, or the relay.
