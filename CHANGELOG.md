@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.32.7] - 2026-12-25
+
+### Fixed
+- A new machine that starts while no other one runs gets the Board, your pins and your project names from the backup. In 0.32.6 it found none of them, though the backup held them all.
+
 ## [0.32.6] - 2026-12-25
 
 ### Fixed
