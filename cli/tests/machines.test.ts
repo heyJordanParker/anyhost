@@ -81,6 +81,7 @@ test('anyhost/Machines starts a session on another machine in its clone of the s
   expect((await relay.claims()).get(run?.session ?? '')).toBe(WORKER.id)
   expect(realpathSync(run?.cwd ?? '')).toBe(realpathSync(join(worker.env['HOME'] ?? '', 'trip', 'plans')))
   expect(logOf(worker.folder, 'cmod.log').filter((line) => line.startsWith('sessions start'))).toEqual([`sessions start Book the train --agent-type planner --cwd ${run?.cwd} --id ${run?.session}`])
+  expect(logOf(worker.folder, 'accounts.log')).toEqual(['start as app+anyhost'])
 }, 60_000)
 
 test('anyhost/Machines starts one session for one id, asked twice at once and again once that session sleeps, and answers it each time', async () => {

@@ -85,7 +85,7 @@ test('an archive, a visit, a pin, a settle, a snooze, a project name, tags, stag
   expect([ordered.code, orderedThere]).toEqual([0, ['acme/zoo', 'acme/trip']])
   expect([twice.code, twice.err]).toEqual([1, expect.stringContaining('A move names each item once.')])
   expect([idless.code, idless.err]).toEqual([1, expect.stringContaining('A tag needs an id.')])
-  expect(readFileSync(updated, 'utf8').trim().split('\n')).toEqual([`sessions update ${SESSION} --metadata anyhost={"tags":["bug"]}`, `sessions update ${SESSION} --metadata anyhost=null`])
+  expect(readFileSync(updated, 'utf8').trim().split('\n')).toEqual([`app+anyhost sessions update ${SESSION} --metadata anyhost={"tags":["bug"]}`, `app+anyhost sessions update ${SESSION} --metadata anyhost=null`])
   await until(async () => ((await listOn(laptop.socket)).tags?.length ?? 0) === 0, 'the dropped tag leaving the session')
   expect(await listOn(laptop.socket)).toMatchObject({ tags: [], stage: '', catalog: {}, stages: ['To do'] })
 }, 90_000)

@@ -128,7 +128,8 @@ export type Routed =
   | { readonly t: 'statuses'; readonly to: string; readonly statuses: Readonly<Record<string, AgentStatus>>; readonly since?: Readonly<Record<string, number>>; readonly background?: readonly string[]; readonly parents?: Readonly<Record<string, string>>; readonly activity?: Readonly<Record<string, string>> }
   | { readonly t: 'cmod'; readonly to: string; readonly message: unknown }
 export type AgentStatus = 'working' | 'idle' | 'waiting'
-export type Mail = { readonly type: 'prompt' | 'note'; readonly as?: 'person'; readonly from?: { readonly session: string; readonly title: string }; readonly replyTo?: number }
+export type Account = { readonly account: string; readonly by?: 'press' | 'type' | 'view' }
+export type Mail = { readonly type: 'prompt' | 'note'; readonly as?: Account | 'person'; readonly from?: { readonly session: string; readonly title: string }; readonly replyTo?: number }
 export type Mailed = { readonly id?: number; readonly state: 'queued' | 'delivered' }
 export const HOOK_EVENTS = ['started', 'turnStart', 'asked', 'turnEnd', 'ended', 'moved', 'renamed'] as const
 export type HookEvent = (typeof HOOK_EVENTS)[number]

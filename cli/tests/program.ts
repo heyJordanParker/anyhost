@@ -120,6 +120,7 @@ fi
 if [ "$1 $2" = "sessions release" ] && grep -qx "$3" "$faked/cmod.unowned" 2>/dev/null; then echo "cmod sessions: Session $3 runs in a process cmod did not open, so cmod does not release it. cmod sessions end $3 ends it" >&2; exit 1; fi
 if [ "$1 $2" = "sessions start" ] || [ "$1 $2" = "sessions open" ] || [ "$1 $2" = "sessions release" ] || [ "$1 $2" = "sessions end" ]; then
   echo "$*" >> "$(dirname "$(command -v hc)")/../cmod.log"
+  echo "$2 as \${CLAUDE_CODE_SESSION_ID:-\${CMOD_AS:-nobody}}" >> "$faked/accounts.log"
   verb="$2"
   shift 2
   if [ "$verb" = release ] || [ "$verb" = end ]; then
@@ -624,7 +625,7 @@ export const metadataLine = (fields: object): string =>
 export const metadataOn = (machine: { readonly env: Record<string, string> }): string => {
   const log = join(temporaryFolder(), 'metadata.log')
   const cmod = join(machine.env['XDG_DATA_HOME'] ?? '', 'cmod', 'programs', 'cmod')
-  const update = `echo "$*" >> '${log}'; ${STANDIN_SH} metadata "$5" >> "$(find "$CLAUDE_CONFIG_DIR/projects" -name "$3.jsonl" | head -n 1)"`
+  const update = `echo "\${CLAUDE_CODE_SESSION_ID:-\${CMOD_AS:-nobody}} $*" >> '${log}'; ${STANDIN_SH} metadata "$5" >> "$(find "$CLAUDE_CONFIG_DIR/projects" -name "$3.jsonl" | head -n 1)"`
   writeFileSync(cmod, readFileSync(cmod, 'utf8').replace(UNKNOWN_CMOD_COMMAND, `"sessions update "*) ${update} ;;\n  ${UNKNOWN_CMOD_COMMAND}`))
   return log
 }

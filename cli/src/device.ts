@@ -44,10 +44,12 @@ export async function cmodPath(): Promise<string> {
 const CMOD_DEADLINE_MS = Number(process.env['ANYHOST_CMOD_DEADLINE_MS'] ?? 30_000)
 export const NOT_HELD_CODE = -32098
 
+export const ANYHOST_ACCOUNT = 'app+anyhost'
+
 type CmodRun = { readonly stdin?: string; readonly env?: Readonly<Record<string, string | undefined>>; readonly deadlineMs?: number }
 
 export async function cmod(args: readonly string[], { stdin, env = process.env, deadlineMs = CMOD_DEADLINE_MS }: CmodRun = {}): Promise<string> {
-  const child = Bun.spawn([await cmodPath(), ...args], { env, stdin: stdin === undefined ? 'ignore' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' })
+  const child = Bun.spawn([await cmodPath(), ...args], { env: { CMOD_AS: ANYHOST_ACCOUNT, ...env }, stdin: stdin === undefined ? 'ignore' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' })
   let isLate = false
   const deadline = Number.isFinite(deadlineMs)
     ? setTimeout(() => {

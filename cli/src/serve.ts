@@ -13,14 +13,14 @@ import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './
 import { changedFiles, countedRelay, dropUnheld, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isListedHere, isUpkeepDue, journalOf, openCapture, recordFolder, recordInstance, recordParent, recordRoles, recordPlace, unkeyedSessions, unnamedForks, recordSource, type Repository, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Problems } from './capture.ts'
 import { pausedSessions, resumeStops, RUNNING_MS } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
-import { boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, type SessionChange, sessionFolders, endSession, listedInCmod, stateFolder, type Running, type SessionRead, type DataFolder, type Device } from './device.ts'
+import { ANYHOST_ACCOUNT, boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, type SessionChange, sessionFolders, endSession, listedInCmod, stateFolder, type Running, type SessionRead, type DataFolder, type Device } from './device.ts'
 import { closeTerminal, followTerminals, hcPath, isAttach, isKeptShell, isTab, shownAt, label, machinesReached, sendTo, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SPACE_LABEL, type Terminal, type TerminalChange } from './hc.ts'
 import { PLACES, type Place } from './herdr.ts'
 import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machines.ts'
 import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiveFork, receiveList, receiveReleased, receiveTell, openHere, showAgent, startNew, statusesElsewhere, tell, type MoveHere, type Moving, type Task } from './move.ts'
 import { connectRelay, poolLimitOf, waitAfter, type Login, type Read, type Relay, type RelayState, type Written } from './relay.ts'
 import { placeBoard, readSession } from './resume.ts'
-import { HOOK_EVENTS, MAX_KEYS, type Device as Machine, type DeviceRef, type Mail, type Mailed, type Routed } from '../../relay/protocol.ts'
+import { HOOK_EVENTS, MAX_KEYS, type Account, type Device as Machine, type DeviceRef, type Mail, type Mailed, type Routed } from '../../relay/protocol.ts'
 import { agentsOf, changesSince, indexesIn, indexKeyOf, isCopy, isSameListing, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
 import { serveShell } from './shell.ts'
 import { keepDatabaseLogs } from './databases.ts'
@@ -45,11 +45,15 @@ const REPOSITORY = 'repositories/'
 const osOf = (os: string): 'darwin' | 'linux' => (os === 'linux' ? 'linux' : 'darwin')
 const archOf = (arch: string): 'arm64' | 'x64' => (arch === 'x64' ? 'x64' : 'arm64')
 type OffBoard = { readonly machine: string; readonly sessions: readonly string[]; readonly store: string; readonly files: number }
-type BoardCaller = { readonly account: string } | string | null
+type BoardCaller = Account | string | null
 const AGENT = 'person+'
-function callerEnv(as: BoardCaller): { readonly CLAUDE_CODE_SESSION_ID: string; readonly CMOD_AS: string } {
+function callerEnv(as: BoardCaller): { readonly CLAUDE_CODE_SESSION_ID: string } {
   const account = typeof as === 'string' ? `${AGENT}${as}` : as?.account
-  return { CLAUDE_CODE_SESSION_ID: account?.startsWith(AGENT) === true ? account.slice(AGENT.length) : '', CMOD_AS: 'app+anyhost' }
+  return { CLAUDE_CODE_SESSION_ID: account?.startsWith(AGENT) === true ? account.slice(AGENT.length) : '' }
+}
+function senderOf({ as, from }: Mail): Account {
+  if (as === 'person') return { account: as, by: 'type' }
+  return typeof as === 'object' ? as : { account: from === undefined ? ANYHOST_ACCOUNT : `${AGENT}${from.session}` }
 }
 export const WATCHER = `
 const { join, sep } = require('node:path')
@@ -1819,7 +1823,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   const importRepositories = async (connection: Awaited<ReturnType<typeof connect>>, unkeyed: ReturnType<typeof unkeyedSessions>): Promise<void> => {
     const outcomes = { given: 0, kept: 0, unheld: 0, failed: 0 }
     for (const { id, repo } of unkeyed) {
-      const outcome = await connection.call('cmod/Sessions', 'update', [id, { repositoryUrl: repo }]).then(
+      const outcome = await connection.call('cmod/Sessions', 'update', [id, { repositoryUrl: repo }, { as: { account: ANYHOST_ACCOUNT } }]).then(
         () => 'given' as const,
         (error: unknown) => ((error as { readonly code?: unknown }).code === NOT_HELD_CODE ? ('unheld' as const) : String(error).includes('already belongs to') ? ('kept' as const) : (readFailed(`the repository cmod keeps for ${id}`)(error), 'failed' as const)),
       )
@@ -1906,7 +1910,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       const panes = tabs.flatMap(({ root }) => panesOf(root)).flatMap((pane) => ('session' in pane && pane.session === session ? [pane.id] : []))
       if (panes.length > 0) await connection.call('cmod/Workspace', 'change', [{ id: crypto.randomUUID(), app: 'anyhost', operations: [{ type: 'close', panes }] } satisfies WorkspaceChange])
     }
-    mailToCmod = (session, text, mail) => connection.call('cmod/Sessions', 'send', [session, { text, ...mail }]) as Promise<Mailed>
+    mailToCmod = (session, text, mail) => connection.call('cmod/Sessions', 'send', [session, { text, ...mail, as: senderOf(mail) }]) as Promise<Mailed>
       const archives = provide('cmod/Archive', {
         archive: async (session) => {
           await archiveSession(session, true)

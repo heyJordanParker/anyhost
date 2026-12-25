@@ -12,6 +12,7 @@ type Refused = { readonly code: number; readonly message: string }
 type Change = { readonly session: string; readonly part: string; readonly data?: Listed | null }
 
 const NOT_HELD = -32098
+const ANYHOST = { as: { account: 'app+anyhost' } }
 const MESSAGES = [{ id: 'm1', role: 'user', text: 'Plan the trip' }]
 const USAGE = { model: 'claude-opus-5-5', contextWindow: { tokenCount: 1200 } }
 const transcriptIn = (home: string, folder: string, session: string): void => {
@@ -33,7 +34,7 @@ async function ownSessionOn(worker: { readonly env: Record<string, string>; read
   return transcript
 }
 
-test("cmod's mail to an ended session anyhost lists here resumes that same session id in a terminal of herdr-core, with its whole conversation, and hands the mail to cmod, typing nothing", async () => {
+test("cmod's mail to an ended session anyhost lists here resumes that same session id in a terminal of herdr-core, with its whole conversation, and hands the mail to cmod under the account that sent it, typing nothing", async () => {
   const relay = await memoryRelay()
   const worker = await machineFor(relay, WORKER, { uploadEvery: 0 })
   const cmod = cmodServeOf(worker)
@@ -45,10 +46,18 @@ test("cmod's mail to an ended session anyhost lists here resumes that same sessi
 
   const owned = (await cmod.call('cmod/Sessions', 'session', OTHER_SESSION)) as Listed
   const answer = await cmod.call('cmod/Sessions', 'send', OTHER_SESSION, { type: 'prompt', text: mail, from: { session: SESSION, title: 'Plan' }, replyTo: 7 }, {})
+  await cmod.call('cmod/Sessions', 'send', OTHER_SESSION, { type: 'prompt', text: 'Typed', as: 'person' }, {})
+  await cmod.call('cmod/Sessions', 'send', OTHER_SESSION, { type: 'prompt', text: 'Pressed', as: { account: 'person', by: 'press' } }, {})
+  await cmod.call('cmod/Sessions', 'send', OTHER_SESSION, { type: 'note', text: 'Unnamed' }, {})
 
   expect({ id: owned.id, isRunning: owned.isRunning, device: owned.device }).toEqual({ id: OTHER_SESSION, isRunning: false, device: { id: WORKER.id, name: WORKER.name } })
   expect(runsOn(worker.folder).map(({ session, command }) => ({ session, command: command.split(' ').slice(-3).join(' ') }))).toEqual([{ session: OTHER_SESSION, command: `claude --resume ${OTHER_SESSION}` }])
-  expect(cmod.sent).toEqual([[OTHER_SESSION, { text: mail, type: 'prompt', from: { session: SESSION, title: 'Plan' }, replyTo: 7 }]])
+  expect(cmod.sent).toEqual([
+    [OTHER_SESSION, { text: mail, type: 'prompt', from: { session: SESSION, title: 'Plan' }, replyTo: 7, as: { account: `person+${SESSION}` } }],
+    [OTHER_SESSION, { text: 'Typed', type: 'prompt', as: { account: 'person', by: 'type' } }],
+    [OTHER_SESSION, { text: 'Pressed', type: 'prompt', as: { account: 'person', by: 'press' } }],
+    [OTHER_SESSION, { text: 'Unnamed', type: 'note', as: { account: 'app+anyhost' } }],
+  ])
   expect(answer).toEqual({ state: 'queued' })
   expect(sentOn(worker.folder)).toEqual([])
   expect(readFileSync(transcript, 'utf8')).toBe(conversation)
@@ -280,7 +289,7 @@ test("once cmod runs, each session an older anyhost keyed by its remote hands th
     return repos.get(handed) === 'github.com/alice/dent' && repos.get(kept) === 'github.com/alice/blog'
   })
 
-  expect(cmod.updated.toSorted()).toEqual([[handed, { repositoryUrl: 'git@github.com:alice/dent.git' }], [kept, { repositoryUrl: 'https://github.com/alice/blog' }]])
+  expect(cmod.updated.toSorted()).toEqual([[handed, { repositoryUrl: 'git@github.com:alice/dent.git' }, ANYHOST], [kept, { repositoryUrl: 'https://github.com/alice/blog' }, ANYHOST]])
 })
 
 test("anyhost logs each repository it gives cmod, and a key it gave clears through cmod, after which the session lists under what cmod names and anyhost never gives it again", async () => {
@@ -300,5 +309,5 @@ test("anyhost logs each repository it gives cmod, and a key it gave clears throu
   await watchList(worker.socket, (agents) => repoOf(agents) === '')
 
   expect(serve.logged()).toContain(`anyhost gave cmod git@github.com:alice/dent.git for session ${handed}, and cmod names github.com/alice/dent.`)
-  expect(cmod.updated).toEqual([[handed, { repositoryUrl: 'git@github.com:alice/dent.git' }]])
+  expect(cmod.updated).toEqual([[handed, { repositoryUrl: 'git@github.com:alice/dent.git' }, ANYHOST]])
 })
