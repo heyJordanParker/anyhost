@@ -24,6 +24,8 @@ const PROMPT_LINE = /^[\s│]*[❯›>](\s|$)/
 const PASTED = /\[Pasted (text #\d+|Content \d+ chars)/
 const LIST_MS = 5000
 
+class NotTaken extends Error {}
+
 type MoveStep = 'waiting' | 'uploading' | 'moving' | 'moved' | 'failed'
 export type Moving = { readonly session: string; readonly to: string; readonly wanted: string; step: MoveStep; line: string; readonly keeping: AbortController; handedAt: number }
 export type MoveHere = {
@@ -297,9 +299,9 @@ async function drainTo(capture: Capture, session: string, target: DeviceRef, her
       return say('failed', `${holder} took ${id} over during the move, so it continues there.`)
     }
     holdHere(capture.db, session)
-    const isKept = signal.aborted
-    if (!isKept) await want(relay, session, '', { error: reasonOf(error), if: target.id }).catch((failure: unknown) => console.error(`${stamp()} anyhost could not drop the move of ${session}: ${messageOf(failure)}`))
-    const line = isKept ? `Kept ${id} here, so it does not move to ${target.name}.` : `anyhost could not move the session to ${target.name}: ${reasonOf(error)}. It keeps running here.`
+    const isKept = signal.aborted && !(signal.reason instanceof NotTaken)
+    if (!signal.aborted) await want(relay, session, '', { error: reasonOf(error), if: target.id }).catch((failure: unknown) => console.error(`${stamp()} anyhost could not drop the move of ${session}: ${messageOf(failure)}`))
+    const line = isKept ? `Kept ${id} here, so it does not move to ${target.name}.` : signal.reason instanceof NotTaken ? `${target.name} could not take the session: ${reasonOf(signal.reason)}. It keeps running here.` : `anyhost could not move the session to ${target.name}: ${reasonOf(error)}. It keeps running here.`
     say('failed', await resumedHere(capture, session, here, line))
   })
   return moving
@@ -322,7 +324,7 @@ async function reconcile(capture: Capture, session: string, here: MoveHere): Pro
   const isPaused = pausedSessions().includes(session)
   const isHere = (id: string): boolean => id === '' || id === device.id
   const id = session.slice(0, 8)
-  if (moving !== undefined && !isFinal(moving) && moving.step !== 'moving' && placement.wanted !== moving.wanted) moving.keeping.abort()
+  if (moving !== undefined && !isFinal(moving) && moving.step !== 'moving' && placement.wanted !== moving.wanted) moving.keeping.abort(placement.error === undefined ? undefined : new NotTaken(placement.error))
   if (placement.device === device.id && !isHere(placement.wanted)) {
     const isMoveStarted = (started: Moving | undefined): boolean => started !== undefined && (!isFinal(started) || (started.wanted === placement.wanted && started.keeping.signal.aborted))
     if (isMoveStarted(moving)) return
@@ -378,7 +380,7 @@ async function placeWanted(capture: Capture, session: string, placement: Placeme
     }
     await want(relay, session, '', { if: device.id })
   } catch (error) {
-    if (error instanceof HeldElsewhere) return
+    if (error instanceof HeldElsewhere) return console.error(`${stamp()} ${device.name} waits for ${error.holder.name} to hand ${session} over.`)
     console.error(`${stamp()} ${device.name} could not place ${session} here: ${messageOf(error)}`)
     await Promise.all(relay.run([{ op: 'forget', session }, { op: 'want', session, device: '', error: messageOf(error), if: { wanted: device.id } }]))
   }
@@ -389,6 +391,7 @@ async function takeSession(capture: Capture, session: string, here: MoveHere): P
   let isOpened = false
   try {
     console.error(`${stamp()} ${device.name} takes ${session} over.`)
+    await takeClaim(capture.relay, session, { take: true, if: { gone: true } })
     await stopHere(here, session)
     const { session: listed, cwd } = await restore(capture, session, { take: true, if: { gone: true }, checkouts: here.checkouts, isMove: true })
     isOpened = true
