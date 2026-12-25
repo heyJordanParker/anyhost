@@ -20,6 +20,7 @@ export type Backup = {
   snapshotFiles(tag: string, paths: readonly string[]): Promise<void>
   newest(): Promise<Map<string, number>>
   restore(session: string, path: string): Promise<boolean>
+  restoreFiles(tag: string, host: string, target: string, choice: readonly string[]): Promise<string[]>
   forget(tag: string, keep: string): Promise<void>
   prune(): Promise<void>
   close(): void
@@ -174,6 +175,13 @@ export function openBackup({ relay, device, folder, program }: { readonly relay:
       rmSync(path, { force: true })
       if (code === NO_SNAPSHOT && error.includes('no snapshot found')) return false
       throw new Error(`restic dump of ${session} failed with ${code}: ${error}`)
+    },
+    async restoreFiles(tag, host, target, choice) {
+      await repository()
+      const { code, error } = await run(['restore', 'latest', '--host', host, '--tag', tag, '--target', target, ...choice])
+      if (code === 0) return (await Array.fromAsync(new Bun.Glob(`**/${tag}`).scan({ cwd: target, onlyFiles: false }))).map((path) => join(target, path))
+      if (code === NO_SNAPSHOT && error.includes('no snapshot found')) return []
+      throw new Error(`restic restore of ${tag} from ${host} failed with ${code}: ${error}`)
     },
     async forget(tag, keep) {
       await repository()

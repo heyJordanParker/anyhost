@@ -19,9 +19,10 @@ const restoredFrom = async (backup: Backup, tag: string): Promise<string> => {
   return folder
 }
 
-const databaseIn = async (backup: Backup, history: string): Promise<string> => {
-  const child = spawnForTest([backup.program, 'dump', '--tag', `session=${history}`, 'latest', history, '--insecure-no-password', '--quiet', '--no-lock'], { env: { ...process.env, ...backup.env }, stdout: 'pipe', stderr: 'ignore' })
-  return await new Response(child.stdout).text()
+const databaseIn = async (backup: Backup, name: string): Promise<string> => {
+  const folder = await restoredFrom(backup, 'databases')
+  const logs = await Array.fromAsync(new Bun.Glob(`**/databases/${encodeURIComponent(name)}/*.jsonl`).scan({ cwd: folder }))
+  return logs.map((log) => readFileSync(join(folder, log), 'utf8')).join('')
 }
 
 const withRestic = (env: Record<string, string>): Record<string, string> => {
@@ -171,7 +172,7 @@ test('the program snapshots the sessions used in the last 7 days together as one
 
   const restored = await restoredFrom(laptop.backup, 'sessions')
   expect(left.filter((path) => existsSync(join(restored, path)))).toEqual([])
-  expect([...(await laptop.backup.newest()).keys()].filter((session) => !session.startsWith('database@'))).toEqual([])
+  expect([...(await laptop.backup.newest()).keys()]).toEqual([])
 }, 120_000)
 
 test("the program forgets this computer's old snapshots of its sessions after 7 days and of its mods' data after 30, and no other snapshot", async () => {
@@ -216,7 +217,7 @@ test('a new machine that is alone shows the project names another machine backed
   const relay = await memoryRelay()
   const host = await machineFor(relay, HOST)
   const laptop = await backupOn(relay, LAPTOP)
-  const isBackedUp = async (): Promise<boolean> => (await databaseIn(laptop.backup, `database@mod:anyhost@${HOST.id}`)).includes('Lisbon')
+  const isBackedUp = async (): Promise<boolean> => (await databaseIn(laptop.backup, 'mod:anyhost')).includes('Lisbon')
   const first = await serveOn(withRestic(host.env))
   await until(async () => (await anyhostOn(host.env, ['project-name', 'acme/trip', 'Lisbon'])).code === 0, 'the name', 20_000)
   await until(isBackedUp, 'the backup of the marks', 40_000)
@@ -228,4 +229,30 @@ test('a new machine that is alone shows the project names another machine backed
   await serveOn(withRestic(server.env))
   const nameThere = async (): Promise<string | undefined> => ((await (await fetch('http://localhost/agents', { unix: server.socket })).json()) as { readonly projectNames?: Record<string, string> }).projectNames?.['acme/trip']
   await until(async () => (await nameThere()) === 'Lisbon', 'the name on the new machine', 40_000)
+}, 120_000)
+
+test('a new machine that is alone gets the whole Board another machine backed up, with a post written after the first snapshot', async () => {
+  const relay = await memoryRelay()
+  const host = await machineFor(relay, HOST)
+  const laptop = await backupOn(relay, LAPTOP)
+  const here = databasesOn(relay, HOST)
+  await here.create({ name: 'board', isReplicated: true })
+  await here.create({ name: 'mod:dent', isReplicated: false })
+  here.put('board', { id: 'e/1', body: { text: 'Plan the trip' }, base: null })
+  here.put('mod:dent', { id: 'draft', body: { text: 'Only on the host' }, base: null })
+  const first = await serveOn(withRestic(host.env))
+  await until(async () => (await databaseIn(laptop.backup, 'board')).includes('Plan the trip'), 'the first snapshot', 40_000)
+  here.put('board', { id: 'e/2', body: { text: 'Book the train' }, base: null })
+  await until(async () => (await databaseIn(laptop.backup, 'board')).includes('Book the train'), 'the next snapshot', 40_000)
+  first.child.kill('SIGKILL')
+  await first.child.exited
+  here.fail(new Error('gone'))
+
+  const server = await machineFor(relay, WORKER)
+  const there = databasesOn(relay, WORKER)
+  await serveOn(withRestic(server.env))
+  await until(() => there.names().includes('board') && there.ids('board').length === 2, 'the Board on the new machine', 40_000)
+
+  expect([there.get('board', 'e/1'), there.get('board', 'e/2')]).toEqual([here.get('board', 'e/1'), here.get('board', 'e/2')])
+  expect(there.names()).not.toContain('mod:dent')
 }, 120_000)

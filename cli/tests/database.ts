@@ -167,9 +167,6 @@ export function providerOf(databases: MemoryDatabases): MarksDatabases {
   return {
     create: databases.create,
     setRevisionLimit: async () => null,
-    bulkGet: databases.bulkGet,
-    getLocal: databases.getLocal,
-    putLocal: databases.putLocal,
     device: databases.device,
     changes: databases.changes,
     bulkDocs: databases.bulkDocs,

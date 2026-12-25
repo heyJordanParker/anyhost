@@ -1,10 +1,11 @@
 import type { Database } from 'bun:sqlite'
-import { existsSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs'
 import { access } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DeviceRef } from '../../relay/protocol.ts'
 import { openBackup, type Backup } from './backup.ts'
 import { keptAnswer, type Problems } from './capture.ts'
+import type { DatabaseLogs } from './databases.ts'
 import { resticProgram, stateFolder, type DataFolder } from './device.ts'
 import type { Relay } from './relay.ts'
 
@@ -15,23 +16,18 @@ const isTranscriptOf = (session: string, path: string): boolean => path.endsWith
 const isReadByResume = (path: string): boolean => !/\/(subagents\/|summarized[/.]|$)/.test(path)
 const isThere = (path: string): Promise<boolean> => access(path).then(() => true, () => false)
 
-export type DatabaseBackup = {
-  readonly historyOf: (device: string) => string
-  readonly write: (path: string) => Promise<(() => Promise<void>) | undefined>
-}
-
 type Kind = 'sessions' | 'data'
-const KEEP: Readonly<Record<Kind | 'database', string>> = { sessions: `${RESUMABLE_DAYS}d`, data: '30d', database: '30d' }
+const KEEP: Readonly<Record<Kind | 'databases', string>> = { sessions: `${RESUMABLE_DAYS}d`, data: '30d', databases: '30d' }
 
 export type Snapshots = {
   changed(session: string, path: string): void
   takeDue(): Promise<void>
   restore(session: string, path: string, changedAt?: number): Promise<boolean>
+  restoreDatabases(devices: readonly string[], first: string): Promise<void>
 }
 
-export function keepSnapshots({ relay, device, db, problems, holders, dataFolders, database }: { readonly database: DatabaseBackup; readonly relay: Relay; readonly device: DeviceRef; readonly db: Database; readonly problems: Problems; readonly holders: () => ReadonlyMap<string, string>; readonly dataFolders: () => readonly DataFolder[] }): Snapshots {
+export function keepSnapshots({ relay, device, db, problems, holders, dataFolders, databases }: { readonly databases: DatabaseLogs; readonly relay: Relay; readonly device: DeviceRef; readonly db: Database; readonly problems: Problems; readonly holders: () => ReadonlyMap<string, string>; readonly dataFolders: () => readonly DataFolder[] }): Snapshots {
   const folder = join(stateFolder(), 'backup')
-  const databaseExport = join(folder, 'database-export')
   const usedAt = new Map(
     db
       .query<{ session: string; mtime: number }, []>("select session, max(mtime) as mtime from files where path like '%/' || session || '.jsonl' and path not like '%/subagents/%' group by session")
@@ -45,7 +41,14 @@ export function keepSnapshots({ relay, device, db, problems, holders, dataFolder
   }
   const taken = { sessions: keptAnswer<number>(db, 'snapshot of sessions taken'), data: keptAnswer<number>(db, 'snapshot of data taken') }
   const takenAt: Record<Kind, number> = { sessions: taken.sessions.last ?? 0, data: taken.data.last ?? 0 }
-  const triedAt: Record<Kind | 'database', number> = { sessions: 0, data: 0, database: 0 }
+  const triedAt: Record<Kind | 'databases', number> = { sessions: 0, data: 0, databases: 0 }
+  let isLogTaken = false
+  const kept = keptAnswer<readonly string[]>(db, 'databases to restore')
+  let owed = kept.last ?? []
+  const owe = (devices: readonly string[]): void => {
+    owed = devices
+    kept.keep(devices)
+  }
   const forgotten = keptAnswer<number>(db, 'snapshots forgotten')
   let forgottenAt = forgotten.last ?? 0
   let backup: Backup | undefined
@@ -89,34 +92,52 @@ export function keepSnapshots({ relay, device, db, problems, holders, dataFolder
       problems.set(`snapshot of ${kind}`, error)
     }
   }
-  const takeDatabase = async (): Promise<void> => {
-    if (Date.now() - triedAt.database < SNAPSHOT_MS) return
-    const history = database.historyOf(device.id)
-    const at = Date.now()
+  const takeDatabases = async (): Promise<void> => {
+    if (Date.now() - triedAt.databases < SNAPSHOT_MS) return
+    triedAt.databases = Date.now()
     try {
-      const stored = await database.write(databaseExport)
-      if (stored === undefined) return
-      triedAt.database = at
-      await open().snapshot(history, ['cat', databaseExport], at)
-      await stored()
-      problems.clear(`snapshot ${history}`)
+      const wasTaken = isLogTaken
+      isLogTaken = false
+      const isWritten = await databases.write()
+      if ((isWritten || !wasTaken) && existsSync(databases.folder)) await open().snapshotFiles('databases', [databases.folder])
+      isLogTaken = true
+      problems.clear('snapshot of databases')
     } catch (error) {
-      triedAt.database = at
-      problems.set(`snapshot ${history}`, error)
-    } finally {
-      rmSync(databaseExport, { force: true })
+      problems.set('snapshot of databases', error)
+    }
+  }
+  const restoreLogs = async (devices: readonly string[], choice: readonly string[] = []): Promise<void> => {
+    for (const id of devices) {
+      const target = join(folder, 'restored')
+      rmSync(target, { recursive: true, force: true })
+      mkdirSync(target, { recursive: true })
+      try {
+        for (const logs of await open().restoreFiles('databases', id, target, choice)) await databases.restore(logs)
+      } finally {
+        rmSync(target, { recursive: true, force: true })
+      }
+    }
+  }
+  const restoreOwed = async (): Promise<void> => {
+    if (owed.length === 0) return
+    try {
+      await restoreLogs(owed)
+      owe([])
+      problems.clear('restore of databases')
+    } catch (error) {
+      problems.set('restore of databases', error)
     }
   }
   const forgetOld = async (): Promise<void> => {
     await open().forget('sessions', KEEP.sessions)
     await open().forget('data', KEEP.data)
-    await open().forget(`session=${database.historyOf(device.id)}`, KEEP.database)
+    await open().forget('databases', KEEP.databases)
     await open().prune()
     forgottenAt = Date.now()
     forgotten.keep(forgottenAt)
   }
   const take = async (): Promise<void> => {
-    for (const step of [takeDatabase, () => takeOne('data'), () => takeOne('sessions')]) if (relay.state.is === 'connected') await step()
+    for (const step of [restoreOwed, takeDatabases, () => takeOne('data'), () => takeOne('sessions')]) if (relay.state.is === 'connected') await step()
     if (Date.now() - forgottenAt >= DAY_MS && relay.state.is === 'connected') await forgetOld()
   }
 
@@ -134,6 +155,11 @@ export function keepSnapshots({ relay, device, db, problems, holders, dataFolder
     },
     async restore(session, path, since = 0) {
       return existsSync(resticProgram()) && (since === 0 || (await takenOf(session)) >= since) && (await open().restore(session, path))
+    },
+    async restoreDatabases(devices, first) {
+      if (!existsSync(resticProgram())) return
+      await restoreLogs(devices, ['--include', `**/${encodeURIComponent(first)}`])
+      owe(devices)
     },
   }
 }

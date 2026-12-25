@@ -22,6 +22,7 @@ import { placeBoard, readSession } from './resume.ts'
 import { HOOK_EVENTS, MAX_KEYS, type Device as Machine, type DeviceRef, type Mail, type Mailed, type Routed } from '../../relay/protocol.ts'
 import { agentsOf, changesSince, indexesIn, indexKeyOf, isCopy, isSameListing, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
 import { serveShell } from './shell.ts'
+import { keepDatabaseLogs } from './databases.ts'
 import { keepSnapshots } from './snapshots.ts'
 import { startSync, type Sync } from './sync.ts'
 import { followMarks, MARKS_DATABASE } from './marks.ts'
@@ -422,6 +423,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   let place = (_session: string): void => undefined
   let lookup: Capture['repositoryOf'] = async () => undefined
   let keyValueChanged: (store: string, keys: readonly string[]) => void = () => undefined
+  const databaseLogs = keepDatabaseLogs(join(stateFolder(), 'backup', 'databases'))
   const marks = followMarks({
     relay,
     db,
@@ -433,7 +435,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     },
     keyValueChanged: (store, keys) => keyValueChanged(store, keys),
     failed: readFailed('the marks'),
-    restore: (history, path) => snapshots.restore(history, path),
+    restore: (devices) => snapshots.restoreDatabases(devices, MARKS_DATABASE),
   })
   const sharedNow = async (): Promise<Shared> => {
     await marks.opened
@@ -608,7 +610,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     (session, error) => problems.set(`upload ${session}`, error),
     () => relay.state.is === 'connected',
   )
-  const snapshots = keepSnapshots({ database: marks.backup, relay, device, db, problems, holders: () => capture.holders.known(), dataFolders: () => capture.dataFolders })
+  const snapshots = keepSnapshots({ databases: databaseLogs, relay, device, db, problems, holders: () => capture.holders.known(), dataFolders: () => capture.dataFolders })
   const fileChanged = (session: string, tool: Tool, path: string): void => {
     queue.add(session, tool, path)
     snapshots.changed(session, path)
@@ -2234,7 +2236,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       void providers('cmod/Database').then((databases) => {
         const here = databases.find((each) => each.device.id === device.id)
         if (here === undefined) marks.openNone()
-        else void marks.open(here).catch(readFailed('the marks'))
+        else {
+          databaseLogs.open(here)
+          void marks.open(here).catch(readFailed('the marks'))
+        }
         if (here === undefined) return console.error(`${new Date().toISOString()} anyhost syncs no database, as cmod serve on ${device.name} provides no cmod/Database.`)
         const to = { id: DeviceId.parse(device.id), name: device.name, os: osOf(device.os), arch: archOf(device.arch) }
         databaseSync = startSync({
