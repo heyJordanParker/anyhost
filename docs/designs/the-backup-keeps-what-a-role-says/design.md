@@ -6,7 +6,7 @@
 > one thing to consider is that we're moving a lot of my orchestration & ideation to our board & that is becoming the critical thing to preserve
 > individual agent sessions are slowly & steadily stopping to store states & ideas while I work at a higher level of abstraction
 
-Sessions get 30 days. The Board stays whole and forever, by [its own design](../the-board-is-in-the-backup/design.md).
+Sessions get 30 days, and the Board stays forever, by [its own design](../the-board-is-in-the-backup/design.md).
 
 > cto                      <- every session you open yourself
 > no, that's unnecessary
@@ -41,7 +41,7 @@ In [requests.md](requests.md), with "agents that I started need full history, fo
 
 Jordan pays for a store that is mostly junk. On 12-24 R2 holds 91.96 GB for anyhost and takes 39,887 paid calls a day, more than the free 33,000. restic holds only the last 7 days, so the old store can't go. Nothing lets a session leave, so a test that answers "ok" stays as long as his planning did.
 
-One case: Cloudflare charged him $13 in December, and he asked why.
+One case: Cloudflare charged him $13 in December.
 
 ## Why
 
@@ -63,10 +63,10 @@ Every session goes into restic whole, and leaves 30 days after its last turn unl
 ## User's perspective
 
 - He writes nothing. One line in a role or an agent changes how long its sessions stay.
-- He gives up the backup of a session 30 days after its last turn, his own too. Its files stay on their device.
-- Every session from before the change stays in the backup, once and for good.
-- He makes no key. Moving and opening a session work as today. Reading one unused for a day, whose device is off, is as fast on the Mac Studio as now, and up to 1.5 seconds slower on dev-nbg-1. [cost.md](cost.md) holds the times.
-- A session he deletes in his list keeps its files, so he can bring it back as today. One whose files were deleted leaves R2 30 days later, not never.
+- He gives up the backup of a session 30 days after its last turn, his own too. Its files stay on their device. When that device is off or lost, he can't open the session from another one, where R2 still holds it today.
+- A session from before the change stays, unless he deletes it or writes a line for its role or agent.
+- He makes no key. Moving a session works as today. Reading one unused for a day, whose device is off, is as fast on the Mac Studio as now, and up to 1.5 seconds slower on dev-nbg-1. [cost.md](cost.md) holds the times.
+- A session he deletes in his list keeps its files, so he can bring it back. One whose files were deleted leaves R2 30 days later, not never.
 
 ## UX
 
@@ -104,7 +104,7 @@ The agent's own line wins over its roles', and no line means `30d`. [policy.md](
 
 ### Sessions from before the change
 
-They hold plans that are on no Board, and nothing on record tells those from a test. So all 5,547 go in once and stay: 8.5 GB as they are now, and 0.7 GB from before a compaction. Agents' work and tests are about 1.4 GB of it. No session changes its agent, and no list has to be checked by hand.
+They hold plans that are on no Board, and nothing on record tells those from a test. So for those 5,547, no line means `forever`. A line he writes covers them too, and a deleted one leaves 30 days later, as any other. They are 8.5 GB as they are now, and 0.7 GB from before a compaction. Agents' work and tests are about 1.4 GB of it. No session changes its agent, and no list has to be checked by hand.
 
 ### What leaves the old store
 
@@ -113,8 +113,6 @@ A session's old copy goes once it is unused for a day and a newer snapshot holds
 ### Cost
 
 R2 goes from 92.0 GB to about 26, and paid calls from 39,887 a day to between 16,500 and 19,000. [cost.md](cost.md) holds each number with its source, and how long a read takes.
-
-`rewriteNext` goes, a session is sealed at most once an hour, the 6 MB list of a device's sessions is written once a minute, and no snapshot is per session.
 
 ### The five questions
 
@@ -182,7 +180,7 @@ Designs: [the-board-is-in-the-backup](../the-board-is-in-the-backup/design.md) k
 - An idle session with no journal restores byte for byte.
 - A `30d` one leaves restic on day 31 and stays on the disk. A `forever` one stays.
 - An agent's own line wins over its role's. A line with a value of no known type deletes nothing, and doctor names it.
-- A session from before the change stays after 31 days.
+- A session from before the change stays after 31 days, leaves once its agent gets `keep: none`, and leaves 30 days after its files were deleted.
 - A session with no snapshot keeps its journal, and one used again uploads it.
 - With 600 snapshots kept, one snapshot makes at most 4 lists and 5 puts.
 - A session busy for 3 hours is sealed at most 3 times.
@@ -197,6 +195,7 @@ Designs: [the-board-is-in-the-backup](../the-board-is-in-the-backup/design.md) k
 
 ## Revisions
 
+- 6: a line and a delete reach the sessions from before the change too. Wrong in 5: they never left.
 - 5: after his answer of 12-25. No role or agent stays forever, the Board does, in its own design. The sort of old sessions is gone: all of them stay, for about 1.4 GB more.
-- 4: what his 43 GB words still wait for, the three big sessions, restic's size by part, and a read timed on the computers that would do it, with restic's key kept in memory. Refused in 3: the sizes and the slower read.
-- 1 to 3: the backup of revision 50 without the move, the list, or the relay. Refused: what leaves R2, the paid calls, and the slower read were not shown.
+- 4: his 43 GB words, the three big sessions, and a read timed on the computers that would do it.
+- 1 to 3: refused, because what leaves R2, the paid calls, and the slower read were not shown.
