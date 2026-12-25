@@ -71,7 +71,7 @@ Whoever owns data hands the backup its name, its files, and until when to keep t
 
 ## UX
 
-He opens `~/.agents/roles/builder.md` and writes `backup: none`. Within a day no builder's session is in R2. No UX.md changes.
+He opens `~/.agents/roles/builder.md` and writes `backup: none`. The next snapshot names no builder's session, and within 7 days none is in R2. No UX.md changes.
 
 ## Architecture
 
