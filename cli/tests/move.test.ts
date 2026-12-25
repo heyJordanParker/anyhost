@@ -3,7 +3,8 @@ import { test } from './test.ts'
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
-import { claimOn, cmodServeOf, holdClones, hookOn, isUploaded, LAPTOP, logOf, machineFor, postTo, programRun, roots, runningOn, runsOn, serveOn, SESSION, spawnForTest, stepsOf, temporaryFolder, stopsOf, uploadsOf, withCmod, WORKER, workerOn } from './program.ts'
+import { indexKeyOf } from '../src/sessions.ts'
+import { claimOn, cmodServeOf, holdClones, hookOn, isIndexed, isUploaded, LAPTOP, logOf, machineFor, postTo, programRun, roots, runningOn, runsOn, serveOn, SESSION, spawnForTest, stepsOf, temporaryFolder, stopsOf, uploadsOf, withCmod, WORKER, workerOn } from './program.ts'
 
 test("a move waits for the turn to end, releases the laptop's copy through cmod, uploads and seals the session, and the worker restores it and opens it through cmod, which resumes it as the same agent", async () => {
   const relay = await memoryRelay()
@@ -40,7 +41,7 @@ test("a move waits for the turn to end, releases the laptop's copy through cmod,
   expect(await claimOn(laptop.socket)).toMatchObject({ machine: WORKER.name, move: { step: 'moved' } })
 }, 60_000)
 
-test('a session that started since the last upload moves at once, and the worker runs it with what was said in it', async () => {
+test('a session that started since the last upload moves once its first turn ends, and the worker runs it with what was said in it', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP, { uploadEvery: 900 })
   const worker = await workerOn(relay)
@@ -52,11 +53,17 @@ test('a session that started since the last upload moves at once, and the worker
   mkdirSync(dirname(transcriptIn(home)), { recursive: true })
   writeFileSync(transcriptIn(home), `{"type":"user","cwd":"${join(home, 'work')}","sessionId":"${SESSION}","message":{"role":"user","content":"Book the hotel"}}\n`)
   const claude = spawnForTest(['sleep', '600'])
-  writeFileSync(join(home, '.claude', 'sessions', `${claude.pid}.json`), JSON.stringify({ pid: claude.pid, sessionId: SESSION, kind: 'interactive', cwd: join(home, 'work'), status: 'idle', statusUpdatedAt: Date.now() }))
+  const status = (value: string): void => writeFileSync(join(home, '.claude', 'sessions', `${claude.pid}.json`), JSON.stringify({ pid: claude.pid, sessionId: SESSION, kind: 'interactive', cwd: join(home, 'work'), status: value, statusUpdatedAt: Date.now() }))
+  status('busy')
   await hookOn(laptop.socket, 'started', join(home, 'work'))
   const holder = (await relay.claims()).get(SESSION)
+  await until(() => isIndexed(relay, LAPTOP, SESSION), "the laptop's index listing the session", 15_000)
+  await relay.objects.delete(indexKeyOf(LAPTOP.id))
 
   await postTo(laptop.socket, '/move', { session: SESSION, machine: WORKER.name })
+  await until(() => /waits for|could not place/.test(worker.logged()), 'the worker answering the move while the turn runs')
+  status('idle')
+  await hookOn(laptop.socket, 'turnEnd', join(home, 'work'))
   const { last } = await stepsOf(laptop.socket)
 
   expect(holder).toBeUndefined()

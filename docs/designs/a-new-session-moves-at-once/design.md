@@ -19,11 +19,13 @@ A move while a machine is off is not part of this design.
 Jordan starts a session and moves it to another machine within its first 15 minutes. anyhost prints "Kept here", though nobody pressed Keep it here, and the session stays. On 12-25 Herdr's agent tried it four times on two new test sessions of the MacBook, and none moved. On 12-18 the same happened to a session opened a minute before.
 
 ### Cause
-A session has no holder in the relay until its first upload, which runs every 900 seconds. `move` asks the relay to place the session without claiming it first. The other machine then reads a session that nobody holds and that is wanted there, so it takes it at once. R2 has no journal of it, so the restore fails, and that machine calls the move off. The Mac Studio logged "The bucket holds no journal of" each session, 0.2 to 4 seconds after each move began.
+A session is in no list and has no holder in the relay until its first upload, which runs every 900 seconds. The other machine takes a session as soon as the relay's row wants it there. It reads the lists first and asks for the claim after that. So it met a session that no machine lists, failed, and took its wish back. The machine that ran the session read that as a move the person called off, and printed "Kept here".
 
-With it taken away: `move` claims the session first, and the new test in `cli/tests/move.test.ts` moves it.
+`move` now claims the session first, which was half of the fix. Version 0.33.1 had only that half, and a real move of a 2 second old session from the MacBook to the Mac Studio still ended with "Kept here". The Mac Studio logged "No machine lists the session" 0.3 seconds after the move began.
 
-With it back: the same test ends with "Kept 11111111 here, so it does not move to anyhost-a.", the line that Herdr's agent got.
+With it taken away: the other machine asks for the claim before it reads anything, hears that the first one still holds it, and waits. The test in `cli/tests/move.test.ts` moves the session once its turn ends.
+
+With it back: the same test ends with "anyhost-a could not take the session: No machine lists the session".
 
 ## Why
 A move works from a session's first minute, so Jordan never has to press it again.
@@ -35,13 +37,13 @@ none
 A move of a session that is not uploaded yet always fails. Once it is uploaded, a move works.
 
 ## Solution
-`move` claims the session for the machine that runs it, and only then asks for the other one.
+`move` claims the session for the machine that runs it, and only then asks for the other one. The other machine claims it before it reads the lists, so it waits until the first one lets go. A move that the other machine called off says why, and no longer that it was kept here.
 
 ## User's perspective
 A move of a new session works on the first try. Nothing else changes.
 
 ## UX
-none. Each line of a move stays as it is.
+A move that the other machine could not take says so with its reason, as a failed move already does. It said "Kept here", which is the line for Keep it here.
 
 ## Architecture
 ```text
@@ -50,7 +52,9 @@ move, on the machine that runs the session
   want              the row names the machine it should run on
   upload, seal      every byte is in R2
   forget            the row names no holder, so the other machine may take it
-other machine       waits while the row has a holder, then restores and runs it
+other machine
++ claim             refused while the row names a holder, so it waits for the forget
+  restore, run      reads the lists and R2 only once it holds the session
 ```
 
 The claims row says who may take a session: a row with no holder means that its last one let it go. A session that never had a row reads the same, and `move` was the one step that let another machine see it. `start` on another machine already claims first.
@@ -189,6 +193,7 @@ none
 
 ## Plan
 1. `move` claims the session before it asks for the other machine. A new session then moves.
+2. The other machine claims the session before it reads the lists, and a move it calls off names its reason.
 
 ## Verification
 - `bun test --cwd cli ./tests/move.test.ts`: a session that was never uploaded moves, and the other machine runs it with its messages. The six other moves work as before.
@@ -200,3 +205,4 @@ none
 
 ## Revisions
 1. The first design.
+2. The other machine claims first too, because a real move with 0.33.1 still failed.
