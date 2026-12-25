@@ -1,9 +1,9 @@
 import { expect } from 'bun:test'
 import { test } from './test.ts'
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
-import { claimOn, cmodServeOf, holdClones, isUploaded, LAPTOP, logOf, postTo, programRun, roots, runningOn, runsOn, serveOn, SESSION, spawnForTest, stepsOf, temporaryFolder, stopsOf, uploadsOf, withCmod, WORKER, workerOn } from './program.ts'
+import { claimOn, cmodServeOf, holdClones, hookOn, isUploaded, LAPTOP, logOf, machineFor, postTo, programRun, roots, runningOn, runsOn, serveOn, SESSION, spawnForTest, stepsOf, temporaryFolder, stopsOf, uploadsOf, withCmod, WORKER, workerOn } from './program.ts'
 
 test("a move waits for the turn to end, releases the laptop's copy through cmod, uploads and seals the session, and the worker restores it and opens it through cmod, which resumes it as the same agent", async () => {
   const relay = await memoryRelay()
@@ -38,6 +38,31 @@ test("a move waits for the turn to end, releases the laptop's copy through cmod,
   expect(isEndedAsWorkerRan).toBe(true)
   expect(logOf(laptop.folder, 'cmod.log').filter((line) => line.startsWith('sessions release') || line.startsWith('sessions end'))).toEqual([`sessions release ${SESSION}`])
   expect(await claimOn(laptop.socket)).toMatchObject({ machine: WORKER.name, move: { step: 'moved' } })
+}, 60_000)
+
+test('a session that started since the last upload moves at once, and the worker runs it with what was said in it', async () => {
+  const relay = await memoryRelay()
+  const laptop = await machineFor(relay, LAPTOP, { uploadEvery: 900 })
+  const worker = await workerOn(relay)
+  await serveOn(laptop.env)
+  await until(() => relay.isConnected(LAPTOP.id), 'the laptop connecting')
+  const [home, workerHome] = [laptop.env['HOME'] ?? '', worker.env['HOME'] ?? '']
+  const transcriptIn = (folder: string): string => join(folder, '.claude', 'projects', join(folder, 'work').replace(/[^a-zA-Z0-9]/g, '-'), `${SESSION}.jsonl`)
+  mkdirSync(join(home, 'work'), { recursive: true })
+  mkdirSync(dirname(transcriptIn(home)), { recursive: true })
+  writeFileSync(transcriptIn(home), `{"type":"user","cwd":"${join(home, 'work')}","sessionId":"${SESSION}","message":{"role":"user","content":"Book the hotel"}}\n`)
+  const claude = spawnForTest(['sleep', '600'])
+  writeFileSync(join(home, '.claude', 'sessions', `${claude.pid}.json`), JSON.stringify({ pid: claude.pid, sessionId: SESSION, kind: 'interactive', cwd: join(home, 'work'), status: 'idle', statusUpdatedAt: Date.now() }))
+  await hookOn(laptop.socket, 'started', join(home, 'work'))
+  const holder = (await relay.claims()).get(SESSION)
+
+  await postTo(laptop.socket, '/move', { session: SESSION, machine: WORKER.name })
+  const { last } = await stepsOf(laptop.socket)
+
+  expect(holder).toBeUndefined()
+  expect(last.line).toMatch(/restored .* and runs it\.$/)
+  expect(runsOn(worker.folder).map(({ session }) => session)).toEqual([SESSION])
+  expect(readFileSync(transcriptIn(workerHome), 'utf8')).toContain('Book the hotel')
 }, 60_000)
 
 test('a move of a session whose first frame R2 lost uploads its files whole again, and the worker restores every byte', async () => {
