@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { dirname, join } from 'node:path'
 import { memoryRelay, until } from './memory.ts'
 import { indexKeyOf } from '../src/sessions.ts'
-import { claimOn, cmodServeOf, holdClones, hookOn, isIndexed, isUploaded, LAPTOP, logOf, machineFor, postTo, programRun, roots, runningOn, runsOn, serveOn, SESSION, spawnForTest, stepsOf, temporaryFolder, stopsOf, uploadsOf, withCmod, WORKER, workerOn } from './program.ts'
+import { claimOn, cmodServeOf, holdClones, hookOn, isIndexed, isUploaded, LAPTOP, logOf, machineFor, OTHER_SESSION, postTo, programRun, roots, runningOn, runsOn, serveOn, SESSION, spawnForTest, stepsOf, temporaryFolder, stopsOf, uploadsOf, withCmod, WORKER, workerOn } from './program.ts'
 
 test("a move waits for the turn to end, releases the laptop's copy through cmod, uploads and seals the session, and the worker restores it and opens it through cmod, which resumes it as the same agent", async () => {
   const relay = await memoryRelay()
@@ -91,6 +91,28 @@ test('a move of a session whose first frame R2 lost uploads its files whole agai
   const restored = readFileSync(join(workerHome, '.claude', 'projects', workerCwd.replace(/[^a-zA-Z0-9]/g, '-'), `${SESSION}.jsonl`), 'utf8')
   expect(restored).toBe(readFileSync(laptop.transcript, 'utf8').replaceAll(laptop.env['HOME'] ?? '', workerHome))
   expect(readFileSync(join(workerCwd, 'notes.txt'), 'utf8')).toBe('the plan for the trip\n')
+}, 60_000)
+
+test('a move uploads its session while the backup is still at a large session, as after a restart', async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay)
+  const worker = await workerOn(relay)
+  const linesOf = (session: string): string => `{"type":"user","cwd":"${laptop.cwd}","sessionId":"${session}","message":{"role":"user","content":"${'Book the ferry. '.repeat(100_000)}"}}\n`
+  const backup = Promise.withResolvers<void>()
+  let isBackingUp = false
+  relay.before = (op) => (op.op === 'commit' && op.frames.some(({ session }) => session === OTHER_SESSION) ? ((isBackingUp = true), backup.promise) : undefined)
+  writeFileSync(join(dirname(laptop.transcript), `${OTHER_SESSION}.jsonl`), linesOf(OTHER_SESSION))
+  await until(() => isBackingUp, 'the backup of the large session')
+  writeFileSync(laptop.transcript, linesOf(SESSION), { flag: 'a' })
+
+  await postTo(laptop.socket, '/move', { session: SESSION, machine: WORKER.name })
+  const { last } = await stepsOf(laptop.socket)
+  const isStillBackingUp = !(await relay.claims()).has(OTHER_SESSION)
+  backup.resolve()
+
+  expect(last.step).toBe('moved')
+  expect(isStillBackingUp).toBe(true)
+  expect(runsOn(worker.folder).map(({ session }) => session)).toEqual([SESSION])
 }, 60_000)
 
 test('a move to a machine that is offline keeps the session here, with its claim, running on', async () => {

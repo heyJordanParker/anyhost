@@ -335,6 +335,45 @@ export class UploadQueue {
   }
 }
 
+type Turn = { readonly session: string; readonly start: () => Promise<void> }
+type TurnLine = { readonly waiting: Turn[]; isBusy: boolean }
+
+class JobLines {
+  private readonly background: TurnLine = { waiting: [], isBusy: false }
+  private readonly moves: TurnLine = { waiting: [], isBusy: false }
+  private readonly moving = new Set<string>()
+
+  inTurn<T>(session: string, run: () => Promise<T>): Promise<T> {
+    return new Promise((resolve, reject) => this.join(this.moving.has(session) ? this.moves : this.background, [{ session, start: () => run().then(resolve, reject) }]))
+  }
+
+  async forMove(session: string, work: () => Promise<void>): Promise<void> {
+    this.moving.add(session)
+    const at = this.background.waiting.findIndex((turn) => turn.session === session)
+    if (at >= 0) this.join(this.moves, this.background.waiting.splice(at, 1))
+    try {
+      await work()
+    } finally {
+      this.moving.delete(session)
+    }
+  }
+
+  private join(line: TurnLine, turns: readonly Turn[]): void {
+    line.waiting.push(...turns)
+    this.next(line)
+  }
+
+  private next(line: TurnLine): void {
+    const turn = line.isBusy ? undefined : line.waiting.shift()
+    if (turn === undefined) return
+    line.isBusy = true
+    void turn.start().then(() => {
+      line.isBusy = false
+      this.next(line)
+    })
+  }
+}
+
 type Upkeep = {
   readonly sealWaits: readonly (readonly [string, { readonly failures: number; readonly passes: number }])[]
 }
@@ -569,21 +608,16 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     if (answer === undefined) throw new Error(failure || `anyhost work for ${what} exited with ${child.exitCode} and answered nothing.`)
     return answer
   }
-  let jobs: Promise<unknown> = Promise.resolve()
-  const inTurn = <T>(run: () => Promise<T>): Promise<T> => {
-    const ran = jobs.then(run)
-    jobs = ran.catch(() => undefined)
-    return ran
-  }
+  const jobs = new JobLines()
   const uploadInJob = (changed: Changed): Promise<Set<string>> =>
-    inTurn(async () => {
+    jobs.inTurn(changed.session, async () => {
       const { left = [] } = await runJob({ upload: { session: changed.session, tool: changed.tool, paths: [...changed.paths] } }, changed.session)
       startCode(capture, changed.session, changed.tool, problems)
       return new Set(left)
     })
   let isRewriting = true
   const upkeepInJob = (): Promise<void> =>
-    inTurn(async () => {
+    jobs.inTurn('', async () => {
       if (!isRewriting && !isUpkeepDue(capture)) return
       const codeBusy = [...new Set([...capture.codeRuns.keys(), ...capture.codeWaiting.keys()])]
       const { again = [], upkeep, rewrote = false } = await runJob({ upkeep: { ...upkeepOf(capture), codeBusy } }, 'the seals and rewrites')
@@ -706,7 +740,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       return checkouts
     },
     queue: fileChanged,
-    flush: (session, signal, onRelay) => queue.flush(session, signal, onRelay),
+    flush: (session, signal, onRelay) => jobs.forMove(session, () => queue.flush(session, signal, onRelay)),
     running: readRunningNow,
     shown: shownNow,
     onRunningChange,
