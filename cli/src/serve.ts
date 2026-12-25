@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline'
 import { provide, providers, type BoardTasks, type BoardThread, type BoardThreads, type Usage } from '@cmodjs/core/mod.js'
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
 import { DeviceId } from '@cmodjs/core/ids.js'
+import type { Pane, Split, Workspace, WorkspaceChange } from '@cmodjs/core/workspace.js'
 import { NOTHING_SHOWN, shownFrom, shownOf, shownTogether, type Shown } from './activity.ts'
 import { changedFiles, countedRelay, dropUnheld, RESYNC_MS, forgetUnstarted, indexForkStarts, recordName, isHeavyUpload, isListedHere, isUpkeepDue, journalOf, openCapture, recordFolder, recordInstance, recordParent, recordRoles, recordPlace, unkeyedSessions, unnamedForks, recordSource, type Repository, followSummary, relistSessions, openDatabase, RECENT_MS, rewriteNext, readsKeptIn, keptAnswer, sealQuiet, sessionsOf, startCode, startLineOffsets, uploadSessions, writeIndex, type Capture, type Summarized, type Changed, type Problems } from './capture.ts'
 import { pausedSessions, resumeStops, RUNNING_MS } from './move.ts'
@@ -103,6 +104,7 @@ const ENDED: ReadonlySet<AgentState> = new Set(['archived', ...GONE])
 const CMOD_SESSION_LABEL = 'cmod.session'
 const UPDATE_FIRST_MS = 60_000
 const UPDATE_MOST_MS = 60 * 60_000
+const panesOf = (layout: Split | Pane): readonly Pane[] => ('children' in layout ? layout.children.flatMap(panesOf) : [layout])
 const SHOWN_EVERY_MS = 30_000
 const CMOD_SHOWN_EVERY_MS = 5000
 const ROUTES = 'anyhost serves GET /status, /machines, /agents, /shell, /claims/<session> and /debug/profile?seconds=<n>, POST /connect, /connect/account, /connect/r2, /join, /machines/add, /machines/invite, /machines/remove, /move, /move/keep, /new, /agents/tell, /agents/open, /agents/archive, /agents/settle, /agents/snooze, /agents/visit, /agents/pin, /agents/delete, /agents/fork, /agents/show, /organize, /projects/name, /settings, /sessions/changed and /shown'
@@ -797,12 +799,14 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   const sessionNamed = (asked: string): Promise<string> => sessionOf(capture, asked, listedAgents)
   const archiveSession = async (asked: string, archived: boolean): Promise<void> => void (await archive(marks, await sessionNamed(asked), archived))
+  let closePanes: (session: string) => Promise<void> = async () => undefined
   const deleteSession = async (asked: string): Promise<string> => {
     const session = await sessionNamed(asked)
     const parent = (await listedAgents()).find(({ id }) => id === session)?.parent ?? ''
     await (parent !== '' ? askPurge(marks, session) : markDeleted(marks, session, true))
     if (runningNow.some(({ id }) => id === session)) await endSession(session)
     sessionsChanged()
+    await closePanes(session)
     return session
   }
   const dropSessionsNobodyHolds = async (only?: string): Promise<number> => {
@@ -1891,6 +1895,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       relay.on('presence', () => machinesChanged('machines'))
       relay.on('cmod', ({ from, message }) => devices.tell('Message', { device: from.id, message }))
       showToCmod = (session) => connection.call('cmod/UI', 'show', [session, 'anyhost', [], { isVisible: true }])
+    closePanes = async (session) => {
+      const { tabs } = (await connection.call('cmod/Workspace', 'get', [])) as Workspace
+      const panes = tabs.flatMap(({ root }) => panesOf(root)).flatMap((pane) => ('session' in pane && pane.session === session ? [pane.id] : []))
+      if (panes.length > 0) await connection.call('cmod/Workspace', 'change', [{ id: crypto.randomUUID(), app: 'anyhost', operations: [{ type: 'close', panes }] } satisfies WorkspaceChange])
+    }
     mailToCmod = (session, text, mail) => connection.call('cmod/Sessions', 'send', [session, { text, ...mail }]) as Promise<Mailed>
       const archives = provide('cmod/Archive', {
         archive: async (session) => {
