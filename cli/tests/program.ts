@@ -675,6 +675,8 @@ function startCmodServe(machine: { readonly env: Record<string, string> }, relay
   const listed: string[] = []
   const shown: string[] = []
   const sent: unknown[] = []
+  const tabs: unknown[] = []
+  const closed: string[] = []
   const reads: string[] = []
   const databaseListeners: { remove(): void }[] = []
   const forgetDatabases = (): void => {
@@ -783,13 +785,23 @@ function startCmodServe(machine: { readonly env: Record<string, string> }, relay
     if (message.method === '$/listen' && params['initial'] !== undefined) void syncListener(String(params['id']))
     if (message.method === 'cmod/UI.show') shown.push(String((message.params as readonly unknown[])[0]))
     if (message.method === 'cmod/Sessions.send') sent.push(message.params)
+    if (message.method === 'cmod/Workspace.change' && message.id !== undefined) {
+      const [{ operations }] = message.params as readonly [{ readonly operations: readonly { readonly panes: readonly string[] }[] }]
+      const panes = operations.flatMap((operation) => operation.panes)
+      const sessions = (tabs as readonly { readonly root: { readonly id: string; readonly session?: string } }[]).flatMap(({ root }) => (panes.includes(root.id) && root.session !== undefined ? [root.session] : []))
+      const { id } = message
+      return void Promise.all(sessions.map((session) => request('cmod/Archive.archive', [session]))).then(() => {
+        closed.push(...panes)
+        send({ jsonrpc: '2.0', id, result: { revisions: {}, skipped: [] } })
+      })
+    }
     if (message.method === 'cmod/Sessions.update' && message.id !== undefined) {
       const [session = '', { repositoryUrl } = {}] = message.params as readonly [string?, { readonly repositoryUrl?: string | null }?]
       updated.push(message.params)
       const refused = repositoryUrl === undefined ? undefined : update(session, repositoryUrl)
       return send(refused === undefined ? { jsonrpc: '2.0', id: message.id, result: null } : { jsonrpc: '2.0', id: message.id, error: { code: -32000, message: refused } })
     }
-    const answer = message.method === 'cmod/UI.show' ? null : message.method === 'cmod/Sessions.repository' ? repositoryOf(String((message.params as readonly unknown[])[0])) : message.method === 'cmod/Sessions.send' ? { state: 'queued' } : message.method === '$/provide' || message.method === '$/listen' ? {} : message.method === '$/providers' ? (params['interface'] === 'cmod/Terminal' ? terminals : params['interface'] === 'cmod/Providers' ? [terminal] : params['interface'] === 'cmod/Database' ? [...(databasesOf.get(relay)?.values() ?? [])].map((each) => ({ mod: 'cmod', program: 'cmod', device: each.device })) : []) : undefined
+    const answer = message.method === 'cmod/UI.show' ? null : message.method === 'cmod/Workspace.get' ? { spaces: [], tabs } : message.method === 'cmod/Sessions.repository' ? repositoryOf(String((message.params as readonly unknown[])[0])) : message.method === 'cmod/Sessions.send' ? { state: 'queued' } : message.method === '$/provide' || message.method === '$/listen' ? {} : message.method === '$/providers' ? (params['interface'] === 'cmod/Terminal' ? terminals : params['interface'] === 'cmod/Providers' ? [terminal] : params['interface'] === 'cmod/Database' ? [...(databasesOf.get(relay)?.values() ?? [])].map((each) => ({ mod: 'cmod', program: 'cmod', device: each.device })) : []) : undefined
     if (message.method !== undefined && message.id !== undefined) send(answer === undefined ? { jsonrpc: '2.0', id: message.id, error: { code: -32601, message: `The stand-in for cmod serve answers no ${message.method}.` } } : { jsonrpc: '2.0', id: message.id, result: answer })
     if (message.method === undefined && message.id !== undefined) answers.get(message.id)?.(message)
     changed()
@@ -829,6 +841,8 @@ function startCmodServe(machine: { readonly env: Record<string, string> }, relay
     listed,
     shown,
     sent,
+    tabs,
+    closed,
     reads,
     keys,
     remembered,

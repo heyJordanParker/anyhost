@@ -2,7 +2,11 @@ import { appendFileSync } from 'node:fs'
 import { expect } from 'bun:test'
 import { test } from './test.ts'
 import { memoryRelay, until } from './memory.ts'
-import { cmodServeOf, hookOn, OTHER_SESSION, runningOn, SESSION, workerOn } from './program.ts'
+import { cmodServeOf, hookOn, OTHER_SESSION, postTo, runningOn, SESSION, workerOn } from './program.ts'
+
+type Cmod = ReturnType<typeof cmodServeOf>
+const archivedOn = (cmod: Cmod) => cmod.call('cmod/Archive', 'archived') as Promise<string[]>
+const toldOn = (cmod: Cmod): unknown[] => cmod.heard.map(({ payload }) => payload).filter((payload) => (payload as { readonly session?: string }).session === SESSION && 'isArchived' in (payload as object))
 
 test('a session archived through cmod/Archive on one machine is archived on every machine, each is told, and archived leaves it out once it is unarchived', async () => {
   const relay = await memoryRelay()
@@ -13,8 +17,6 @@ test('a session archived through cmod/Archive on one machine is archived on ever
     await cmod.provides('cmod/Archive')
     await cmod.listen('cmod/Archive', 'Change')
   }
-  const archivedOn = (cmod: typeof here) => cmod.call('cmod/Archive', 'archived') as Promise<string[]>
-  const toldOn = (cmod: typeof here): unknown[] => cmod.heard.map(({ payload }) => payload).filter((payload) => (payload as { readonly session?: string }).session === SESSION && 'isArchived' in (payload as object))
   await until(async () => (await archivedOn(there)).length === 0, 'the worker answering')
 
   await here.call('cmod/Archive', 'archive', SESSION)
@@ -41,4 +43,20 @@ test('archived leaves out a session prompted since its archive', async () => {
 
   await until(async () => ((await cmod.call('cmod/Archive', 'archived')) as string[]).length === 0, 'the prompt ending the archive')
   expect(before).toEqual([SESSION])
+}, 60_000)
+
+test("deleting a session closes the panes that show it and never archives it, so an open restores it to where it was", async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay)
+  const cmod = cmodServeOf(laptop)
+  cmod.tabs.push({ id: 'tab-a', root: { id: 'pane-a', session: SESSION } }, { id: 'tab-b', root: { id: 'pane-b', session: OTHER_SESSION } })
+  await cmod.provides('cmod/Archive')
+  await cmod.listen('cmod/Archive', 'Change')
+
+  await postTo(laptop.socket, '/agents/delete', { session: SESSION })
+  const whileDeleted = { closed: [...cmod.closed], archived: await archivedOn(cmod) }
+  await postTo(laptop.socket, '/agents/open', { session: SESSION })
+
+  expect(whileDeleted).toEqual({ closed: ['pane-a'], archived: [] })
+  expect({ archived: await archivedOn(cmod), told: toldOn(cmod) }).toEqual({ archived: [], told: [] })
 }, 60_000)
