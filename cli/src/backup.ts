@@ -179,7 +179,7 @@ export function openBackup({ relay, device, folder, program }: { readonly relay:
     async restoreFiles(tag, host, target, choice) {
       await repository()
       const { code, error } = await run(['restore', 'latest', '--host', host, '--tag', tag, '--target', target, ...choice])
-      if (code === 0) return (await Array.fromAsync(new Bun.Glob(`**/${tag}`).scan({ cwd: target, onlyFiles: false }))).map((path) => join(target, path))
+      if (code === 0) return (await Array.fromAsync(new Bun.Glob(`**/${tag}`).scan({ cwd: target, onlyFiles: false, dot: true }))).map((path) => join(target, path))
       if (code === NO_SNAPSHOT && error.includes('no snapshot found')) return []
       throw new Error(`restic restore of ${tag} from ${host} failed with ${code}: ${error}`)
     },
