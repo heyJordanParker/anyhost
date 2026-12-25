@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.33.3] - 2026-12-25
+
+### Fixed
+- A message or a session start that comes from another computer says who made it. The next major version of cmod refuses one that names nobody, so messages between your computers would have stopped. anyhost now needs cmod 36.0.0.
+
 ## [0.33.2] - 2026-12-25
 
 ### Fixed
