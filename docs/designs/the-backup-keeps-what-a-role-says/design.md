@@ -1,51 +1,52 @@
-# A role or an agent says how long the backup keeps its sessions
+# Everything you plan is backed up, for as long as you say
 
 ## Request
 
 12-25:
-> one thing to consider is that we're moving a lot of my orchestration & ideation to our board & that is becoming the critical thing to preserve
-> individual agent sessions are slowly & steadily stopping to store states & ideas while I work at a higher level of abstraction
+> backup: 90d is WAY nicer
+> backup: forever
+> or whatever
 
-Sessions get 30 days, and the Board stays forever, by [its own design](../the-board-is-in-the-backup/design.md).
+The line is `backup: 90d`.
+
+> also half of this proposal is completely oblivious to the strategic changes we're making; this needs to properly be reshaped
+
+The backup is one part with one call. It holds for one app or several, for any harness, and wherever the Board is. What only today's sync needs is out of it.
+
+> one thing to consider is that we're moving a lot of my orchestration & ideation to our board & that is becoming the critical thing to preserve
+
+The Board stays whole and forever. Anyone who owns data names it to the backup, so nothing is forgotten again.
 
 > cto                      <- every session you open yourself
 > no, that's unnecessary
 
-No role and no agent keeps its sessions forever unless he writes it.
-
-> it does but we didnt' have the board being used properly on Sunday
-
-He takes back "agents that I started need full history, forever". The sessions from before the change stay, because their plans are on no Board.
+No role and no agent stays forever unless he writes it.
 
 > we should still be able to define the retention per role and per agent in their frontmatter (agents override roles if there's conflict)
 
-`backup: { keep }`, in a role or an agent. The agent's line wins.
+The agent's line wins.
 
-> also we need to make our roles actually work like multiple inheritance with agents – their frontmatter would get combined and overriden by the actual agent
-> ie. role 1 defines field 1 as test, role 2 defines files 1 as test 2, agent gets both
-> fields should have types.
-
-cmod joins roles, so this is asked of cmod. Here `keep` has a type, and when an agent gets two values from its roles, the longest one holds.
-
-> update your proposal according to this & without blocking for the new format for agents to store shit
-
-This waits for nothing cmod still has to build.
-
-[requests.md](requests.md) holds his posts of 12-22 and 12-23, each with the part that does it. Two of them are not fully met: about 26 GB stay until the move no longer reads the old store, and paid calls fall to 62 to 69% of the free million.
+[requests.md](requests.md) holds his posts of 12-19 to 12-23, each with the part that does it.
 
 ## Related requests
 
-In [requests.md](requests.md), with "agents that I started need full history, forever", which he took back on 12-25.
+In [requests.md](requests.md). The ones that shape this most:
+
+> 2. R2 is the backup for data. it can have a delay & it doesn't need to be perfectly realtime. Losing a turn or two is not a big deal. It should be compressed & eveyrthing should stay way below the daily limits AND free limits of R2.
+
+> backups are f*cking backups. they don't store partial data. THEY BACK UP.
+
+> I want a SIMPLE architecture that is wildly extensible.
 
 ## Problem
 
-Jordan pays for a store that is mostly junk. On 12-24 R2 holds 91.96 GB for anyhost and takes 39,887 paid calls a day, more than the free 33,000. restic holds only the last 7 days, so the old store can't go. Nothing lets a session leave, so a test that answers "ok" stays as long as his planning did.
+Jordan can lose his plans, and pays for a store that is mostly junk. The backup held a list of what to save. When the Board moved, the list was wrong, and for five days no post reached R2. It leaves out each session unused for 7 days. Those stand only in a second store, in a format of its own, so that store can't go. R2 holds 92 GB.
 
-One case: Cloudflare charged him $13 in December.
+One case: on 12-25 he asked how his Board is preserved, and it was not.
 
 ## Why
 
-His recent work survives a lost disk, and finished work no longer fills the backup.
+He can lose any computer, or have a wrong change copied to all of them, and go on with his plans.
 
 ## Goal
 
@@ -53,149 +54,129 @@ His recent work survives a lost disk, and finished work no longer fills the back
 
 ## Current state
 
-- `snapshots.ts` takes one restic snapshot per device every 15 minutes, of what a resume reads of the sessions used in the last 7 days.
-- `capture.ts` also writes every session to R2 in anyhost's own format, `journals/` and `chunks/`. A move reads that one, and so does a read with no newer snapshot.
+- Every database of cmod is in the backup, since 0.32.6.
+- A session is in it for 7 days after its last turn.
+- Idle sessions stay in the old store for good.
 
 ## Solution
 
-Every session goes into restic whole, and leaves 30 days after its last turn unless its role or agent says otherwise. Then the old copy of each session unused for a day leaves R2.
+Whoever owns data hands the backup its name, its files, and how long to keep them. Sessions take how long from one line in their role or agent.
 
 ## User's perspective
 
-- He writes nothing. One line in a role or an agent changes how long its sessions stay.
-- He gives up the backup of a session 30 days after its last turn, his own too. Its files stay on their device. When that device is off or lost, he can't open the session from another one, where R2 still holds it today.
-- A session from before the change stays, unless he deletes it or writes a line for its role or agent.
-- He makes no key. Moving a session works as today. Reading one unused for a day, whose device is off, is as fast on the Mac Studio as now, and up to 1.5 seconds slower on dev-nbg-1. [cost.md](cost.md) holds the times.
-- A session he deletes in his list keeps its files, so he can bring it back. One whose files were deleted leaves R2 30 days later, not never.
+- He writes nothing. The Board stays forever, and a session 30 days after its last turn.
+- One line changes that for a role or an agent.
+- He gives up a session's backup after those days, his own too. Its files stay on its computer. When that computer is off or lost, he can't open the session from another one, where R2 still holds it today.
+- Sessions from before the change stay, because their plans are on no Board. A line he writes, or a delete, reaches them too.
 
 ## UX
 
-He opens a role, such as `~/.agents/roles/builder.md`, and writes `backup: { keep: none }` at its top. Within a day the backup follows it. No UX.md changes.
+He opens `~/.agents/roles/builder.md` and writes `backup: none`. Within a day no builder's session is in R2. No UX.md changes.
 
 ## Architecture
 
 ```diff
-  anyhost serve, on each device
-    capture.ts     writes journals/ and chunks/, which a move reads
-+                  none for a session unused for a day
--                  rewrites every old journal by the newest rules
-    snapshots.ts   decides what goes into a snapshot, and which one leaves
-+                  one a day for each policy
-    backup.ts      runs restic, through the relay
-+                  keeps restic's config and key in memory, as they never change
-+ policy.ts        a session's policy, from its agent and roles
+  who owns data                    how long
++   cmod's databases, the Board    forever
++   a mod's data                   30 days
++   sessions                       the line of the agent or role, else 30 days
+        |  keeps(name, files, how long)
+        v
+  backup     restic, every 15 minutes, on each computer
+        v
+  R2         only what the backup wrote
 ```
 
-**The fault today:** two stores keep the same sessions, and neither knows which one matters.
+**The fault today:** the backup knows what a session, a mod, and a database is. So each new kind of data has to be taught to it, and one was missed.
 
-**The boundary:** cmod knows what a session is, and anyhost what the backup holds.
+**The boundary:** an owner knows what its data is and how long it matters. The backup knows files, days, and R2.
 
-### What is in restic
+- **It holds in the one app.** The call and the snapshots move there as they are. Only the owners change: a sessions part that knows OpenCode hands over other files.
+- **The line** is a number of days as `90d`, `forever`, or `none`. [policy.md](policy.md) holds two roles, a wrong value, and an agent whose file is gone.
+- **The snapshots** are in [snapshots.md](snapshots.md).
 
-Each session is whole, without Claude Code's built-in subagents. Each device takes `sessions` every 15 minutes as today, and one snapshot a day for each policy. [snapshots.md](snapshots.md) says when each one is taken and forgotten.
+### What this does not touch
 
-### The policy
-
-```yaml
-backup: { keep: 30d }    # days, forever, or none
-```
-
-The agent's own line wins over its roles', and no line means `30d`. [policy.md](policy.md) says what holds for two roles, for a value with a mistake, and for an agent whose file is gone.
-
-### Sessions from before the change
-
-They hold plans that are on no Board, and nothing on record tells those from a test. So for those 5,547, no line means `forever`. A line he writes covers them too, and a deleted one leaves 30 days later, as any other. They are 8.5 GB as they are now, and 0.7 GB from before a compaction. Agents' work and tests are about 1.4 GB of it. No session changes its agent, and no list has to be checked by hand.
-
-### What leaves the old store
-
-A session's old copy goes once it is unused for a day and a newer snapshot holds it, and none before the read-back and his yes to the list. [old-store.md](old-store.md) holds each step.
+The move, the network, and the old copies a move reads belong to the design of the one app. Until that ships, R2 keeps 11 GB of them, and their calls stay near the free limit. This design removes what no move needs: the copies of sessions unused for a day.
 
 ### Cost
 
-R2 goes from 92.0 GB to about 26, and paid calls from 39,887 a day to between 16,500 and 19,000. [cost.md](cost.md) holds each number with its source, and how long a read takes.
+The backup itself is about 15 GB and 4,500 paid calls a day, 14% of the free million a month. R2 as a whole goes from 92 GB to about 26, and to about 15 with the one app. [cost.md](cost.md) holds each number with its source.
 
 ### The five questions
 
-1. **One Precedent?** restic: tags, `forget`, and `prune`.
-2. **Does it still hold?** Yes. The journals stay for moves.
-3. **First principles?** A thing stays as long as nothing else holds it. Decisions are on the Board and in the repositories, which stay. How an agent got there is only in its session, and matters while the work is fresh. Two facts: how long, in cmod, and which files a session has, on the disk.
-4. **Does today's Architecture support it?** Yes. Only the policy is new.
-5. **One simple call?** The line is the whole API.
+1. **One Precedent?** restic, whole: paths, tags, `forget`, `prune`.
+2. **Does it still hold?** Yes, in the one app too.
+3. **First principles?** A thing stays as long as nothing else holds it. Plans are on the Board, so it stays. How an agent got there is only in its session, and matters while the work is fresh.
+4. **Does today's Architecture support it?** `backup.ts` does. The lists in `snapshots.ts` go to their owners.
+5. **One simple call?** Yes, one.
 
-### Decision, `0007-an-agents-role-decides-its-backup`
+### Decision, `0007-whoever-owns-data-says-how-long-the-backup-keeps-it`
 
-The backup keeps a session as long as `backup: { keep }` of its agent or role says. With no line it is 30 days, because plans and decisions are on the Board, which stays forever. Rejected: forever for the sessions a person started, because they no longer hold what nothing else does.
+The backup takes a name, files, and how long, and knows no kind of data. The Board is forever, a session 30 days unless its agent or role says otherwise. Rejected: a list inside the backup, because the Board was missed by one.
 
 ## anyhost, `cli`
 
 ### Capabilities
 
-Every other line of `Capabilities.md` stays.
-
 ```diff
-  - A person can restore a session whose machine is gone.
 - - A person can set how long the backup keeps the sessions of a role or an agent. (not built)
 + - A person can set how long the backup keeps the sessions of a role or an agent.
-  - A person can bring back a session they deleted.
 ```
+
+Every other line stays.
 
 ### Precedent
 
-restic, whole. In `Precedent.md`, the line on storage says that a journal holds the sessions used in the last day.
+restic, whole.
 
 ### API
 
 ```diff
-  cmod/Archive, cmod/Sessions, cmod/Board, cmod/Devices, cmod/Repository
-  anyhost/Machines, anyhost/KeyValue
-  anyhost, serve.sock
-+ backup: { keep: <days>d | forever | none }, a setting of a role or an agent
++ backup: <days>d | forever | none        a setting of a role or an agent
++ keeps(name, files, how long)            inside anyhost, for each owner of data
 ```
+
+Every other call stays.
 
 ### Depends on
 
-cmod 35.0.0 for a role's settings, restic, and the relay. It waits for no change in cmod.
+cmod as it is, for a role's settings, and restic.
 
 ## Related work
 
-Decisions: [0001](../../architecture/decisions/0001-r2-backup-interval.md) stays until the move changes. [0006](../../architecture/decisions/0006-the-backup-may-pass-the-free-10-gb.md) allows more than 10 GB.
-
-Designs: [the-board-is-in-the-backup](../the-board-is-in-the-backup/design.md) keeps the Board, and ships first. [sessions-live-on-their-computer, revision 50](https://github.com/heyJordanParker/anyhost/blob/6b09d6d/docs/designs/sessions-live-on-their-computer/design.md) holds this backup beside the network and the move.
+Decisions: [0001](../../architecture/decisions/0001-r2-backup-interval.md) and [0006](../../architecture/decisions/0006-the-backup-may-pass-the-free-10-gb.md) stay.
+Designs: [the-board-is-in-the-backup](../the-board-is-in-the-backup/design.md) is the first owner that hands over its data.
 
 ## Overlaps
 
-- **A session's agent and roles,** and how two roles join: cmod owns them.
-- **A subagent's files on the devices:** `anyhost purge --after`, unchanged.
+- **How roles join:** cmod owns it.
+- **Reading a session from its computer or the backup:** the sessions' part of the one app owns the one command, and the backup answers it.
 
 ## Plan
 
-1. **Each session is in a snapshot whole,** and the paid calls fall. `sessions` holds the history before a compaction too.
-2. **50 sessions read back,** and he gets the list of what leaves R2.
-3. **After his yes,** the rows marked 0 in cost.md leave R2.
+1. **The one call,** with the databases, the mods' data, and every session whole.
+2. **The line** in roles and agents.
+3. **50 sessions read back,** and he gets the list of what leaves R2.
+4. **After his yes,** the copies of idle sessions leave.
 
 ## Verification
 
 `bun test --cwd cli ./tests/snapshots.test.ts`, each red first:
 
-- An idle session with no journal restores byte for byte.
-- A `30d` one leaves restic on day 31 and stays on the disk. A `forever` one stays.
-- An agent's own line wins over its role's. A line with a value of no known type deletes nothing, and doctor names it.
-- A session from before the change stays after 31 days, leaves once its agent gets `keep: none`, and leaves 30 days after its files were deleted.
-- A session with no snapshot keeps its journal, and one used again uploads it.
-- With 600 snapshots kept, one snapshot makes at most 4 lists and 5 puts.
-- A session busy for 3 hours is sealed at most 3 times.
+- A new owner's files are in the next snapshot, with no change in the backup's code.
+- A session idle for 8 days restores byte for byte.
+- `backup: 90d` leaves on day 91, `none` never goes in, and `forever` stays.
+- The agent's line wins over its role's. A wrong value deletes nothing, and `anyhost doctor` names it.
+- One snapshot makes at most 4 lists and 5 puts.
 
 ## Done when
 
-- 50 random idle sessions from restic equal their files by `sha256`.
-- Every key under `journals/` and `chunks/` is of a session used in the last day, or of a mod's data.
-- The bucket holds under 30 GB.
-- Cloudflare counts under 700,000 paid calls in 30 days for the whole account, constructor included.
-- On the Mac Studio, 6 idle sessions of this Mac each read from restic in under 1 second.
+- 50 random idle sessions read back from R2 equal their files by `sha256`.
+- R2 holds no old copy of a session unused for a day.
+- The backup's own calls stay under 150,000 a month.
 
 ## Revisions
 
-- 6: a line and a delete reach the sessions from before the change too. Wrong in 5: they never left.
-- 5: after his answer of 12-25. No role or agent stays forever, the Board does, in its own design. The sort of old sessions is gone: all of them stay, for about 1.4 GB more.
-- 4: his 43 GB words, the three big sessions, and a read timed on the computers that would do it.
-- 1 to 3: refused, because what leaves R2, the paid calls, and the slower read were not shown.
+- 7: shaped again. The backup knows no kind of data, the line is one word, and the move's store is left to the one app. Refused in 6: it tuned what the one app removes.
+- 1 to 6: retention on top of both stores.
