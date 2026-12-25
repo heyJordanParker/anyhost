@@ -17,7 +17,7 @@ The node pauses each session that is in a turn, with its commands, and asks crew
 - The new node stores the session's unpushed commits, and on top one commit with the uncommitted files, as the git ref `refs/crew/<session>`. A folder that exists there keeps every file, its branch, and its index.
 - The agent's next turn opens with the ref, the number of commits and files in it, and each file that stayed behind. The line tells it to bring in its own commits and edits, on the branch the folder is on, and to leave those of other sessions in the ref.
 - A repository the computer lacks is cloned, and gets the code whole.
-- Tried with Opus, five runs: no agent took another session's file. Told to bring its own edits in, two of two did, also where both folders had changed the same line. Three of the five left the folder on a new branch, which is why the line names the branch.
+- Tried with Opus, eight runs: no agent took another session's file. Told to bring its own edits in, all five did, also where both folders had changed the same line, and each named that line to the person. Before the line named the folder's branch, three of five left the folder on a new one. With it, three of three stayed on `main`.
 
 ## The backup
 
