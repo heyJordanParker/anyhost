@@ -42,6 +42,12 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           npm install -g @cmodjs/cli
 
+      - name: Install the Claude Code adapter, which cmod asks to check the mod
+        run: |
+          claude plugin marketplace add heyJordanParker/cmod-claude-code
+          claude plugin install cmod-claude-code@cmod-claude-code
+          cmod setup "$(claude plugin list --json | jq -r '.[] | select(.id == "cmod-claude-code@cmod-claude-code") | .installPath')"
+
       - name: Install the packages of the mod, the program and the relay
         run: |
           bun install --frozen-lockfile
@@ -138,6 +144,13 @@ jobs:
           curl -fsSL https://claude.ai/install.sh | bash
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           npm install -g @cmodjs/cli
+
+      - name: Install the Claude Code adapter, which cmod asks to check the mod
+        if: steps.version.outputs.released != 'true'
+        run: |
+          claude plugin marketplace add heyJordanParker/cmod-claude-code
+          claude plugin install cmod-claude-code@cmod-claude-code
+          cmod setup "$(claude plugin list --json | jq -r '.[] | select(.id == "cmod-claude-code@cmod-claude-code") | .installPath')"
 
       # cmod publish runs cmod check first, which runs relay/relay.test.ts on Miniflare from the relay's packages, and the
       # program's build installs its own.
