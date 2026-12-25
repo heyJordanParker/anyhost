@@ -129,6 +129,7 @@ if [ "$1 $2" = "sessions start" ] || [ "$1 $2" = "sessions open" ] || [ "$1 $2" 
       rm -f "$record"
     done
     if [ "$2" = --message ]; then echo "$1 $3" >> "$faked/endings.log"; fi
+    if [ -f "$faked/cmod.killed" ]; then cat "$faked/cmod.killed" >> "$faked/events.jsonl"; fi
     if grep -qx "$1" "$faked/cmod.tasks" 2>/dev/null; then echo "cmod sessions: cmod reached no device that runs a task of $1, so it still runs." >&2; exit 1; fi
     exit 0
   fi
