@@ -7,6 +7,7 @@ Part of [the design](design.md).
 - **Two roles with a line each:** the longest holds. Until cmod gives an agent both, cmod's rule stands, and the later role's line wins.
 - **`keep` has a type.** anyhost declares it in its `agentSettings`: a number of days with `d`, `forever`, or `none`. Any other value counts as `forever`, and `anyhost doctor` names it, so a typing mistake deletes nothing.
 - **No line means `30d`,** also for a session of no agent. No role and no agent gets a line in this work.
-- **An agent whose file is gone** keeps the policy last read for it, or `30d`.
+- **No line means `forever` for a session whose last turn came before the change,** because its plans are on no Board. A new turn makes it `30d`.
+- **An agent whose file is gone** keeps the policy last read for it, or no line.
 
-It is read each day, so a changed line covers old sessions too.
+It is read each day, so a line he writes covers old sessions too, the ones from before the change included. **A session whose files were deleted** leaves 30 days later, whatever its policy.
