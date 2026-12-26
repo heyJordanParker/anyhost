@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.34.5] - 2026-12-26
+
+### Fixed
+- anyhost's server no longer takes gigabytes of memory in its first backup after a start, or after its hourly check of all files. It looked for each session in every project folder, millions of lookups for one backup. It now lists the folders once.
+
 ## [0.34.4] - 2026-12-26
 
 ### Added
