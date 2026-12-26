@@ -77,6 +77,8 @@ const say = (line) => {
   }
 }
 process.stdout.on('error', endAtClosedOutput)
+// Bun drops a file's event when the one before it came less than 2 ms earlier, so a file is read only after that time.
+const SWALLOWED_MS = 3
 for (const { folder, depth } of folders) {
   const failed = (error) => {
     console.error(new Date().toISOString() + ' anyhost hears no change in a folder under ' + folder + ': ' + error.message)
@@ -85,7 +87,7 @@ for (const { folder, depth } of folders) {
   const heard = (_event, name) => {
     if (isDropping) return
     if (typeof name !== 'string') return say('unnamed ' + JSON.stringify(folder))
-    if (depth === null || name.split(sep).length <= depth) say(JSON.stringify(join(folder, name)))
+    if (depth === null || name.split(sep).length <= depth) setTimeout(say, SWALLOWED_MS, JSON.stringify(join(folder, name)))
   }
   try {
     watch(folder, { recursive: depth !== 1 }, heard).on('error', failed)

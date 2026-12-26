@@ -3,8 +3,9 @@ import { test } from './test.ts'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { commandOf, isAlive } from '../src/claude.ts'
+import { WATCHER } from '../src/serve.ts'
 import { memoryRelay, until } from './memory.ts'
-import { childrenOf, HOST, isUploaded, isWatcherProblem, machineFor, OTHER_SESSION, PASS_MS, problemsOn, ranAnHourAgo, serveOn, SESSION } from './program.ts'
+import { childrenOf, HOST, isUploaded, isWatcherProblem, machineFor, OTHER_SESSION, PASS_MS, problemsOn, ranAnHourAgo, serveOn, SESSION, spawnForTest, temporaryFolder } from './program.ts'
 
 test("a program whose watcher hangs at its start names the stall in /status, backs up a captured session's line and a new session within one backup pass, and ends at SIGTERM", async () => {
   const relay = await memoryRelay()
@@ -81,3 +82,33 @@ test('a watched folder removed and made again while the program runs is watched 
   )
   expect([...watcherProblems]).toEqual([])
 }, 120_000)
+
+test('a line written a millisecond after another one is heard', async () => {
+  const folder = temporaryFolder()
+  mkdirSync(join(folder, 'projects'))
+  const watcher = spawnForTest([process.execPath, '-e', WATCHER, JSON.stringify({ probe: join(folder, 'probe'), folders: [{ folder: join(folder, 'projects'), depth: null }] })], { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' })
+  const read = new Map<string, string>()
+  let isReady = false
+  void (async () => {
+    const decoder = new TextDecoder()
+    let left = ''
+    for await (const chunk of watcher.stdout) {
+      const lines = (left + decoder.decode(chunk, { stream: true })).split('\n')
+      left = lines.pop() ?? ''
+      for (const line of lines) {
+        if (line === 'ready') isReady = true
+        else if (line.endsWith('.jsonl"')) read.set(JSON.parse(line) as string, readFileSync(JSON.parse(line) as string, 'utf8'))
+      }
+    }
+  })()
+  await until(() => isReady, 'the watcher')
+  const transcripts = Array.from({ length: 40 }, (_, at) => join(folder, 'projects', `-work-${at}`, `${SESSION}.jsonl`))
+  for (const transcript of transcripts) {
+    mkdirSync(dirname(transcript))
+    writeFileSync(transcript, 'Plan the trip\n')
+    await Bun.sleep(1)
+    appendFileSync(transcript, 'Book the train\n')
+  }
+
+  await until(() => transcripts.every((transcript) => read.get(transcript) === 'Plan the trip\nBook the train\n'), 'every second line heard')
+}, 30_000)
