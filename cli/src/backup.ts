@@ -33,7 +33,7 @@ const hasNone = ({ code, error }: Ran): boolean => code === NO_SNAPSHOT && error
 const RUNS_ALONE: ReadonlySet<string> = new Set(['forget', 'prune'])
 const LOW_PRIORITY = ['nice', '-n', process.env['ANYHOST_BACKUP_NICE'] ?? '19']
 const patternOf = (path: string): string => path.replace(/[\\*?[\]]/g, '\\$&').replaceAll('$', '$$$$')
-const SOCKET = /^restic-(\d+)\.sock$/
+const SOCKET = /^(?:restic-)?(\d+)\.sock$/
 
 const isAlive = (pid: number): boolean => {
   try {
@@ -118,7 +118,7 @@ export function openBackup({ relay, device, folder, program }: { readonly relay:
     const pid = Number(SOCKET.exec(name)?.[1])
     if (pid === process.pid || (pid > 0 && !isAlive(pid))) rmSync(join(folder, name), { force: true })
   }
-  const socket = join(folder, `restic-${process.pid}.sock`)
+  const socket = join(folder, `${process.pid}.sock`)
   const answer = answerRestic(relay)
   const server = Bun.serve({
     unix: socket,
