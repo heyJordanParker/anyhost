@@ -571,7 +571,7 @@ export async function downloadSession(capture: Pick<Capture, 'relay' | 'backup'>
     const staged = join(restored, file)
     if (missing.includes(file)) continue
     const shared = lines.get(file)
-    if (shared !== undefined) await Bun.write(staged, linesOf(await Bun.file(staged).text(), shared.lines, session))
+    if (shared !== undefined) await Bun.write(staged, await linesOf(staged, shared.lines, session))
     else if (file.endsWith('.jsonl')) await cutToLines(staged)
     await place({ path: file, device }, staged)
   }

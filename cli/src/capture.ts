@@ -867,22 +867,26 @@ export async function startLineOffsets(capture: Capture): Promise<void> {
   }
 }
 
-export const linesOf = (text: string, key: string, session: string): Uint8Array =>
-  new TextEncoder().encode(
-    text
-      .split('\n')
-      .slice(0, -1)
-      .filter((line) => line.includes(`"${key}":"${session}"`))
-      .map((line) => `${line}\n`)
-      .join(''),
-  )
+export async function linesOf(path: string, key: string, session: string): Promise<Uint8Array> {
+  const mark = Buffer.from(`"${key}":"${session}"`)
+  const lines: Uint8Array[] = []
+  for await (const block of wholeLinesIn(path)) {
+    const view = Buffer.from(block.buffer, block.byteOffset, block.length)
+    for (let at = view.indexOf(mark); at >= 0; ) {
+      const end = view.indexOf(10, at) + 1
+      lines.push(new Uint8Array(view.subarray(view.lastIndexOf(10, at) + 1, end)))
+      at = view.indexOf(mark, end)
+    }
+  }
+  return Buffer.concat(lines)
+}
 
 async function sourceOf(capture: Capture, session: string, path: string): Promise<Source | undefined> {
   const found = await stat(path).catch(() => undefined)
   if (found === undefined || !found.isFile()) return undefined
   const lines = linesFiles(capture.roots).get(path)
   if (lines !== undefined) {
-    const view = linesOf(await Bun.file(path).text(), lines.lines, session)
+    const view = await linesOf(path, lines.lines, session)
     return { size: view.length, mtime: found.mtimeMs, read: async (from, to) => view.subarray(from, to) }
   }
   return { size: found.size, mtime: found.mtimeMs, read: async (from, to) => new Uint8Array(await Bun.file(path).slice(from, to).arrayBuffer()) }
