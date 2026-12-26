@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.34.6] - 2026-12-26
+
+### Fixed
+- A list of your sessions, threads, or tasks no longer waits up to 10 seconds for anyhost. cmod asked anyhost for the Boards of the computers that are off, though each computer holds the whole Board itself. anyhost no longer answers for them, and every post stays readable.
+
 ## [0.34.5] - 2026-12-26
 
 ### Fixed
