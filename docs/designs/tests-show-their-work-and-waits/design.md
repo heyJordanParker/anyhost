@@ -57,7 +57,7 @@ A run ends with Bun's line, such as `Ran 12 tests across 1 file. [131.44s]`.
 
 ## Solution
 
-Every command that runs anyhost's tests runs under a small timer, which prints one line after Bun's: `18.7 seconds: 16.6 of work, 2.1 of waits`. A stopped test can run once more with a longer limit.
+Every command that runs anyhost's tests runs under a small timer, which prints one line after Bun's: `18.7 seconds: 16.6 of work, 2.1 of waits`. An agent can run a stopped test once more, alone, with 2 minutes. CI gives no failed test a second run.
 
 ## User's perspective
 
@@ -70,15 +70,23 @@ none
 ## Architecture
 
 ```diff
-+ bin/timed.ts                  copied from constructor, runs any command and prints its line
-  cli/package.json, test
++ cli/timed.ts                  copied from constructor, runs any command and prints its line
+  package.json, test
+-   bun test
++   bun cli/timed.ts bun test
+  cli/package.json, test and coverage
 -   bun test ...
-+   bun ../bin/timed.ts bun test ...
++   bun timed.ts bun test ...
   .github/workflows/ci.yml, job mod
 -   cmod check .
-+   bun bin/timed.ts cmod check .
++   bun cli/timed.ts cmod check .
+  .github/workflows/ci.yml, job release
+-   cmod publish .
++   bun cli/timed.ts cmod publish .
+  .github/workflows/ci.yml, jobs mod and program
++   a second attempt stops before the tests when they failed on this commit
   .claude/CLAUDE.md
-+   bin/timed.ts before each test command it names
++   cli/timed.ts before each test command it names
   cli/tests/test.ts
 +   ANYHOST_TEST_LIMIT_MS raises the limit of each test that has a shorter one
 ```
@@ -92,6 +100,16 @@ What it showed on 12-26 for `cmod-sessions.test.ts`:
 - devbox, beside three other files: 17.7 by the clock, 16.5 of work, 3.6 of waits.
 - Linux's own count for both runs was 17.6 and 17.8. It includes the timer.
 
+**Why the timer stands in `cli/`:** `cmod check` refuses a `bin/` folder at the root of a mod, because claude.ai and Cowork refuse such a mod.
+
+**A test that CI stops is a failed test.** A CI machine runs one job and nothing else, so no other program slowed the test. On 12-26 CI stopped a test at 20 seconds, and the cause was a write that Bun's file watch lost on Linux. On 11-21 it was a wait in `anyhost new` that never ended.
+
+1. The agent runs that test alone with `ANYHOST_TEST_LIMIT_MS=120000`.
+2. It finds what the test waited for, and pushes a fix. A test that is only slow gets a longer limit in that fix.
+3. CI can't pass the old commit by a second attempt. Each job asks GitHub whether its test step failed in an earlier attempt of the run, and stops if it did. A job that failed before its tests, such as at a download, can still run again.
+
+So a release branch can't publish a version over a test that failed once in the jobs `mod` or `program`. The release job runs only after both passed. `cmod publish` repeats the mod's check there, and that job keeps its second attempt, because it also fails when GitHub or a download does.
+
 **What it costs:** two looks at the list of programs a second.
 
 **What stays:** `cli/tests/timings.json` holds Bun's clock times. Bun spreads the files over CI's machines by them, and no agent reads them. Tests keep their limits, so a test that hangs is still seen soon.
@@ -102,11 +120,13 @@ What it showed on 12-26 for `cmod-sessions.test.ts`:
 2. **Does it still hold?** Yes. Bun's test runner stays as it is.
 3. **First principles?** A run has two facts: how much it worked and how long it waited.
 4. **Does today's Architecture support it?** Yes. The timer goes in front of the command.
-5. **One simple call?** `bun bin/timed.ts <command>`.
+5. **One simple call?** `bun cli/timed.ts <command>`.
 
 Decision it adds, `0009-tests-report-work-and-waits.md`:
 
 > Agents judge anyhost's tests by their time, on computers that run many other programs. So a run reports the processor seconds of all the programs it starts, plus the time in which they wait for anything but a processor. Rejected: Bun's clock time as the measure, because the load of other programs decides it, and a check that fails a slow run.
+>
+> CI passes no failed test by a second attempt, because its machines run nothing else, so a test stopped there waited for something that comes only sometimes. Rejected: a second attempt with a longer limit, because a fast pass hides that bug and publishes the version.
 
 ## anyhost, `cli` and `relay`
 
@@ -138,16 +158,20 @@ The timer stands in constructor too, until every project shares one.
 
 ## Verification
 
-- `bun bin/timed.ts false` prints the line and exits 1.
+- `bun cli/timed.ts false` prints the line and exits 1.
 - One test file, alone and beside three others, differs by under 20 percent in work.
 - `ANYHOST_TEST_LIMIT_MS=120000` before a test file lets a test with a limit of 30 seconds run past it.
+- `cmod check .` accepts the layout.
 - The CI run's logs show the line in the job `mod` and in each shard of `program`.
+- The question each job asks GitHub names the failed step for the shard that failed in the run of 12-26, and nothing for a shard that passed.
 
 ## Done when
 
-- `bun run --cwd cli test`, the relay's and the mod's test commands in `CLAUDE.md`, and CI end with a line of work and waits.
-- A test stopped by its limit can run again with 2 minutes, with no edit.
+- `bun run test`, `test` and `coverage` in `cli/`, the relay's and the mod's test commands in `CLAUDE.md`, and CI's jobs `mod`, `program`, and `release` end with a line of work and waits.
+- An agent can run a test stopped by its limit again with 2 minutes, with no edit.
+- A second attempt of a CI job whose tests failed stays red.
 
 ## Revisions
 
 - 1: the first design.
+- 2: the timer moved to `cli/`, CI passes no failed test by a second attempt, and the root's `test`, `coverage`, and the release job are timed too.
