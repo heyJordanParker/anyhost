@@ -21,7 +21,7 @@ import { TIMES } from './times.ts'
 const folders: string[] = []
 
 export const temporaryFolder = (): string => {
-  const folder = mkdtempSync(join(tmpdir(), 'anyhost-test-'))
+  const folder = mkdtempSync(`${tmpdir()}/`)
   folders.push(folder, realpathSync(folder))
   return folder
 }
@@ -91,7 +91,6 @@ afterAll(async () => {
     return `${pid} ${command} (parent ${parent}, group ${group}, started ${started.join(' ')}, in ${currentFolderOf(pid)})`
   })
   for (const { pid } of left) kill(pid)
-  for (const folder of folders) rmSync(folder, { recursive: true, force: true })
   if (left.length > 0) throw new Error(`The tests of this file left ${left.length} processes running, which are killed now: ${named.join('; ')}`)
 }, LEAK_CHECK_MS)
 

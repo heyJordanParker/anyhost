@@ -1,6 +1,6 @@
 import { commandOf, processes } from '../cli/src/claude.ts'
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
@@ -74,7 +74,6 @@ const startRelay = async ({ objects, setupCode, bindings = {} }: { readonly obje
     },
     async stop() {
       await miniflare.dispose()
-      rmSync(folder, { recursive: true, force: true })
     },
   }
 }

@@ -51,6 +51,7 @@ CI on the land branch is the gate. It runs every check and every test once on Li
 
 - Tests run against `memoryRelay`, the real Worker and Pool in Miniflare, a fake herdr-core and a stand-in cmod for its `sessions` commands. `connect.test.ts` stands in for Cloudflare and never reaches the real one.
 - Tests take `test` from `cli/tests/test.ts`, start every process that outlives a call through `spawnForTest` and take every folder from `temporaryFolder`.
+- `cli/tests/run-folder.ts`, which both `bunfig.toml` files preload, gives each run one folder as `TMPDIR` and deletes it at the end. The next run deletes the folder of a run that was stopped. macOS's `mktemp` ignores `TMPDIR`, so no test runs it without a path.
 - `cli/tests/times.ts` shortens the program's waits through `ANYHOST_*_MS` variables. The tests of a file in `concurrentTestGlob` run at once, 4 at a time under `bun run --cwd cli test`, and `test.serial` runs one that changes process-wide state.
 - A test changes a session's status with `runningOn`'s `status`, which also posts the hook the program reads cmod on.
 - Prove an order or a wait in a test by an event, never by the clock, as `docs/architecture/decisions/0008-tests-never-judge-by-the-clock.md` says.

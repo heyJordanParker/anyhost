@@ -1,5 +1,5 @@
 [test]
-preload = ["./tests/times.ts"]
+preload = ["./tests/run-folder.ts", "./tests/times.ts"]
 concurrentTestGlob = [
   "**/tests/activity.test.ts",
   "**/tests/agents.test.ts",
@@ -22,6 +22,7 @@ concurrentTestGlob = [
   "**/tests/relay.test.ts",
   "**/tests/restart.test.ts",
   "**/tests/running.test.ts",
+  "**/tests/run-folder.test.ts",
   "**/tests/shell.test.ts",
   "**/tests/snapshots.test.ts",
   "**/tests/takeover.test.ts",
