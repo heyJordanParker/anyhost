@@ -14,7 +14,7 @@ import { changedFiles, countedRelay, dropUnheld, RESYNC_MS, forgetUnstarted, ind
 import { pausedSessions, resumeStops, RUNNING_MS } from './move.ts'
 import { connectForStep, join as joinRelay, LoginNeeded, needsUpload, updateRelay, type Cloudflare, type ConnectRun, type Connecting, type RelayNames } from './connect.ts'
 import { ANYHOST_ACCOUNT, boardData, boardFolder, cmod, cmodPath, dataFolders, dataRoot, devicesOf, forgetRelayLogin, inviteMachine, personOptions, relayLogin, relayToken, relayUrl, removeMachine, rootsHere, runningReader, NOT_HELD_CODE, type SessionChange, sessionFolders, endSession, listedInCmod, stateFolder, type Running, type SessionRead, type DataFolder, type Device } from './device.ts'
-import { closeTerminal, followTerminals, hcPath, isAttach, isKeptShell, isTab, shownAt, label, machinesReached, sendTo, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SPACE_LABEL, type Terminal, type TerminalChange } from './hc.ts'
+import { followTerminals, hcPath, isKeptShell, shownAt, label, machinesReached, sendTo, SESSION_LABEL, shellsOf, SHOWN_LABEL, SHOWN_MS, SPACE_LABEL, type Terminal } from './hc.ts'
 import { PLACES, type Place } from './herdr.ts'
 import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machines.ts'
 import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiveFork, receiveList, receiveReleased, receiveTell, openHere, showAgent, startNew, statusesElsewhere, tell, type MoveHere, type Moving, type Task } from './move.ts'
@@ -110,10 +110,7 @@ const LIST_WAIT_MS = 25_000
 const LISTINGS_KEPT = 32
 const GONE: ReadonlySet<AgentState> = new Set(['deleted', 'purged'])
 const ATTACH_IN_PLACE_MS = 60_000
-const CMOD_ENDS: ReadonlySet<string> = new Set(['idle', 'release', 'end'])
-const CMOD_END_MS = 60_000
 const RESTING: ReadonlySet<AgentState> = new Set(['snoozed', 'settled', 'archived'])
-const ENDED: ReadonlySet<AgentState> = new Set(['archived', ...GONE])
 const CMOD_SESSION_LABEL = 'cmod.session'
 const UPDATE_FIRST_MS = 60_000
 const UPDATE_MOST_MS = 60 * 60_000
@@ -486,7 +483,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     changed: () => {
       sessionsChanged()
       archivesChanged()
-      closeEndedNow()
       reconcileNow()
     },
     keyValueChanged: (store, keys) => keyValueChanged(store, keys),
@@ -507,7 +503,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     onReleased: (session, holder) => release(session, holder),
     onPlaced: (changes) => {
       sessionsChanged()
-      closeEndedNow()
       for (const { session } of changes) place(session)
       void releaseHeld(new Set(changes.map(({ session }) => session))).catch(readFailed('the sessions another machine took'))
     },
@@ -907,7 +902,8 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   const asleepSessions = async (): Promise<string[]> => {
     const runs = new Set(runningNow.map(({ id }) => id))
-    return [...sessionTerminals().keys()].filter((session) => !runs.has(session))
+    const holders = capture.holders.known()
+    return [...sessionTerminals().keys()].filter((session) => !runs.has(session) && (holders.get(session) ?? device.id) === device.id)
   }
   const shownSessionsAt = (): Map<string, number> => {
     const shown = new Map<string, number>()
@@ -935,11 +931,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   let labelling = Promise.resolve()
   const labelNow = (): void => void (labelling = labelling.then(() => settle('labelled', labelOwnRuns)))
-  const closedHere = new Set<string>()
-  const closeTab = async (address: string): Promise<void> => {
-    closedHere.add(address)
-    await closeTerminal(address)
-  }
   const attachedIn = new Map<string, number>()
   const attachInPlace = async (): Promise<void> => {
     const now = Date.now()
@@ -948,45 +939,10 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       if (!isHere(address) || session === '' || terminal.state !== 'live' || !isKeptShell(terminal)) continue
       if (now - (attachedIn.get(address) ?? 0) < ATTACH_IN_PLACE_MS) continue
       attachedIn.set(address, now)
-      const journal = journalOf(capture.db, session)
-      if ((journal?.holder ?? '') !== '') {
-        await closeTab(address)
-        continue
-      }
       await sendTo(address, `exec '${await cmodPath()}' sessions attach ${session}`)
     }
   }
   const attachNow = (): void => void settle('attached', attachInPlace)
-  const closeEndedTabs = async (): Promise<void> => {
-    const holders = capture.holders.known()
-    const shared = await sharedNow()
-    const tabs = [...terminals].filter(([address, terminal]) => isHere(address) && terminal.state === 'live' && isAttach(terminal) && !closedHere.has(address) && sessionIn(address) !== '' && !openingTabs.has(sessionIn(address)))
-    const isMarked = (session: string): boolean => shared.archived[session]?.archived === true || shared.deleted[session]?.deleted === true || shared.purgeAsked[session] !== undefined || shared.purged[session] !== undefined
-    const states = tabs.some(([address]) => isMarked(sessionIn(address))) ? new Map((await listedAgents()).map(({ id, state }) => [id, state])) : new Map<string, AgentState>()
-    for (const [address] of tabs) {
-      const session = sessionIn(address)
-      const holder = holders.get(session) ?? device.id
-      if (holder !== device.id || ENDED.has(states.get(session) ?? 'inbox')) await closeTab(address)
-    }
-  }
-  const { promise: setUp, resolve: setUpDone } = Promise.withResolvers<void>()
-  let closingEnded = setUp
-  const closeEndedNow = (): void => void (closingEnded = closingEnded.then(() => settle('ended tabs', closeEndedTabs)))
-  const isEndedByCmod = async (session: string, closedAt: number): Promise<boolean> =>
-    (await listedInCmod(device.id, '1h')).some(({ id, end }) => id === session && end !== undefined && CMOD_ENDS.has(end.reason) && Date.parse(end.at) >= closedAt - CMOD_END_MS)
-  const isClosedByPerson = (terminal: Terminal | undefined): boolean => terminal !== undefined && isTab(terminal) && (terminal.reason === 'killed' || (terminal.reason === 'exited' && terminal.exitCode === 0))
-  const archiveClosed = (change: TerminalChange): void => {
-    const session = sessionIn(change.address)
-    if (change.type !== 'finished' && change.type !== 'lost') return
-    if (closedHere.delete(change.address) || !isHere(change.address) || session === '' || mover.stopping.has(session) || !isClosedByPerson(terminals.get(change.address))) return
-    const closedAt = Date.now()
-    void settle('closed', async () => {
-      if (await isEndedByCmod(session, closedAt)) return
-      await archiveSession(session, true)
-      sessionsChanged()
-    })
-  }
-
   const shownKey = `${SHOWN_LABEL}${device.id}`
   const windows = new Map<string, { readonly terminals: readonly string[]; readonly at: number }>()
   const labelledShown = new Map<string, number>()
@@ -1046,10 +1002,8 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     for (const [session, address] of openedTabs) if (now.has(address)) openedTabs.delete(session)
     for (const wake of [...runnerWaits]) wake()
     if (change === undefined) refreshRunning()
-    if (change === undefined || change.type === 'created' || change.type === 'removed') closeEndedNow()
     if (change === undefined || change.type === 'created' || change.type === 'restarted') labelNow()
     if (change === undefined || change.type === 'foreground' || change.type === 'lost') attachNow()
-    if (change !== undefined) archiveClosed(change)
     if (change?.type === 'turn' && labelledShown.has(change.address) && sessionIn(change.address) !== '') unvisited.add(sessionIn(change.address))
     if (change === undefined || change.type === 'turn' || SHOWN_CHANGES.has(change.type)) void showNow()
   })
@@ -1357,7 +1311,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     }
     await settle('index', () => writeIndex(capture))
     reconcileNow()
-    closeEndedNow()
     archiveQuitsNow()
     await settle('purges', () => purgesNext())
     await settle('t3', () => copyT3Marks(marks, capture.db))
@@ -1846,7 +1799,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   }
   const releaseHeld = async (among?: ReadonlySet<string>): Promise<void> => {
     const holders = await capture.holders.current()
-    const taken = [...new Set([...(await readRunningNow()).map(({ id }) => id), ...sessionTerminals().keys()])].filter((session) => {
+    const taken = (await readRunningNow()).map(({ id }) => id).filter((session) => {
       const holder = holders.get(session)
       return holder !== undefined && holder !== device.id && (among === undefined || among.has(session))
     })
@@ -2326,7 +2279,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     },
   )
 
-  setUpDone()
   await startLineOffsets(capture)
   const shell = serveShell({
     list: async () => {

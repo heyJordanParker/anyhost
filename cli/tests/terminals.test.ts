@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { startOf } from '../src/claude.ts'
 import { memoryRelay, until, welcomed } from './memory.ts'
-import { anyhostOn, cmodServeOf, coreEvent, coreSays, DESKTOP, hookOn, LAPTOP, logOf, loggedIn, machineFor, OTHER_SESSION, postTo, roots, runningOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, terminalIn, watchList, withCmod, workerOn } from './program.ts'
+import { anyhostOn, claimOn, cmodServeOf, coreEvent, coreSays, DESKTOP, hookOn, LAPTOP, logOf, machineFor, OTHER_SESSION, postTo, roots, runningOn, sentOn, serveOn, SESSION, sharedIn, spawnForTest, terminalIn, watchList, withCmod } from './program.ts'
 
 const SHELL = ['/bin/zsh', '-l']
 const CLAUDE = ['claude']
@@ -68,107 +68,50 @@ const attachIn = (address: string, session: string) => terminalIn(address, ['cmo
 
 const killsOn = (machine: Machine): string[] => logOf(machine.folder, 'calls.log').filter((call) => call.startsWith('kill'))
 
-test("Sleep releases a session through cmod, which ends its Claude Code, and its tab stays, so its pane keeps the session unarchived, while archiving another session closes that session's tab", async () => {
+test("Sleep releases a session through cmod, which ends its Claude Code, and its tab stays, so its pane keeps the session unarchived", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   const cwd = transcriptIn(laptop)
-  transcriptIn(laptop, OTHER_SESSION)
   const { copy, terminal } = runnerIn(laptop, 't0', SESSION, 'idle')
-  coreSays(laptop.folder, { seq: 1, terminals: [terminal, attachIn('t1', SESSION), attachIn('t2', OTHER_SESSION)] })
+  coreSays(laptop.folder, { seq: 1, terminals: [terminal, attachIn('t1', SESSION)] })
   await serveOn(laptop.env)
-  for (const session of [SESSION, OTHER_SESSION]) await hookOn(laptop.socket, 'started', cwd, session)
+  await hookOn(laptop.socket, 'started', cwd)
 
   const slept = await postTo(laptop.socket, '/agents/tell', { session: SESSION, sleep: true })
   await copy.exited
-  await postTo(laptop.socket, '/agents/archive', { session: OTHER_SESSION, archived: true })
-  await loggedIn(laptop.folder, 'calls.log', 'kill t2')
 
   expect(slept.status).toBe(200)
   expect(logOf(laptop.folder, 'cmod.log')).toContain(`sessions release ${SESSION}`)
-  expect(killsOn(laptop)).toEqual(['kill t2'])
+  expect(killsOn(laptop)).toEqual([])
   expect((await sharedIn(relay)).archived?.[SESSION]).toBeUndefined()
 }, 60_000)
 
-test('archiving a session closes its tab where herdr-core kept it as a shell that runs cmod sessions attach, and leaves the kept shell of a session that is not archived', async () => {
+test("a session's tab stays here when another machine takes the session, the shell herdr-core kept for it attaches to it again, and a tab that closes archives nothing", async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   const cwd = transcriptIn(laptop)
-  transcriptIn(laptop, OTHER_SESSION)
-  const keptOf = (address: string, session: string) => terminalIn(address, SHELL, { 'anyhost.session': session }, ['cmod', 'sessions', 'attach', session])
-  coreSays(laptop.folder, { seq: 1, terminals: [keptOf('t1', SESSION), keptOf('t2', OTHER_SESSION)] })
-  await serveOn(laptop.env)
-  for (const session of [SESSION, OTHER_SESSION]) await hookOn(laptop.socket, 'started', cwd, session)
-
-  await postTo(laptop.socket, '/agents/archive', { session: OTHER_SESSION, archived: true })
-  await loggedIn(laptop.folder, 'calls.log', 'kill t2')
-
-  expect(killsOn(laptop)).toEqual(['kill t2'])
-}, 60_000)
-
-test("an archive or a delete on another machine closes the session's tab here, a move closes it here once the other machine holds the session, and a released session's tab stays, with no session opened", async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  const cwd = transcriptIn(laptop)
-  const sessions = [SESSION, OTHER_SESSION, THIRD_SESSION, FOURTH_SESSION]
+  const sessions = [SESSION, OTHER_SESSION, THIRD_SESSION]
   for (const session of sessions) transcriptIn(laptop, session)
   coreSays(laptop.folder, { seq: 1, terminals: sessions.map((session, at) => attachIn(`t${at + 1}`, session)) })
   await serveOn(laptop.env)
   for (const session of sessions) await hookOn(laptop.socket, 'started', cwd, session)
-  await until(async () => {
-    const claims = await relay.claims()
-    return sessions.every((session) => claims.get(session) === LAPTOP.id)
-  }, 'the laptop holding every session', 15_000)
-  const worker = await workerOn(relay)
-
-  await postTo(worker.socket, '/agents/archive', { session: OTHER_SESSION, archived: true })
-  await loggedIn(laptop.folder, 'calls.log', 'kill t2')
-  await postTo(worker.socket, '/agents/delete', { session: THIRD_SESSION })
-  await loggedIn(laptop.folder, 'calls.log', 'kill t3')
+  await until(async () => (await relay.claims()).get(SESSION) === LAPTOP.id, 'the laptop holding the session', 15_000)
   const desktop = relay.connect(DESKTOP, roots('/home/desktop'))
   await welcomed(desktop)
-  await desktop.run([{ op: 'claim', session: FOURTH_SESSION, take: true }])[0]
-  await loggedIn(laptop.folder, 'calls.log', 'kill t4')
 
-  expect(killsOn(laptop)).toEqual(['kill t2', 'kill t3', 'kill t4'])
-  expect(logOf(laptop.folder, 'cmod.log').filter((line) => line.startsWith('sessions open'))).toEqual([])
-  expect((await sharedIn(relay)).archived?.[SESSION]).toBeUndefined()
+  await desktop.run([{ op: 'claim', session: SESSION, take: true }])[0]
+  await until(async () => (await claimOn(laptop.socket)).machine === DESKTOP.name, 'the laptop hearing who holds the session', 15_000)
+  coreSays(laptop.folder, coreEvent('finished', 't2', { exit_code: null, finished_ms: Date.now(), reason: 'killed', signal: 1 }), coreEvent('created', 't4', terminalIn('t4', SHELL, { 'anyhost.session': SESSION })), coreEvent('foreground', 't4', { argv: SHELL, pid: terminalIn('t4', SHELL, {}).pid }))
+  await until(() => sentOn(laptop.folder).length > 0, 'the kept shell attaching', 15_000)
+  await postTo(laptop.socket, '/agents/archive', { session: THIRD_SESSION, archived: true })
+  await until(async () => (await sharedIn(relay)).archived?.[THIRD_SESSION]?.archived === true, 'the archive', 15_000)
+
+  expect(killsOn(laptop)).toEqual([])
+  expect(sentOn(laptop.folder)).toEqual([`t4 exec '${cmodOn(laptop)}' sessions attach ${SESSION}`])
+  expect(Object.keys((await sharedIn(relay)).archived ?? {})).toEqual([THIRD_SESSION])
 }, 60_000)
 
-test('a tab the program closes itself archives nothing, even when herdr-core reports it finished with its session label still on, while a tab the person closes archives its session', async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  const cwd = transcriptIn(laptop)
-  transcriptIn(laptop, OTHER_SESSION)
-  coreSays(laptop.folder, { seq: 1, terminals: [attachIn('t2', OTHER_SESSION), terminalIn('t3', SHELL, { 'anyhost.session': THIRD_SESSION }, CLAUDE)] })
-
-  await serveOn(laptop.env)
-  for (const session of [SESSION, OTHER_SESSION]) await hookOn(laptop.socket, 'started', cwd, session)
-  await postTo(laptop.socket, '/agents/delete', { session: OTHER_SESSION })
-  await loggedIn(laptop.folder, 'calls.log', 'kill t2')
-  coreSays(laptop.folder, coreEvent('finished', 't2', { exit_code: null, finished_ms: Date.now(), reason: 'killed', signal: 1 }), coreEvent('finished', 't3', { exit_code: null, finished_ms: Date.now(), reason: 'killed', signal: 1 }))
-  await watchList(laptop.socket, async () => (await sharedIn(relay)).archived?.[THIRD_SESSION]?.archived === true)
-
-  expect((await sharedIn(relay)).archived?.[OTHER_SESSION]).toBeUndefined()
-}, 60_000)
-
-test("a session's own tab that cmod kills as it ends the session for idleness archives nothing, while a tab the person closes still archives its session", async () => {
-  const relay = await memoryRelay()
-  const laptop = await machineFor(relay, LAPTOP)
-  const cwd = transcriptIn(laptop)
-  const copy = claudeIn(laptop, 't0', SESSION, 'idle')
-  const own = { ...terminalIn('t0', SHELL, { 'anyhost.session': SESSION }, CLAUDE), pid: copy.pid, foreground: { argv: CLAUDE, pid: copy.pid } }
-  coreSays(laptop.folder, { seq: 1, terminals: [own, terminalIn('t2', SHELL, { 'anyhost.session': OTHER_SESSION }, CLAUDE)] })
-  await serveOn(laptop.env)
-  await hookOn(laptop.socket, 'started', cwd)
-
-  writeFileSync(join(laptop.folder, 'cmod.ended'), JSON.stringify([{ id: SESSION, end: { reason: 'idle', at: new Date().toISOString(), exitCode: null, signal: null } }]))
-  coreSays(laptop.folder, coreEvent('finished', 't0', { exit_code: 1, finished_ms: Date.now(), reason: 'killed', signal: null }), coreEvent('finished', 't2', { exit_code: null, finished_ms: Date.now(), reason: 'killed', signal: 1 }))
-  await watchList(laptop.socket, async () => (await sharedIn(relay)).archived?.[OTHER_SESSION]?.archived === true)
-
-  expect((await sharedIn(relay)).archived?.[SESSION]).toBeUndefined()
-}, 60_000)
-
-test('Restart of a session that runs in a tab of its own, as an older anyhost started them, archives nothing when cmod kills the tab, while a tab the person closes still archives its session', async () => {
+test('Restart of a session that runs in a tab of its own, as an older anyhost started them, opens it again and archives nothing', async () => {
   const relay = await memoryRelay()
   const laptop = await machineFor(relay, LAPTOP)
   const cwd = transcriptIn(laptop)
@@ -176,7 +119,7 @@ test('Restart of a session that runs in a tab of its own, as an older anyhost st
   writeFileSync(join(laptop.folder, 'cmod.unowned'), `${SESSION}\n`)
   writeFileSync(join(laptop.folder, 'cmod.runners'), `${SESSION} t0\n`)
   const own = { ...terminalIn('t0', SHELL, { 'anyhost.session': SESSION }, CLAUDE), pid: copy.pid, foreground: { argv: CLAUDE, pid: copy.pid } }
-  coreSays(laptop.folder, { seq: 1, terminals: [own, terminalIn('t2', SHELL, { 'anyhost.session': OTHER_SESSION }, CLAUDE)] })
+  coreSays(laptop.folder, { seq: 1, terminals: [own] })
   await serveOn(laptop.env)
   await hookOn(laptop.socket, 'started', cwd)
 
@@ -184,8 +127,6 @@ test('Restart of a session that runs in a tab of its own, as an older anyhost st
   writeFileSync(join(laptop.folder, 'cmod.killed'), killed.map((event) => `${JSON.stringify(event)}\n`).join(''))
   const restarted = await postTo(laptop.socket, '/agents/tell', { session: SESSION, restart: true })
   await copy.exited
-  coreSays(laptop.folder, coreEvent('finished', 't2', { exit_code: null, finished_ms: Date.now(), reason: 'killed', signal: 1 }))
-  await watchList(laptop.socket, async () => (await sharedIn(relay)).archived?.[OTHER_SESSION]?.archived === true)
   await watchList(laptop.socket, () => logOf(laptop.folder, 'cmod.log').includes(`sessions open ${SESSION}`))
 
   expect(restarted.status).toBe(200)
@@ -309,7 +250,7 @@ test("a show cmod makes to a place other than peek or hide brings back an archiv
   expect(cmod.listenerCount('cmod/Terminal', 'Shown')).toBe(1)
 }, 60_000)
 
-test("a session cmod says the person quit archives, as closing its tab does, and a session cmod ended, released or put to sleep archives nothing", async () => {
+test("a session cmod says the person quit archives, and a session cmod ended, released or put to sleep archives nothing", async () => {
   const relay = await memoryRelay()
   const laptop = await runningOn(relay)
   const at = new Date().toISOString()

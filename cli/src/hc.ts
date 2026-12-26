@@ -47,11 +47,6 @@ export const coreEnvironment = (): Promise<string> => run([hcHere(), 'exec', 'en
 
 export const label = async (address: string, key: string, value: string): Promise<void> => void (await run([hcHere(), 'label', address, `${key}=${value}`]))
 
-export async function closeTerminal(address: string): Promise<void> {
-  await label(address, SESSION_LABEL, '')
-  await run([hcHere(), 'kill', address])
-}
-
 export const SHOWN_LABEL = 'anyhost.shown.'
 export const SHOWN_MS = 90_000
 
@@ -71,7 +66,7 @@ export type Terminal = {
   readonly reason: string | null
   readonly exitCode: number | null
 }
-export type TerminalChange = { readonly type: string; readonly address: string }
+type TerminalChange = { readonly type: string; readonly address: string }
 
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'fish', 'nu', 'dash', 'ksh', 'mksh', 'tcsh', 'csh', 'elvish', 'xonsh', 'pwsh'])
 
@@ -79,12 +74,6 @@ const runsShell =(terminal: Terminal): boolean => !terminal.argv.includes('-c') 
 
 export const shellsOf = (terminals: ReadonlyMap<string, Terminal>, session: string): string[] =>
   [...terminals].filter(([address, terminal]) => !address.includes('/') && terminal.state === 'live' && terminal.labels[SESSION_LABEL] === session && runsShell(terminal)).map(([address]) => address)
-
-const runsAttach = (argv: readonly string[]): boolean => argv[1] === 'sessions' && argv[2] === 'attach'
-
-export const isAttach = (terminal: Terminal): boolean => runsAttach(terminal.argv) || runsAttach(terminal.foreground?.argv ?? [])
-
-export const isTab = (terminal: Terminal): boolean => runsShell(terminal) || isAttach(terminal)
 
 export const isKeptShell = (terminal: Terminal): boolean =>
   terminal.state === 'live' &&
