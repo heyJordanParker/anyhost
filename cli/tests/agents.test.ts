@@ -105,3 +105,29 @@ test("a fork lists beside the subagent it copies, under the parent cmod recorded
 
   await watchList(laptop.socket, (agents) => [SESSION, OTHER_SESSION].every((session) => agents.some(({ id, parent }) => id === session && parent === CTO)))
 }, 60_000)
+
+test('an agent asks for a few agents, or for one by the start of its id, and gets those alone, each with the agent that started it and the one it was forked from', async () => {
+  const relay = await memoryRelay()
+  const laptop = await runningOn(relay)
+  const write = async (session: string, line: object): Promise<void> => {
+    writeFileSync(join(dirname(laptop.transcript), `${session}.jsonl`), `${JSON.stringify({ type: 'user', cwd: laptop.cwd, sessionId: session, message: { role: 'user', content: 'Book the train. '.repeat(100) }, ...line })}\n`)
+    await hookOn(laptop.socket, 'started', laptop.cwd, session)
+  }
+  await write(CTO, { timestamp: '2026-11-12T10:00:00.000Z' })
+  appendFileSync(laptop.transcript, metadataLine({ parent: CTO }))
+  await hookOn(laptop.socket, 'started', laptop.cwd, SESSION)
+  await write(OTHER_SESSION, { timestamp: '2026-11-12T10:00:01.000Z', forkedFrom: { sessionId: SESSION, messageUuid: crypto.randomUUID() } })
+  await watchList(laptop.socket, (agents) => [SESSION, OTHER_SESSION].every((session) => agents.some(({ id, parent }) => id === session && parent === CTO)))
+  const get = async (path: string) => (await (await fetch(`http://localhost${path}`, { unix: laptop.socket })).json()) as { agents: { id: string; firstPrompt: string; parent: object | null; source: object | null }[]; agent: { id: string }; message: string }
+
+  const one = await get('/agents?limit=1')
+  const children = await get(`/agents?limit=30&parent=${CTO.slice(0, 8)}`)
+  const fork = children.agents.find(({ id }) => id === OTHER_SESSION)
+
+  expect(one.agents).toHaveLength(1)
+  expect(children.agents.map(({ id }) => id).toSorted()).toEqual([SESSION, OTHER_SESSION].toSorted())
+  expect(fork).toMatchObject({ parent: { id: CTO, machine: LAPTOP.name }, source: { id: SESSION, machine: LAPTOP.name } })
+  expect(fork?.firstPrompt).toHaveLength(200)
+  expect((await get(`/agents/${OTHER_SESSION.slice(0, 8)}`)).agent.id).toBe(OTHER_SESSION)
+  expect((await get('/agents/ffffffff')).message).toBe("No session's id begins with ffffffff. anyhost list shows every session.")
+}, 60_000)

@@ -165,6 +165,35 @@ const isSameAgent = (a: Agent, b: Agent): boolean => {
   return Object.keys(a).length === keys.length && keys.every((key) => isSameValue(a[key], b[key]))
 }
 
+const PUT_AWAY: ReadonlySet<AgentState> = new Set(['archived', 'deleted', 'purged'])
+const ROW_PROMPT = 200
+
+export function rowsOf(agents: readonly Agent[], { limit, archived, parent }: { readonly limit: number; readonly archived: boolean; readonly parent: string | undefined }): readonly object[] {
+  const byId = new Map(agents.map((agent) => [agent.id, agent]))
+  const named = (id: string): { readonly id: string; readonly title: string; readonly machine: string } | null => {
+    const known = byId.get(id)
+    return id === '' ? null : { id, title: known?.title ?? '', machine: known === undefined ? '' : known.holder || known.machine }
+  }
+  return agents
+    .filter((agent) => (archived || !PUT_AWAY.has(agent.state)) && (parent === undefined || agent.parent === parent))
+    .slice(0, limit)
+    .map(({ id, tool, title, firstPrompt, machine, holder, status, lastActivity, repo, cwd, state, parent: startedBy, source }) => ({
+      id,
+      tool,
+      title,
+      firstPrompt: firstPrompt.slice(0, ROW_PROMPT),
+      machine,
+      holder,
+      status,
+      lastActivity,
+      repo,
+      cwd,
+      state,
+      parent: named(startedBy),
+      source: named(source),
+    }))
+}
+
 export const isCopy = ({ instance = '' }: Pick<IndexedSession, 'instance'>): boolean => instance !== ''
 
 export const isSameListing = (a: Listing, b: Listing): boolean => a.generation === b.generation && a.ids === b.ids

@@ -21,7 +21,7 @@ import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiv
 import { connectRelay, poolLimitOf, waitAfter, type Login, type Read, type Relay, type RelayState, type Written } from './relay.ts'
 import { placeBoard, readSession } from './resume.ts'
 import { HOOK_EVENTS, MAX_KEYS, type Account, type Device as Machine, type DeviceRef, type Mail, type Mailed, type Routed } from '../../relay/protocol.ts'
-import { agentsOf, changesSince, indexesIn, indexKeyOf, isCopy, isSameListing, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
+import { agentsOf, changesSince, indexesIn, indexKeyOf, isCopy, isSameListing, rowsOf, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
 import { serveShell } from './shell.ts'
 import { backupOpener } from './backup.ts'
 import { keepDatabaseLogs } from './databases.ts'
@@ -119,7 +119,7 @@ const UPDATE_MOST_MS = 60 * 60_000
 const panesOf = (layout: Split | Pane): readonly Pane[] => ('children' in layout ? layout.children.flatMap(panesOf) : [layout])
 const SHOWN_EVERY_MS = 30_000
 const CMOD_SHOWN_EVERY_MS = 5000
-const ROUTES = 'anyhost serves GET /status, /machines, /agents, /shell, /claims/<session> and /debug/profile?seconds=<n>, POST /connect, /connect/account, /connect/r2, /join, /machines/add, /machines/invite, /machines/remove, /move, /move/keep, /new, /agents/tell, /agents/open, /agents/archive, /agents/settle, /agents/snooze, /agents/visit, /agents/pin, /agents/delete, /agents/fork, /agents/show, /organize, /projects/name, /settings, /sessions/changed and /shown'
+const ROUTES = 'anyhost serves GET /status, /machines, /agents, /agents/<session>, /shell, /claims/<session> and /debug/profile?seconds=<n>, POST /connect, /connect/account, /connect/r2, /join, /machines/add, /machines/invite, /machines/remove, /move, /move/keep, /new, /agents/tell, /agents/open, /agents/archive, /agents/settle, /agents/snooze, /agents/visit, /agents/pin, /agents/delete, /agents/fork, /agents/show, /organize, /projects/name, /settings, /sessions/changed and /shown'
 
 export const serveSocket = (): string => join(stateFolder(), 'serve.sock')
 
@@ -2324,9 +2324,26 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         return Response.json(await profiled(seconds))
       }
       if (request.method === 'GET' && pathname === '/agents') {
-        const after = new URL(request.url).searchParams.get('after')
-        return await throughRelay(() => (after === null ? listNow() : listChangedAfter(after)))
+        const { searchParams } = new URL(request.url)
+        const after = searchParams.get('after')
+        const limit = searchParams.get('limit')
+        if (limit === null) return await throughRelay(() => (after === null ? listNow() : listChangedAfter(after)))
+        if (!(Number.isInteger(Number(limit)) && Number(limit) >= 1)) return failed(400, `/agents takes limit, a whole number from 1, not ${limit}.`)
+        return await throughRelay(async () => {
+          const agents = (await listedAgents()).filter((agent) => !isCopy(agent))
+          const parent = searchParams.get('parent')
+          return { agents: rowsOf(agents, { limit: Number(limit), archived: searchParams.get('archived') === 'true', parent: parent === null ? undefined : await sessionOf(capture, parent, async () => agents) }) }
+        })
       }
+      const asked = /^\/agents\/([\w-]+)$/.exec(pathname)?.[1]
+      if (request.method === 'GET' && asked !== undefined)
+        return await throughRelay(async () => {
+          const { agents, projectNames } = await agentsEverywhere()
+          const session = await sessionOf(capture, asked, async () => agents)
+          const agent = agents.find(({ id }) => id === session)
+          if (agent === undefined) throw new Error(`No session's id begins with ${asked}. anyhost list shows every session.`)
+          return { agent, projectNames }
+        })
       const claim = /^\/claims\/([\w-]+)$/.exec(pathname)?.[1]
       if (request.method === 'GET' && claim !== undefined) return Response.json(await holderOf(claim))
       if (request.method !== 'POST') return failed(404, `${ROUTES}, not ${request.method} ${pathname}.`)

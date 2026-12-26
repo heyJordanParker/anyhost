@@ -356,8 +356,8 @@ test("tell_agent answers whom it reached, by title, project, machine and state, 
   const resting = { ...AGENT, id: 'a1000000-0000-0000-0000-000000000000', status: '', repo: 'https://github.com/acme/cart.git', state: 'settled' }
   const working = { ...AGENT, id: 'a2000000-0000-0000-0000-000000000000', status: 'working', repo: '', machine: 'laptop', holder: '' }
   const waiting = { ...AGENT, id: 'a3000000-0000-0000-0000-000000000000', status: 'waiting' }
-  const listed = { body: { agents: [AGENT, resting, working, waiting], projectNames: { 'acme/shop': 'Shop front' } } }
-  const { tested } = withProgram({ 'GET /agents': [listed, listed, listed, listed] }, [AGENT, resting, working, waiting].map(({ id, title }) => ({ id, title, isRunning: true })))
+  const answers = Object.fromEntries([AGENT, resting, working, waiting].map((agent) => [`GET /agents/${agent.id.slice(0, 8)}`, [{ body: { agent, projectNames: { 'acme/shop': 'Shop front' } } }]]))
+  const { tested } = withProgram(answers, [AGENT, resting, working, waiting].map(({ id, title }) => ({ id, title, isRunning: true })))
   const reached = async (agent: string) => {
     const { mail, ...answer }: Record<string, unknown> = JSON.parse(((await tested.callTool('tell_agent', { agent, text: 'Book the train' })) as { readonly result: string }).result)
     return { ...answer, hasMail: typeof mail === 'number' } as Record<string, unknown>
@@ -402,18 +402,20 @@ test('Claude settles and snoozes an agent through the program, and takes each ba
   ])
 })
 
-test("Claude lists the agents it started with their parent and its machine, reads a child's last messages, and deletes a child but never itself", async () => {
-  const child = { ...AGENT, id: 'c4000000-0000-4000-8000-000000000000', title: 'Book the train', parent: 'test-session' }
+test("Claude lists only the agents it asked for, reads a child's last messages, and deletes a child but never itself", async () => {
+  const child = { ...AGENT, id: 'c4000000-0000-4000-8000-000000000000', title: 'Book the train', parent: { id: 'test-session', title: 'CTO', machine: 'mac-studio' }, source: null }
   const messages = [{ role: 'assistant', at: '2026-11-12T10:00:04.000Z', text: 'Booked the 9:15 train.' }]
   const { tested, asked } = withProgram({
-    'GET /agents': [{ body: { agents: [child, { ...AGENT, id: 'test-session', title: 'CTO', holder: 'mac-studio' }, AGENT] } }],
+    'GET /agents?limit=30&archived=false&parent=test-session': [{ body: { agents: [child] } }],
+    'GET /agents?limit=3&archived=true': [{ body: { agents: [] } }],
+    'GET /agents/c4000000': [{ body: { agent: child, projectNames: {} } }],
+    'GET /agents/test-session': [{ body: { agent: { ...AGENT, id: 'test-session' }, projectNames: {} } }],
     'POST /agents/tell': [{ body: { machine: 'devbox', session: child.id, status: 'idle', screen: '', messages } }],
     'POST /agents/delete': [{ body: { session: child.id } }],
   })
 
-  expect(await tested.callTool('list_agents', { children_of: 'me' })).toEqual({
-    result: JSON.stringify([{ id: child.id, tool: 'claude', title: 'Book the train', firstPrompt: AGENT.firstPrompt, machine: 'devbox', holder: 'devbox', status: 'idle', lastActivity: AGENT.lastActivity, repo: AGENT.repo, cwd: AGENT.cwd, state: 'inbox', parent: { id: 'test-session', title: 'CTO', machine: 'mac-studio' }, source: null }]),
-  })
+  expect(await tested.callTool('list_agents', { children_of: 'me' })).toEqual({ result: JSON.stringify([child]) })
+  expect(await tested.callTool('list_agents', { limit: 3, archived: true })).toEqual({ result: [] })
   expect(await tested.callTool('read_agent', { agent: 'c4000000', messages: 1 })).toEqual({ result: JSON.stringify({ machine: 'devbox', session: child.id, status: 'idle', screen: '', messages }) })
   expect(await tested.callTool('delete_agent', { agent: 'c4000000' })).toEqual({ result: 'Deleted c4000000.' })
   expect(await tested.callTool('delete_agent', { agent: 'test-session' })).toEqual({ deny: 'The delete_agent tool failed: test-ses is this agent, which cannot delete itself.' })
@@ -425,7 +427,8 @@ test("Claude lists the agents it started with their parent and its machine, read
 
 test('Claude moves an agent this machine runs through its program, and one another machine runs by typing /move into it there', async () => {
   const { tested, asked } = withProgram({
-    'GET /agents': [{ body: { agents: [AGENT, { ...AGENT, id: '7c1d0e9a-0000-4000-8000-000000000000', holder: 'test-computer' }] } }],
+    'GET /agents/3f9c2b1e': [{ body: { agent: AGENT, projectNames: {} } }],
+    'GET /agents/7c1d0e9a': [{ body: { agent: { ...AGENT, id: '7c1d0e9a-0000-4000-8000-000000000000', holder: 'test-computer' }, projectNames: {} } }],
     'GET /machines': [{ body: MACHINES }],
     'POST /move': [{ body: { session: '7c1d0e9a-0000-4000-8000-000000000000', line: 'Uploading 7c1d0e9a.' } }],
     'POST /agents/tell': [{ body: { machine: 'devbox', session: AGENT.id, status: 'working', screen: '❯ /move mac-studio' } }],
@@ -462,8 +465,7 @@ test('start_agent starts the agent it names, on this machine through cmod and on
 test('fork_agent forks an agent this machine holds through cmod, and one another machine holds through the program, which types the prompt into the fork', async () => {
   const here = { ...AGENT, id: 'a4000000-0000-4000-8000-000000000000', machine: 'test-computer', holder: '' }
   const fork = { session: 'f0000000-0000-4000-8000-000000000000', machine: 'devbox' }
-  const listed = { body: { agents: [AGENT, here] } }
-  const { tested, asked } = withProgram({ 'GET /agents': [listed, listed], 'POST /agents/fork': [{ body: fork }] }, [{ id: here.id, title: here.title, isRunning: false }])
+  const { tested, asked } = withProgram({ 'GET /agents/3f9c2b1e': [{ body: { agent: AGENT, projectNames: {} } }], 'GET /agents/a4000000': [{ body: { agent: here, projectNames: {} } }], 'POST /agents/fork': [{ body: fork }] }, [{ id: here.id, title: here.title, isRunning: false }])
   const resultOf = async (input: Record<string, unknown>): Promise<unknown> => JSON.parse(((await tested.callTool('fork_agent', input)) as { readonly result: string }).result)
 
   const forkedHere = await resultOf({ agent: 'a4000000', title: 'Try SQL instead', prompt: 'Use SQL for the report.' })
@@ -471,16 +473,6 @@ test('fork_agent forks an agent this machine holds through cmod, and one another
 
   expect([forkedHere, forkedThere]).toEqual([{ session: expect.any(String), machine: 'test-computer' }, fork])
   expect(asked.filter(({ method }) => method === 'POST')).toEqual([{ method: 'POST', path: '/agents/fork', body: { session: AGENT.id, at: '7f1e0000-0000-4000-8000-000000000000', prompt: 'Retry the checkout.', sender: 'test-session' } }])
-})
-
-test('Claude lists a fork with the agent it was forked from as its source, and never as a child of that agent', async () => {
-  const fork = { ...AGENT, id: 'f0000000-0000-4000-8000-000000000000', title: 'Checkout retry (fork)', source: AGENT.id }
-  const { tested } = withProgram({ 'GET /agents': [{ body: { agents: [fork, AGENT] } }] })
-
-  expect(await tested.callTool('list_agents', { limit: 1 })).toEqual({
-    result: JSON.stringify([{ id: fork.id, tool: 'claude', title: 'Checkout retry (fork)', firstPrompt: AGENT.firstPrompt, machine: 'devbox', holder: 'devbox', status: 'idle', lastActivity: AGENT.lastActivity, repo: AGENT.repo, cwd: AGENT.cwd, state: 'inbox', parent: null, source: { id: AGENT.id, title: 'Checkout retry', machine: 'devbox' } }]),
-  })
-  expect(await tested.callTool('list_agents', { children_of: '3f9c2b1e' })).toEqual({ result: [] })
 })
 
 test('Claude adds a machine it reaches over ssh, and removes one by its name', async () => {
