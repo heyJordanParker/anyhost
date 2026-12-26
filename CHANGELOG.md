@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.34.7] - 2026-12-27
+
+### Fixed
+- anyhost's server takes far less memory between two backups. The uncommitted code of your sessions waited there for the next upload, 630 MB for 32 of them. It waits on disk now, and a large upload of it runs in a process of its own.
+- The backup no longer misses uncommitted code when anyhost stops before the upload, for example in an update. The code goes up after the next start.
+
 ## [0.34.6] - 2026-12-26
 
 ### Fixed
