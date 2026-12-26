@@ -17,22 +17,22 @@
 
 > It should be compressed & eveyrthing should stay way below the daily limits AND free limits of R2.
 
-> 43 gigs is still absurd. 99% of he sessions are on my machine and they don’t take that much space here. Something is wildly off and you’re half assing your checks
-
-12-19, on old versions of a session:
-> as long as we're not keeping code snapshots & some insane volume of data, I'm okay with 30 days
-
 12-23:
 > if the machine is offline, we STILL MOVE THE SESSION. that is the f*cking capability
 
 > backups are f*cking backups. they don't store partial data. THEY BACK UP.
 
 > Yes, we can go over 10GB.
->
-> But I call bullshit on your 6.5gb of sessions. There's a TON of junk and subagent work in those files.
 
 12-25, on the old sessions he kept:
 > AFTER that is done & I'm satisfied, THEN we can clean those up & not worry about them
+
+12-26, on the slower open and the delete:
+> Yes, a slower open of an old session is fine.
+>
+> Clean up. (just don't touch the local sessions)
+
+So no session's file on any computer is changed or deleted here.
 
 12-26:
 > there was another proposal in anyhost on this. And we ended up with a FAR smaller number. And a ton of new isntructions from me. This seems misaligned & poorly orchestrated.
@@ -41,9 +41,9 @@ So how long a session stays is no part of this design. infinity's backup owns it
 
 ## Problem
 
-Jordan pays for R2, and most of it is the same sessions stored twice, in two formats. On 12-24 it held 92.0 GB: 20.5 in the backup, 71.5 in the older store and its leftovers. Cloudflare charged him $13 in December.
+Jordan pays for R2, and most of it is the same sessions stored twice, in two formats. On 12-24 it held 92.0 GB: 20.5 in the backup, 71.5 in the older store and its leftovers.
 
-One case: three sessions hold 13.1 GB in the older store. 6.5 GB of that are copies of built programs in php-sharp's folder. All three work every day, and nothing has tidied their older copies since 12-22, because unpacked they don't fit on the MacBook's disk.
+One case: three sessions in daily use hold 13.1 GB in the older store, half of it copies of built programs. Unpacked they don't fit on the MacBook's disk, so nothing tidies them.
 
 ### Cause
 
@@ -82,7 +82,7 @@ The backup holds every session whole, with the newest copy of its uncommitted co
 
 ## UX
 
-He didn't ask for the slower open above, so the Proposal names it. No section of `UX.md` changes.
+He allowed the slower open above on 12-26. No section of `UX.md` changes.
 
 ## Architecture
 
@@ -108,7 +108,7 @@ The backup owns the history, and the older store is the working copy of a move.
 - **The 508 sessions** are placed on the Mac Studio first, as `anyhost resume` places one.
 - **What leaves:** the journal and chunks of a session unused for a day, once a snapshot newer than its last use holds it with its code. Also 3.4 GB of batches of dropped Codex sessions, and the 5,522 single-session snapshots of 12-22.
 - **A session in use that is too big to tidy** starts over: once the backup holds it with its code, its older copy goes between two turns, and its files go up again from the start. [start-over.md](start-over.md) has the steps.
-- **Nothing leaves early:** R2 can't undo a delete. So first every session has its snapshot, 50 random ones and every code copy read back equal, and he said yes to the list.
+- **Nothing leaves early:** R2 can't undo a delete. So first every session has its snapshot, 50 random ones and every code copy read back equal. So it ships in two releases. The first fills the backup and reads from it, and deletes nothing. The second deletes, once every computer runs the first and the reads were equal. [handover.md](handover.md) has the marks and tables of the handover.
 
 ### Cost
 
@@ -152,7 +152,7 @@ How long a session stays: infinity's backup owns it.
 
 ## Verification
 
-`bun test --cwd cli ./tests/snapshots.test.ts`, each red first:
+`bun test --cwd cli ./tests/letgo.test.ts ./tests/snapshots.test.ts ./tests/capture.test.ts`, each red first:
 
 - A session idle for 8 days, with a compaction, restores byte for byte on another machine, and moves from a machine that is off.
 - A session idle for 2 days with an uncommitted edit, a staged file, and an unpushed commit restores all three on another machine while its own is off, after its older copy is gone. The same after it was used and left idle again gives the newer edit.
@@ -169,6 +169,7 @@ How long a session stays: infinity's backup owns it.
 
 ## Revisions
 
-- 1: cut from `the-backup-keeps-what-a-role-says`, refused because it and infinity's design both asked him how long a session stays.
-- 2: a session's uncommitted code is in the backup before the older store lets go of it, and the seals and the list, which the number of paid calls counted on, are in.
+- 1: cut from `the-backup-keeps-what-a-role-says`, without how long a session stays.
+- 2: the backup holds the uncommitted code, and the seals and the list are in.
+- 4: his yes, the two releases, and handover.md.
 - 3: the three biggest sessions, which are always in use, start over, so the 27 GB hold. The session list goes up as often as today.
