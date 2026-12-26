@@ -2,10 +2,10 @@ import type { Subprocess } from 'bun'
 import type { CmodInterfaces } from 'claude-code'
 import { once } from 'node:events'
 import { rmSync } from 'node:fs'
-import { mkdir, rm, stat } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { stat } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { provide, providers, type BoardTasks, type BoardThread, type BoardThreads, type Usage } from '@cmodjs/core/mod.js'
+import { provide, providers, type Usage } from '@cmodjs/core/mod.js'
 import { connect, NotHeld } from '@cmodjs/core/rpc.js'
 import { DeviceId } from '@cmodjs/core/ids.js'
 import type { Pane, Split, Workspace, WorkspaceChange } from '@cmodjs/core/workspace.js'
@@ -19,7 +19,7 @@ import { PLACES, type Place } from './herdr.ts'
 import { addMachine, candidatesOf, keepHerdrReaching, reachedAt } from './machines.ts'
 import { forkAgent, keepHere, sessionOf, move, noteWaiting, placeSession, receiveFork, receiveList, receiveReleased, receiveTell, openHere, showAgent, startNew, statusesElsewhere, tell, type MoveHere, type Moving, type Task } from './move.ts'
 import { connectRelay, poolLimitOf, waitAfter, type Login, type Read, type Relay, type RelayState, type Written } from './relay.ts'
-import { placeBoard, readSession } from './resume.ts'
+import { readSession } from './resume.ts'
 import { HOOK_EVENTS, MAX_KEYS, type Account, type Device as Machine, type DeviceRef, type Mail, type Mailed, type Routed } from '../../relay/protocol.ts'
 import { agentsOf, changesSince, indexesIn, indexKeyOf, isCopy, isSameListing, rowsOf, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
 import { serveShell } from './shell.ts'
@@ -47,13 +47,7 @@ const readFailed = (what: string) => (error: unknown) => console.error(`${new Da
 const REPOSITORY = 'repositories/'
 const osOf = (os: string): 'darwin' | 'linux' => (os === 'linux' ? 'linux' : 'darwin')
 const archOf = (arch: string): 'arm64' | 'x64' => (arch === 'x64' ? 'x64' : 'arm64')
-type OffBoard = { readonly machine: string; readonly sessions: readonly string[]; readonly store: string; readonly files: number }
-type BoardCaller = Account | string | null
 const AGENT = 'person+'
-function callerEnv(as: BoardCaller): { readonly CLAUDE_CODE_SESSION_ID: string } {
-  const account = typeof as === 'string' ? `${AGENT}${as}` : as?.account
-  return { CLAUDE_CODE_SESSION_ID: account?.startsWith(AGENT) === true ? account.slice(AGENT.length) : '' }
-}
 function senderOf({ as, from }: Mail): Account {
   if (as === 'person') return { account: as, by: 'type' }
   return typeof as === 'object' ? as : { account: from === undefined ? ANYHOST_ACCOUNT : `${AGENT}${from.session}` }
@@ -2082,62 +2076,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
           await deleteSession(session)
           sessions.tell('Change', { session, part: 'deleted' })
         },
-      })
-      const placedBoards = new Map<string, { readonly sessions: string; readonly board: Promise<OffBoard> }>()
-      const boardsFolder = join(dirname(capture.db.filename), 'boards')
-      const forgettingBoards = new Map<string, Promise<void>>()
-      const forgetBoard = (machine: string): Promise<void> => {
-        placedBoards.delete(machine)
-        const forgetting = forgettingBoards.get(machine) ?? rm(join(boardsFolder, machine), { recursive: true, force: true }).finally(() => forgettingBoards.delete(machine))
-        forgettingBoards.set(machine, forgetting)
-        return forgetting
-      }
-      const placedBoard = async (machine: string, sessions: readonly string[]): Promise<OffBoard> => {
-        const folder = join(boardsFolder, machine)
-        await rm(folder, { recursive: true, force: true })
-        await mkdir(folder, { recursive: true })
-        return { machine, sessions, ...(await placeBoard(capture, machine, sessions, folder)) }
-      }
-      const boardsOff = async (): Promise<OffBoard[]> => {
-        if (relay.state.is !== 'connected') return []
-        const on = new Set([device.id, ...relay.connectedMachines().map(({ id }) => id)])
-        const off = (await machinesForList()).machines.filter(({ id }) => !on.has(id)).map(({ id }) => id)
-        await Promise.all([...[...placedBoards.keys()].filter((machine) => !off.includes(machine)).map(forgetBoard), ...forgettingBoards.values()])
-        if (off.length === 0) return []
-        const held = await heldSessions()
-        const boards = await Promise.all(
-          off.map((machine) => {
-            const sessions = held.filter(({ agent, machine: holder }) => holder.id === machine && agent.board === true).map(({ agent }) => agent.id).sort()
-            const kept = placedBoards.get(machine)
-            if (kept !== undefined && kept.sessions === sessions.join(' ')) return kept.board
-            const board = placedBoard(machine, sessions)
-            placedBoards.set(machine, { sessions: sessions.join(' '), board })
-            board.catch(async () => (placedBoards.get(machine)?.board === board ? await forgetBoard(machine) : undefined))
-            return board
-          }),
-        )
-        return boards.filter(({ files }) => files > 0)
-      }
-      const boardRead = async <Page,>({ machine, store }: OffBoard, as: BoardCaller, args: readonly string[], query: object): Promise<Page> =>
-        JSON.parse(await cmod(['board', ...args, '--cli-input-json', JSON.stringify(query), '--store', store, '--device', machine, '--json'], { env: { ...process.env, ...callerEnv(as) } })) as Page
-      provide('cmod/Board', {
-        thread: async (as: BoardCaller, id, range = {}) => {
-          const holder = id.slice(0, id.lastIndexOf('-'))
-          const board = (await boardsOff()).find(({ machine, sessions }) => machine === holder || sessions.includes(holder))
-          if (board === undefined) throw new NotHeld(id, 'thread')
-          return await boardRead<BoardThread>(board, as, ['read', id], range)
-        },
-        threads: async (as: BoardCaller, query = {}) => {
-          const pages = await Promise.all((await boardsOff()).map((board) => boardRead<BoardThreads>(board, as, ['read'], query)))
-          return { threads: pages.flatMap((page) => page.threads), cursor: '', older: pages.find((page) => page.older !== null)?.older ?? null }
-        },
-        tasksList: async (as: BoardCaller, query = {}) => {
-          const pages = await Promise.all((await boardsOff()).map((board) => boardRead<BoardTasks>(board, as, ['tasks', 'list'], query)))
-          return { tasks: pages.flatMap((page) => page.tasks), cursor: null }
-        },
-      })
-      relay.on('presence', ({ device: changed, connected }) => {
-        if (connected && placedBoards.has(changed.id)) void forgetBoard(changed.id).catch((error: unknown) => console.error(`${new Date().toISOString()} anyhost could not delete the Board copy of ${changed.name}: ${error instanceof Error ? error.message : String(error)}`))
       })
       const linked = new Map<string, { readonly device: DeviceRef; readonly connected: boolean }>()
       const flipped = (changed: DeviceRef, connected: boolean): void => {
