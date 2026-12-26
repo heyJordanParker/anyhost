@@ -2,6 +2,7 @@
   "version": 1,
   "files": {
     "tests/list.test.ts": 22999,
+    "tests/letgo.test.ts": 50000,
     "tests/snapshots.test.ts": 20513,
     "tests/move.test.ts": 15519,
     "tests/tell.test.ts": 17717,

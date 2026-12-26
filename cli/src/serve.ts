@@ -23,8 +23,10 @@ import { placeBoard, readSession } from './resume.ts'
 import { HOOK_EVENTS, MAX_KEYS, type Account, type Device as Machine, type DeviceRef, type Mail, type Mailed, type Routed } from '../../relay/protocol.ts'
 import { agentsOf, changesSince, indexesIn, indexKeyOf, isCopy, isSameListing, type Agent, type Agents, type Listing, type ListRead, type Terminals } from './sessions.ts'
 import { serveShell } from './shell.ts'
+import { backupOpener } from './backup.ts'
 import { keepDatabaseLogs } from './databases.ts'
 import { keepSnapshots } from './snapshots.ts'
+import { moveToBackup } from './letgo.ts'
 import { startSync, type Sync } from './sync.ts'
 import { followMarks, MARKS_DATABASE } from './marks.ts'
 import { startNetwork, type Network } from './network.ts'
@@ -35,6 +37,7 @@ import { copyT3Marks } from './t3.ts'
 import { filesUnder, ownerOf, transcriptOf, watchedFolders, type Tool } from './transcript.ts'
 
 const BACKUP_MS = Number(process.env['ANYHOST_BACKUP_MS'] ?? 60_000)
+const MOVE_TO_BACKUP_MS = Number(process.env['ANYHOST_MOVE_TO_BACKUP_MS'] ?? 10 * 60_000)
 const SWEEP_ALL_MS = 60 * 60_000
 const START_ANSWER_MS = Number(process.env['ANYHOST_START_ANSWER_MS'] ?? 25_000)
 const ROLES_SETTLE_MS = 2000
@@ -388,6 +391,7 @@ type JobLine = {
   readonly again?: readonly (readonly [string, readonly string[]])[]
   readonly upkeep?: Upkeep
   readonly rewrote?: boolean
+  readonly isMoved?: boolean
   readonly written?: Written
   readonly error?: string
 }
@@ -441,7 +445,8 @@ export async function work(device: Device): Promise<void> {
     for (const session of job.upkeep.codeBusy) capture.codeRuns.set(session, new Promise(() => undefined))
     const again = await sealQuiet(capture, problems)
     const rewrote = (await rewriteNext(capture, problems)) !== undefined
-    say({ again: [...again].map(([session, files]) => [session, [...files]] as const), upkeep: upkeepOf(capture), rewrote })
+    const { isDone } = await moveToBackup(capture, problems)
+    say({ isMoved: isDone, again: [...again].map(([session, files]) => [session, [...files]] as const), upkeep: upkeepOf(capture), rewrote })
   } catch (error) {
     say({ error: error instanceof Error ? error.message : String(error) })
   } finally {
@@ -492,9 +497,11 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     await marks.opened
     return marks.shared()
   }
+  const openedBackup = backupOpener(relay, device)
   const capture = openCapture(relay, device, roots, {
     db,
     marks,
+    backup: openedBackup,
     repositoryOf: (place) => lookup(place),
     onCode: (session, tool, folder) => queue.add(session, tool, `${folder}/`),
     onReleased: (session, holder) => release(session, holder),
@@ -616,13 +623,15 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       return new Set(left)
     })
   let isRewriting = true
+  let movedAt = 0
   const upkeepInJob = (): Promise<void> =>
     jobs.inTurn('', async () => {
-      if (!isRewriting && !isUpkeepDue(capture)) return
+      if (!isRewriting && !isUpkeepDue(capture) && Date.now() - movedAt < MOVE_TO_BACKUP_MS) return
       const codeBusy = [...new Set([...capture.codeRuns.keys(), ...capture.codeWaiting.keys()])]
-      const { again = [], upkeep, rewrote = false } = await runJob({ upkeep: { ...upkeepOf(capture), codeBusy } }, 'the seals and rewrites')
+      const { again = [], upkeep, rewrote = false, isMoved = true } = await runJob({ upkeep: { ...upkeepOf(capture), codeBusy } }, 'the seals and rewrites')
       if (upkeep !== undefined) keepUpkeep(capture, upkeep)
       isRewriting = rewrote
+      if (isMoved) movedAt = Date.now()
       queueFiles(new Map(again.map(([session, files]) => [session, new Set(files)])))
     })
   const sourcesWaiting = new Map<string, string>()
@@ -656,7 +665,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     (session, error) => problems.set(`upload ${session}`, error),
     () => relay.state.is === 'connected',
   )
-  const snapshots = keepSnapshots({ databases: databaseLogs, relay, device, db, problems, holders: () => capture.holders.known(), dataFolders: () => capture.dataFolders })
+  const snapshots = keepSnapshots({ backup: openedBackup, databases: databaseLogs, relay, device, db, problems, holders: () => capture.holders.known(), dataFolders: () => capture.dataFolders })
   const fileChanged = (session: string, tool: Tool, path: string): void => {
     queue.add(session, tool, path)
     snapshots.changed(session, path)
@@ -2017,7 +2026,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         if (target === undefined || target.id === device.id || relay.connectedMachines().some(({ id }) => id === target.id)) throw notHeld()
         return await answeredInTime(target.name, cwd, (session) => startNew(capture, target.name, cwd, prompt, mover, task, session), id)
       }
-      const readOff = async (session: string, part: string, options: Readonly<Record<string, unknown>>): Promise<unknown> => await readSession(capture, (await offSession(session)).agent, part, options, snapshots.restore)
+      const readOff = async (session: string, part: string, options: Readonly<Record<string, unknown>>): Promise<unknown> => await readSession(capture, (await offSession(session)).agent, part, options)
       const listedOf = ({ agent, machine }: { readonly agent: Agent; readonly machine: DeviceRef }) => ({
         id: agent.id,
         title: agent.title,

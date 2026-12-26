@@ -2,7 +2,7 @@ import { Database } from 'bun:sqlite'
 import { expect } from 'bun:test'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
-import { followSummary, FRAME_BYTES, journalOf, QUIET_MS, recordSummary, relistSessions, seal, sealQuiet, uploadSessions, writeIndex, type Capture, type Repository } from '../src/capture.ts'
+import { followSummary, FRAME_BYTES, journalOf, SEAL_EVERY_MS, recordSummary, relistSessions, seal, sealQuiet, uploadSessions, writeIndex, type Capture, type Repository } from '../src/capture.ts'
 import { NOTHING_SHOWN } from '../src/activity.ts'
 import { HeldElsewhere, takeClaim } from '../src/claims.ts'
 import { devicesOf, type Device, type MachineRoots } from '../src/device.ts'
@@ -266,8 +266,8 @@ test('a journal compacted after its transcript went up whole twice and its code 
   const before = await restoredBy(server)
   const bytesBefore = await journalBytes()
 
-  await sealQuiet(before.capture, failTest, Date.now() + QUIET_MS + 1)
-  await sealQuiet(before.capture, failTest, Date.now() + QUIET_MS + 2)
+  await sealQuiet(before.capture, failTest, Date.now() + SEAL_EVERY_MS + 1)
+  await sealQuiet(before.capture, failTest, Date.now() + SEAL_EVERY_MS + 2)
   const keys = await relay.keys(`journals/${session}/`)
   expect(keys.map((key) => key.split('/')[2])).toEqual(['compacted'])
   const after = await restoredBy({ id: 'device-c', name: 'laptop', os: 'linux', arch: 'arm64' })

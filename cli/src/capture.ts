@@ -7,9 +7,11 @@ import { Readable } from 'node:stream'
 import { promisify } from 'node:util'
 import zlib from 'node:zlib'
 import { BATCHES, MAX_KEYS, MAX_MESSAGE_BYTES, MAX_OPS, type BatchFrame, type ByteRange, type Claimed, type DeviceRef, type HotFrame, type Listed } from '../../relay/protocol.ts'
+import type { Backup } from './backup.ts'
 import { followHolders, type Holders } from './claims.ts'
-import { captureCode, restoreCode, type CodeCapture } from './code.ts'
+import { captureCode, partPath, restoreCode, type CodeCapture } from './code.ts'
 import { devicesOf, sessionFolders, stateFolder, type DataFolder, type Device, type MachineRoots } from './device.ts'
+import { keptCodeOf, readCodeFile } from './kept.ts'
 import type { Call, Read, ReadsKept, Relay } from './relay.ts'
 import { relocate } from './relocate.ts'
 import { Replay } from './sessions.ts'
@@ -23,9 +25,8 @@ const FORK_BYTES = 512 * 2 ** 20
 export const CODE_PIECE_BYTES = 128 * 2 ** 10
 export const CODE_PIECES = 4
 const CODE_EVERY_MS = 60_000
-export const QUIET_MS = 10 * 60_000
 export const RECENT_MS = 86_400_000
-const SEAL_EVERY_MS = 60 * 60_000
+export const SEAL_EVERY_MS = 60 * 60_000
 const SEAL_WAIT_PASSES = 60
 const SWEEP_BATCH = 1000
 const REQUESTS_AHEAD = 16
@@ -65,8 +66,9 @@ const MIGRATIONS: readonly (readonly Migration[])[] = [
   [['sessions', 'instance', "text not null default ''"]],
   [{ forgottenTool: 'codex' }],
   [['sessions', 'roles', "text not null default ''"]],
+  [['journals', 'let_go', 'integer not null default 0']],
 ]
-const SESSION_TABLES = ['files', 'stored_chunks', 'doomed_chunks', 'rewrites', 'holders', 'index_changes', 'journals', 'sessions'] as const
+const SESSION_TABLES = ['files', 'stored_chunks', 'doomed_chunks', 'rewrites', 'holders', 'index_changes', 'kept_code', 'backed_up', 'journals', 'sessions'] as const
 const SCHEMA = OLDEST_SCHEMA + MIGRATIONS.length
 
 export type Role = { readonly name: string; readonly color: string }
@@ -111,6 +113,7 @@ export type Capture = Code & {
   readonly compactLagMs: number
   readonly diskOf: (folder: string) => Disk
   readonly pieceBytes: number
+  readonly backup: () => Backup
   readonly codeSkipped: Set<string>
   readonly sealWaits: Map<string, { readonly failures: number; passes: number }>
   readonly missingFolders: Set<string>
@@ -189,7 +192,7 @@ export const keptAnswer = <T>(db: Database, name: string): { readonly last: T | 
 const versionOf = (db: Database): number => db.query<{ user_version: number }, []>('pragma user_version').get()?.user_version ?? 0
 
 function startOver(db: Database): void {
-  for (const table of ['files', 'sessions', 'journals', 'line_offsets', 'holders', 'holders_changed', 'index_changed', 'index_changes', 'index_pruned', 'chunks', 'rewrites', 'relay_reads', 'kept_answers', 'key_values']) db.run(`drop table if exists ${table}`)
+  for (const table of ['files', 'sessions', 'journals', 'line_offsets', 'holders', 'holders_changed', 'index_changed', 'index_changes', 'index_pruned', 'chunks', 'rewrites', 'relay_reads', 'kept_answers', 'key_values', 'kept_code', 'backed_up']) db.run(`drop table if exists ${table}`)
   for (const folder of ['code', 'spool', 'bases']) rmSync(join(dirname(db.filename), folder), { recursive: true, force: true })
   db.run(`pragma user_version = ${OLDEST_SCHEMA}`)
 }
@@ -226,6 +229,8 @@ function makeTables(db: Database): void {
   db.run('create table if not exists stored_chunks (session text not null, name text not null, primary key (session, name))')
   db.run('create table if not exists doomed_chunks (session text not null, name text not null, at integer not null, primary key (session, name))')
   db.run("create table if not exists rewrites (session text primary key, done integer not null default 0, at integer not null default 0, ops integer not null default 0, failure text not null default '')")
+  db.run('create table if not exists kept_code (session text primary key, end integer not null, json text not null)')
+  db.run('create table if not exists backed_up (session text primary key, end integer not null)')
   db.run("create table if not exists relay_reads (key text primary key, status integer not null, etag text not null default '', bytes blob not null default x'')")
   db.run('create table if not exists kept_answers (name text primary key, json text not null)')
   db.run('create table if not exists key_values (store text not null, key text not null, value text not null, at integer not null, device text not null, removed integer not null default 0, pushed integer not null default 0, primary key (store, key))')
@@ -300,6 +305,9 @@ export function openCapture(
     compactLagMs = COMPACT_LAG_MS,
     diskOf = diskUnder,
     pieceBytes = PIECE_BYTES,
+    backup = () => {
+      throw new Error('This process opened no backup, so it reads no session from it.')
+    },
   }: {
     readonly db?: Database
     readonly marks?: Marks
@@ -314,13 +322,14 @@ export function openCapture(
     readonly compactLagMs?: number
     readonly diskOf?: Capture['diskOf']
     readonly pieceBytes?: number
+    readonly backup?: Capture['backup']
   } = {},
 ): Capture {
   relay.on('welcome', ({ bucket }) => {
     if (useRelay(db, relay.url, bucket)) onOtherRelay(relay.url, bucket)
   })
   const capture: Capture = {
-    ...code, repositoryOf, relay, marks, db, device, roots, hashers: new Map(), codeRuns: new Map(), codeWaiting: new Map(), codeStale: new Set(), codeReadAt: new Map(), codeLater: new Map(), codeEveryMs, readsCode, compactLagMs, diskOf, pieceBytes, codeSkipped: new Set(), sealWaits: new Map(), missingFolders: new Set(), onCode, onReleased,
+    ...code, repositoryOf, relay, marks, db, device, roots, hashers: new Map(), codeRuns: new Map(), codeWaiting: new Map(), codeStale: new Set(), codeReadAt: new Map(), codeLater: new Map(), codeEveryMs, readsCode, compactLagMs, diskOf, pieceBytes, backup, codeSkipped: new Set(), sealWaits: new Map(), missingFolders: new Set(), onCode, onReleased,
     holders: followHolders(relay, db, async (changes) => {
       onPlaced(changes)
       await releaseTaken(capture, changes).catch((error: unknown) => console.error(`${new Date().toISOString()} anyhost could not stop capturing the sessions another machine took: ${String(error)}`))
@@ -349,13 +358,23 @@ async function releaseTaken(capture: Capture, changes: readonly Claimed[]): Prom
 
 export const isCodePart = (path: string): boolean => path.startsWith('anyhost:code/')
 
-const isTranscript = (path: string, roots: MachineRoots): boolean => {
+export const isTranscript = (path: string, roots: MachineRoots): boolean => {
   const owner = ownerOf(path, roots)
   return owner !== undefined && 'isTranscript' in owner && owner.isTranscript
 }
 
 const position = (at: number): string => String(at).padStart(16, '0')
 export const journalPrefix = (session: string): string => `journals/${session}/`
+const BACKUP_MARK = /^backup\/(\d+)$/
+const FROM_MARK = /^from\/(\d+)$/
+export const backupMarkOf = (session: string, at: number): string => `${journalPrefix(session)}backup/${position(at)}`
+const fromMarkOf = (session: string, at: number): string => `${journalPrefix(session)}from/${position(at)}`
+const marksOf = (session: string, listed: readonly Listed[], mark: RegExp): string[] => listed.flatMap(({ key }) => (mark.test(key.slice(journalPrefix(session).length)) ? [key] : [])).sort()
+
+function originIn(session: string, listed: readonly Listed[]): number {
+  return Math.max(0, ...[...marksOf(session, listed, BACKUP_MARK), ...marksOf(session, listed, FROM_MARK)].map((key) => Number(key.split('/').at(-1))))
+}
+
 const sealedKey = (session: string, start: number, end: number): string => `${journalPrefix(session)}sealed/${position(start)}-${position(end)}.zst`
 const rewrittenName = (start: number, end: number, written: number): string => `${position(start)}-${position(end)}-${position(written)}.zst`
 const isCompacted = (frame: Frame): boolean => frame.key.includes('/compacted/')
@@ -595,7 +614,7 @@ export function framesOf(session: string, listed: readonly Listed[], batched: re
   for (const frame of batched) if ((newest.get(frame.start)?.written ?? -1) <= frame.written) newest.set(frame.start, frame)
   const hot: Frame[] = [...newest.values()].map(({ key, start, length, position }) => ({ key, start, size: length, position }))
   const frames: Frame[] = []
-  let sealedEnd = 0
+  let sealedEnd = originIn(session, listed)
   for (;;) {
     const next = sealed.filter((frame) => frame.start === sealedEnd).sort((a, b) => b.end - a.end || Number(isCompacted(b)) - Number(isCompacted(a)) || (b.written ?? 0) - (a.written ?? 0))[0]
     if (next === undefined) break
@@ -607,9 +626,11 @@ export function framesOf(session: string, listed: readonly Listed[], batched: re
   return { frames, sealedEnd, stale: covered.map(({ key }) => key) }
 }
 
-export async function journalIn(relay: Relay, session: string): Promise<{ readonly listed: readonly Listed[]; readonly frames: Frame[]; readonly sealedEnd: number; readonly stale: string[] }> {
+export type JournalRead = { readonly listed: readonly Listed[]; readonly frames: Frame[]; readonly sealedEnd: number; readonly stale: string[]; readonly origin: number; readonly backup: string | undefined }
+
+export async function journalIn(relay: Relay, session: string): Promise<JournalRead> {
   const [listed, batched] = await Promise.all([relay.list(journalPrefix(session)), relay.runOne({ op: 'hot', session })])
-  return { listed, ...framesOf(session, listed, batched.frames) }
+  return { listed, ...framesOf(session, listed, batched.frames), origin: originIn(session, listed), backup: marksOf(session, listed, BACKUP_MARK).at(-1) }
 }
 
 export const spoolOf = (db: Database, session: string): string => join(dirname(db.filename), 'spool', session)
@@ -681,13 +702,13 @@ const fileRow = (db: Database, session: string, path: string): FileRow | null =>
 export const uploadedSizeOf = (db: Database, session: string, path: string): number | undefined => fileRow(db, session, path)?.journal_size
 
 export async function isHeavyUpload(capture: Capture, { session, tool, paths }: Changed): Promise<boolean> {
-  const isFirst = journalOf(capture.db, session) === undefined
+  const isFirst = journalOf(capture.db, session) === undefined || letGoOf(capture.db, session) === LET_GO
   if (isFirst && tool === 'mod') return true
   let gained = 0
   for (const path of isFirst ? new Set([...paths, ...(await filesOf(session, tool, capture.roots))]) : paths) {
     if (path.endsWith('/')) continue
     const size = statSync(path, { throwIfNoEntry: false })?.size ?? 0
-    gained += Math.max(0, size - (fileRow(capture.db, session, path)?.local_size ?? 0))
+    gained += Math.max(0, size - (isFirst ? 0 : (fileRow(capture.db, session, path)?.local_size ?? 0)))
     if (gained > HEAVY_UPLOAD_BYTES) return true
   }
   return false
@@ -712,7 +733,7 @@ export function stopJournal(db: Database, session: string, tool: Tool, reason: s
 export function holdElsewhere(db: Database, session: string, holder: string, reason: string, tool: Tool = 'claude'): void {
   db.query(`insert into journals (session, tool, stopped, holder) values (?, ?, ?, ?)
     on conflict (session) do update set stopped = excluded.stopped, holder = excluded.holder`).run(session, tool, reason, holder)
-  db.query('delete from stored_chunks where session = ?').run(session)
+  for (const table of ['stored_chunks', 'kept_code', 'backed_up']) db.query(`delete from ${table} where session = ?`).run(session)
 }
 
 export function holdHere(db: Database, session: string): void {
@@ -723,7 +744,7 @@ export function continueJournal(db: Database, journal: Omit<Journal, 'writtenAt'
   rmSync(spoolOf(db, journal.session), { recursive: true, force: true })
   db.transaction(() => {
     db.query(`insert into journals (session, tool, end, sealed, written_at, sealed_at) values (?, ?, ?, ?, ?, ?)
-      on conflict (session) do update set end = excluded.end, sealed = excluded.sealed, written_at = excluded.written_at, sealed_at = excluded.sealed_at, stopped = '', holder = ''`).run(
+      on conflict (session) do update set end = excluded.end, sealed = excluded.sealed, written_at = excluded.written_at, sealed_at = excluded.sealed_at, stopped = '', holder = '', let_go = 0`).run(
       journal.session, journal.tool, journal.end, journal.sealed, Date.now(), Date.now(),
     )
     db.query('delete from files where session = ?').run(journal.session)
@@ -732,6 +753,68 @@ export function continueJournal(db: Database, journal: Omit<Journal, 'writtenAt'
 }
 
 
+
+export const HELD_WHOLE = 0
+export const LET_GO = 1
+export const UPLOADS_ANEW = 2
+export const letGoOf = (db: Database, session: string): number => db.query<{ let_go: number }, [string]>('select let_go from journals where session = ?').get(session)?.let_go ?? HELD_WHOLE
+
+export function captureAnew(capture: Capture, session: string): Set<string> {
+  const { db, roots } = capture
+  const paths = db
+    .query<{ path: string }, [string]>('select path from files where session = ?')
+    .all(session)
+    .map(({ path }) => path)
+    .filter((path) => !isCodePart(path) && !path.endsWith('/') && ownerOf(path, roots, capture.dataFolders) !== undefined)
+  db.transaction(() => {
+    db.query('update journals set let_go = ? where session = ?').run(UPLOADS_ANEW, session)
+    db.query('delete from files where session = ?').run(session)
+    rememberFiles(db, session, paths)
+  })()
+  rmSync(join(dirname(db.filename), 'code', session), { recursive: true, force: true })
+  capture.codeWaiting.delete(session)
+  return new Set(paths)
+}
+
+const hasCodeUploaded = (db: Database, session: string): boolean => db.query("select 1 from files where session = ? and path like '%/' and sha256 != ''").get(session) !== null
+
+export function sendKeptCode(capture: Capture, session: string, tool: Tool): boolean {
+  const { db } = capture
+  const kept = keptCodeOf(db, session)
+  if (kept === undefined || hasCodeUploaded(db, session)) return false
+  capture.codeWaiting.set(session, { folder: kept.folder, code: { header: readCodeFile(db, kept.record), parts: kept.parts.map((hash) => ({ path: partPath(session, hash), bytes: readCodeFile(db, hash) })) } })
+  capture.onCode(session, tool, kept.folder)
+  return true
+}
+
+const isUsedAgain = (capture: Capture, session: string, paths: Iterable<string>): boolean =>
+  [...paths].some((path) => {
+    if (!isTranscript(path, capture.roots)) return false
+    const [found, row] = [statOf(path), fileRow(capture.db, session, path)]
+    return found !== undefined && (found.size !== row?.local_size || found.mtimeMs !== row.mtime)
+  })
+
+const awaitedOf = (db: Database, session: string): string[] =>
+  db.query<{ path: string }, [string]>("select path from files where session = ? and sha256 = '' and mtime = 0 and path not like '%/'").all(session).map(({ path }) => path).filter((path) => existsSync(path))
+
+export function isWhole({ db }: Pick<Capture, 'db'>, session: string): boolean {
+  if (awaitedOf(db, session).length > 0) return false
+  if (keptCodeOf(db, session) !== undefined && !hasCodeUploaded(db, session)) return false
+  return db
+    .query<{ path: string; local_size: number }, [string]>("select path, local_size from files where session = ? and sha256 != ''")
+    .all(session)
+    .every(({ path, local_size }) => isCodePart(path) || path.endsWith('/') || (statOf(path)?.size ?? 0) - local_size < CHUNKED_FROM)
+}
+
+async function holdWhole(capture: Capture, session: string): Promise<void> {
+  const { relay, db } = capture
+  const { listed, origin } = await journalIn(relay, session)
+  const from = fromMarkOf(session, origin)
+  const put = await relay.runOne({ op: 'put', key: from, bytes: new Uint8Array(), holder: session })
+  if (put.status !== 200) throw new Error(`The relay answered ${put.status} to the put of ${from}, so the backup stays the owner of ${session}'s history.`)
+  await deleteFrames(relay, session, [...marksOf(session, listed, BACKUP_MARK), ...marksOf(session, listed, FROM_MARK).filter((key) => key !== from)])
+  db.query('update journals set let_go = ? where session = ?').run(HELD_WHOLE, session)
+}
 
 export const journalOf = (db: Database, session: string): Journal | undefined => {
   const row = journalRow(db, session)
@@ -1184,6 +1267,17 @@ async function readUpload(capture: Capture, session: string, tool: Tool, paths: 
     isFirst = true
   }
   if (journal.stopped !== '') return new Set()
+  if (letGoOf(db, session) === LET_GO) {
+    if (!isUsedAgain(capture, session, work)) {
+      rememberFiles(db, session, [...work].filter((path) => !path.endsWith('/')))
+      capture.codeWaiting.delete(session)
+      return new Set()
+    }
+    captureAnew(capture, session)
+    sendKeptCode(capture, session, tool)
+  }
+  const isAnew = letGoOf(db, session) === UPLOADS_ANEW
+  if (isAnew) for (const path of awaitedOf(db, session)) work.add(path)
   const changes: Change[] = []
   const left = new Set<string>()
   let budget = FRAME_BYTES
@@ -1197,7 +1291,10 @@ async function readUpload(capture: Capture, session: string, tool: Tool, paths: 
       (found) => (problems.clear(path), found),
       (error: unknown) => void problems.set(path, error),
     )
-    if (change === undefined) continue
+    if (change === undefined) {
+      if (isAnew) db.query('update files set mtime = 1 where session = ? and path = ? and mtime = 0').run(session, path)
+      continue
+    }
     changes.push(change)
     budget -= change.region === undefined ? change.bytes.length : change.region.to - change.region.from
     if (change.isPartial) left.add(path)
@@ -1449,7 +1546,7 @@ export async function seal(capture: Capture, session: string): Promise<number> {
   return at
 }
 
-async function deleteFrames(relay: Relay, session: string, keys: readonly string[]): Promise<void> {
+export async function deleteFrames(relay: Relay, session: string, keys: readonly string[]): Promise<void> {
   const deletes: Call[] = []
   for (let from = 0; from < keys.length; from += MAX_KEYS) deletes.push({ op: 'delete', keys: keys.slice(from, from + MAX_KEYS), holder: session })
   await Promise.all(relay.run(deletes))
@@ -1461,14 +1558,14 @@ async function deleteReplaced(relay: Relay, session: string): Promise<void> {
   await deleteFrames(relay, session, [...framesOf(session, listed).stale, ...leftover])
 }
 
-async function chainEndIn(relay: Relay, session: string): Promise<{ readonly end: number; readonly sealedEnd: number }> {
-  const { frames, sealedEnd } = await journalIn(relay, session)
+export async function chainEndIn(relay: Relay, session: string, read = journalIn(relay, session)): Promise<{ readonly end: number; readonly sealedEnd: number }> {
+  const { frames, sealedEnd } = await read
   let end = sealedEnd
   for await (const { end: reached } of chainOf(relay, frames.filter((frame) => frame.start >= sealedEnd), sealedEnd)) end = reached
   return { end, sealedEnd }
 }
 
-function bornCurrent(db: Database, session: string): number {
+export function bornCurrent(db: Database, session: string): number {
   db.query("insert or replace into rewrites (session, done, at, ops, failure, rules) values (?, 1, ?, 0, '', ?)").run(session, Date.now(), REWRITE_RULES)
   return 0
 }
@@ -1489,7 +1586,9 @@ export function captureAgainFrom(capture: Capture, session: string, tool: Tool, 
     .all(session)
     .map(({ path }) => path)
     .filter((path) => !isCodePart(path) && !path.endsWith('/') && ownerOf(path, roots, capture.dataFolders) !== undefined)
+  const isAnew = letGoOf(db, session) !== HELD_WHOLE
   continueJournal(db, { session, tool, end: at, sealed: at }, paths.map((path) => ({ session, path, journalSize: 0, localSize: 0, tail: new Uint8Array(), sha256: '', mtime: 0 })))
+  if (isAnew) db.query('update journals set let_go = ? where session = ?').run(UPLOADS_ANEW, session)
   rmSync(join(dirname(db.filename), 'code', session), { recursive: true, force: true })
   capture.codeWaiting.delete(session)
   const reached = `The journal of ${session} in R2 reaches byte ${at}, and ${device.name} counted ${end}`
@@ -1507,19 +1606,24 @@ export async function sealJournal(capture: Capture, session: string, tool: Tool,
   const at = await seal(capture, session)
   if (at !== end) return captureAgainFrom(capture, session, tool, at, end, problems)
   capture.db.query('update journals set sealed = ?, sealed_at = ?, replaced = 0 where session = ?').run(at, Date.now(), session)
+  if (letGoOf(capture.db, session) === UPLOADS_ANEW && isWhole(capture, session)) await holdWhole(capture, session)
   return new Set()
 }
 
-const QUIET = "stopped = '' and end > sealed and (written_at < ?1 or sealed_at < ?2)"
+const QUIET = "stopped = '' and end > sealed and sealed_at < ?1"
 const COMPACTABLE = "stopped = '' and end > 0 and end = sealed and (replaced = 1 or (compact_after <= ? and sealed - compacted_end > compacted_kept))"
 
+type Sealing = { readonly session: string; readonly tool: Tool }
+const anewWhole = (capture: Pick<Capture, 'db'>): Sealing[] =>
+  capture.db.query<Sealing, [number]>("select session, tool from journals where stopped = '' and let_go = ?").all(UPLOADS_ANEW).filter(({ session }) => isWhole(capture, session))
+
 export const isUpkeepDue = (capture: Pick<Capture, 'db'>, now = Date.now()): boolean =>
-  capture.db.query(`select 1 from journals where (${QUIET}) or (${COMPACTABLE}) limit 1`).get(now - QUIET_MS, now - SEAL_EVERY_MS, now) !== null
+  capture.db.query(`select 1 from journals where (${QUIET}) or (${COMPACTABLE}) limit 1`).get(now - SEAL_EVERY_MS, now) !== null || anewWhole(capture).length > 0
 
 export async function sealQuiet(capture: Capture, problems: Problems, now = Date.now()): Promise<Map<string, Set<string>>> {
   const { db, relay, device, sealWaits } = capture
-  type Sealing = { readonly session: string; readonly tool: Tool }
-  const quiet = db.query<Sealing, [number, number]>(`select session, tool from journals where ${QUIET}`).all(now - QUIET_MS, now - SEAL_EVERY_MS)
+  const due = [...anewWhole(capture), ...db.query<Sealing, [number]>(`select session, tool from journals where ${QUIET}`).all(now - SEAL_EVERY_MS)]
+  const quiet = [...new Map(due.map((sealing) => [sealing.session, sealing])).values()]
   const compactable = db.query<Sealing, [number]>(`select session, tool from journals where ${COMPACTABLE} order by replaced desc, written_at`).all(now)
   const isTried = ({ session }: Sealing): boolean => {
     const wait = sealWaits.get(session)
@@ -1779,6 +1883,23 @@ async function* stagedRange(handle: FileHandle, from: number, to: number): Async
   for (let at = from; at < to; at += RECHECK_BYTES) yield await readAt(handle, at, Math.min(RECHECK_BYTES, to - at))
 }
 
+type Compaction = { readonly sealed: number; readonly compacted_end: number; readonly compacted_kept: number }
+
+function footprintOf({ db, pieceBytes }: Capture, session: string, { sealed, compacted_end, compacted_kept }: Compaction): number {
+  const liveBytes = db.query<{ bytes: number }, [string]>('select coalesce(sum(local_size), 0) as bytes from files where session = ?').get(session)?.bytes ?? 0
+  return compacted_kept + Math.min(sealed - compacted_end, Math.max(pieceBytes, compacted_kept) + FRAME_BYTES) + 2 * liveBytes
+}
+
+export function hasNoRoom(capture: Capture, session: string): boolean {
+  const { db } = capture
+  const row = db.query<Compaction, [string]>('select sealed, compacted_end, compacted_kept from journals where session = ?').get(session)
+  if (row === null) return false
+  const fileBytes = db.query<{ path: string; local_size: number }, [string]>("select path, local_size from files where session = ? and path not like '%/'").all(session).reduce((total, { path, local_size }) => total + (isCodePart(path) ? 0 : local_size), 0)
+  const codeBytes = keptCodeOf(db, session)?.parts.reduce((total, hash) => total + readCodeFile(db, hash).length, 0) ?? 0
+  const half = capture.diskOf(dirname(db.filename)).free / 2
+  return footprintOf(capture, session, row) > half && 3 * (fileBytes + codeBytes) <= half
+}
+
 export async function rewriteJournal(capture: Capture, session: string, tool: Tool | undefined, now: number, { lagMs, isForced }: { readonly lagMs: number; readonly isForced: boolean }): Promise<Rewritten | undefined> {
   const { db, relay, device } = capture
   const row = db
@@ -1789,8 +1910,7 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
   dropSealedSpool(db, session, journal.sealed)
   if (capture.codeRuns.has(session) || capture.codeWaiting.has(session)) return undefined
   const pieceBytes = Math.max(capture.pieceBytes, journal.compacted_kept)
-  const liveBytes = db.query<{ bytes: number }, [string]>('select coalesce(sum(local_size), 0) as bytes from files where session = ?').get(session)?.bytes ?? 0
-  const footprint = journal.compacted_kept + Math.min(journal.sealed - journal.compacted_end, pieceBytes + FRAME_BYTES) + 2 * liveBytes
+  const footprint = footprintOf(capture, session, journal)
   const disk = capture.diskOf(dirname(db.filename))
   if (footprint > disk.free / 2) {
     const gb = (bytes: number): string => `${(bytes / 1e9).toFixed(1)} GB`
@@ -1823,7 +1943,7 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
     const spans: Span[] = []
     let recordEnd = 0
     let isPartial = false
-    for await (const { frame, bytes, end } of chainOf(relay, chain, 0)) {
+    for await (const { frame, bytes, end } of chainOf(relay, chain, originIn(session, listed))) {
       const from = spans.at(-1)?.to ?? 0
       for (let at = 0; at < bytes.length; ) at += (await handle.write(bytes, at, bytes.length - at, from + at)).bytesWritten
       spans.push({ start: frame.start, end, from, to: from + bytes.length, written: frame.written ?? 0 })

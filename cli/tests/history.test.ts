@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from '
 import { dirname, join } from 'node:path'
 import zlib from 'node:zlib'
 import { NOTHING_SHOWN } from '../src/activity.ts'
-import { chunkKey, compressHot, continueJournal, decompress, encodeRecord, openCapture, openDatabase, piecesOf, QUIET_MS, rewriteNext, sealQuiet, sha256, writeIndex, type Capture, type RecordHeader } from '../src/capture.ts'
+import { chunkKey, compressHot, continueJournal, decompress, encodeRecord, openCapture, openDatabase, piecesOf, SEAL_EVERY_MS, rewriteNext, sealQuiet, sha256, writeIndex, type Capture, type RecordHeader } from '../src/capture.ts'
 import type { Device } from '../src/device.ts'
 import { forkAgent, type MoveHere } from '../src/move.ts'
 import { restore } from '../src/resume.ts'
@@ -239,7 +239,7 @@ async function replayedOf(relay: MemoryRelay, session: string): Promise<Map<stri
 test("a new session's journal is written under the current rules, so no rewrite reads it back from R2", async () => {
   const relay = await memoryRelay()
   const { a } = await parentOn(relay, 4)
-  await sealQuiet(a.capture, failTest, Date.now() + QUIET_MS + 1)
+  await sealQuiet(a.capture, failTest, Date.now() + SEAL_EVERY_MS + 1)
   const before = relay.requests.length
 
   const rewritten = await rewriteNext(a.capture, failTest)
@@ -252,7 +252,7 @@ test('a rewrite the program stopped in the middle of waits a day as a failed one
   const relay = await memoryRelay()
   const { a, parent, history } = await parentOn(relay, 4)
   writtenByOlderAnyhost(a.capture, PARENT)
-  await sealQuiet(a.capture, failTest, Date.now() + QUIET_MS + 1)
+  await sealQuiet(a.capture, failTest, Date.now() + SEAL_EVERY_MS + 1)
   let isListing = false
   relay.before = (op) => (op.op === 'list' && op.prefix === `journals/${PARENT}/` ? ((isListing = true), new Promise<void>(() => undefined)) : undefined)
   void rewriteNext(a.capture, failTest).catch(() => undefined)
@@ -457,7 +457,7 @@ test('a chunk no record names any more leaves R2 at the first rewrite a day afte
   const named = await relay.keys(`chunks/${PARENT}/`)
   const orphan = chunkKey(PARENT, sha256(new TextEncoder().encode('a piece of a version no record names any more')))
   await relay.objects.put(orphan, new TextEncoder().encode('{}\nzstd'))
-  await sealQuiet(a.capture, failTest, Date.now() + QUIET_MS + 1)
+  await sealQuiet(a.capture, failTest, Date.now() + SEAL_EVERY_MS + 1)
   const now = Date.now()
 
   expect(await rewriteNext(a.capture, failTest, now)).toBe(PARENT)

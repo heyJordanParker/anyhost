@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync
 import { basename, dirname, join } from 'node:path'
 import { MAX_MESSAGE_BYTES } from '../../relay/protocol.ts'
 import {
-  chainOf, changedFiles, CHANGED_FILES, CHUNKED_FROM, compressHot, continueJournal, decompress, encodeRecord, framesOf, isCodePart, journalOf, openCapture, openDatabase, ownIndex, QUIET_MS, spoolOf,
+  chainOf, changedFiles, CHANGED_FILES, CHUNKED_FROM, compressHot, continueJournal, decompress, encodeRecord, framesOf, isCodePart, journalOf, openCapture, openDatabase, ownIndex, SEAL_EVERY_MS, spoolOf,
   sealJournal, sealQuiet, sessionsOf, startLineOffsets, uploadSessions, type Problems, type RecordHeader,
 } from '../src/capture.ts'
 import type { Device, MachineRoots } from '../src/device.ts'
@@ -414,7 +414,7 @@ async function lostFrame(relay: MemoryRelay) {
   await relay.objects.delete(lost?.key ?? '')
   rmSync(join(spoolOf(capture.db, SESSION), String(lost?.start)))
   const end = journalOf(capture.db, SESSION)?.end ?? 0
-  const quiet = (journalOf(capture.db, SESSION)?.writtenAt ?? 0) + QUIET_MS + 60_000
+  const quiet = (journalOf(capture.db, SESSION)?.writtenAt ?? 0) + SEAL_EVERY_MS + 60_000
   return { roots, transcript, toolResult, upload, capture, lostAt: lost?.start ?? 0, end, quiet }
 }
 
@@ -442,7 +442,7 @@ test('a seal that keeps failing is tried again after 1, 2, 4 and 8 minutes, and 
   const { transcript, upload, capture } = machine(deviceA, relay)
   writeFileSync(transcript, lines[0] ?? '')
   await upload(transcript)
-  const quiet = (journalOf(capture.db, SESSION)?.writtenAt ?? 0) + QUIET_MS + 60_000
+  const quiet = (journalOf(capture.db, SESSION)?.writtenAt ?? 0) + SEAL_EVERY_MS + 60_000
   let isFailing = true
   relay.refuse = (op) => (isFailing && op.op === 'list' ? 'R2 answered 500' : undefined)
   const problems: string[] = []
@@ -465,9 +465,27 @@ test('a seal that keeps failing is tried again after 1, 2, 4 and 8 minutes, and 
   appendFileSync(transcript, lines[1] ?? '')
   await upload(transcript)
   isFailing = true
-  const later = (journalOf(capture.db, SESSION)?.writtenAt ?? 0) + QUIET_MS + 60_000 - quiet
+  const later = (journalOf(capture.db, SESSION)?.writtenAt ?? 0) + SEAL_EVERY_MS + 60_000 - quiet
   const minute = Math.ceil(later / 60_000)
   expect([await pass(minute), await pass(minute + 1)]).toEqual([true, true])
+})
+
+test('a session that writes three times with ten quiet minutes between them seals once in the hour', async () => {
+  const relay = await memoryRelay()
+  const { transcript, upload, capture } = machine(deviceA, relay)
+  const start = Date.now()
+  const seals: number[] = []
+  for (const minute of [0, 10, 20]) {
+    appendFileSync(transcript, lines[minute / 10] ?? '')
+    await upload(transcript)
+    await sealQuiet(capture, failTest, start + (minute + 9) * 60_000)
+    seals.push((await relay.keys(`journals/${SESSION}/sealed/`)).length)
+  }
+  await sealQuiet(capture, failTest, start + 61 * 60_000)
+
+  expect(seals).toEqual([0, 0, 0])
+  expect((await relay.keys(`journals/${SESSION}/sealed/`)).length).toBe(1)
+  expect(journalOf(capture.db, SESSION)?.sealed).toBe(journalOf(capture.db, SESSION)?.end ?? -1)
 })
 
 test('a lines file names the sessions that wrote new lines, and never the lines before the first start', async () => {
@@ -582,7 +600,7 @@ test('a database of a newer anyhost is refused whole, so an older anyhost drops 
   capture.db.run('pragma user_version = 99')
   capture.db.close()
 
-  expect(() => openDatabase(join(folder, 'state'))).toThrow(`${join(folder, 'state', 'anyhost.db')} is a database of a newer anyhost, at version 99, and this anyhost reads version 22, so it changes nothing there. Update anyhost on this machine.`)
+  expect(() => openDatabase(join(folder, 'state'))).toThrow(`${join(folder, 'state', 'anyhost.db')} is a database of a newer anyhost, at version 99, and this anyhost reads version 23, so it changes nothing there. Update anyhost on this machine.`)
   const kept = new Database(join(folder, 'state', 'anyhost.db'))
   expect(kept.query<{ count: number }, []>('select count(*) as count from sessions').get()?.count).toBe(1)
 })
