@@ -2,6 +2,15 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.34.0] - 2026-12-26
+
+### Changed
+- The backup in R2 holds every session whole, at any age, with what was before a compaction and its newest uncommitted code. It held only the sessions used in the last 7 days, and no code. Update every machine to this version: a later one deletes the second copies R2 still holds.
+- A session's journal in R2 is sealed at most once an hour, which makes fewer paid requests.
+
+### Added
+- `anyhost doctor` names a session whose conversation is gone from the disk while only the backup still holds it.
+
 ## [0.33.4] - 2026-12-25
 
 ### Fixed
