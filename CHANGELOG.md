@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.34.1] - 2026-12-26
+
+### Fixed
+- The backup no longer holds up uploads while it copies the uncommitted code of old sessions. In 0.34.0 a machine with very big sessions uploaded nothing for minutes at a time.
+- A session that only the backup still holds opens in about a second. It took 9 seconds or more.
+
 ## [0.34.0] - 2026-12-26
 
 ### Changed
