@@ -87,6 +87,7 @@ function journalOf() {
     async capture(folder: string, session = SESSION): Promise<Uint8Array> {
       const captured = await captureCode(folder, session)
       if (captured === undefined) throw new Error(`captureCode returned no record for ${folder}.`)
+      await captured.counted?.()
       for (const part of captured.parts) records.set(part.path, part.bytes)
       return captured.header
     },
@@ -174,7 +175,7 @@ test("the person's pre-push hook never runs for the hidden ref", async () => {
   sh(work, ['add', 'x.txt'])
   sh(work, ['commit', '-q', '-m', 'unpushed'])
 
-  await captureCode(work, SESSION)
+  await (await captureCode(work, SESSION))?.counted?.()
 
   expect(existsSync(join(base, 'hook-ran'))).toBe(false)
   expect(sh(remote, ['rev-parse', `refs/anyhost/${SESSION}`]).trim()).toBe(sh(work, ['rev-parse', `refs/anyhost/${SESSION}`]).trim())
@@ -236,6 +237,7 @@ test('a part over 64 KiB is its own record, returned once, so the next change re
   write(join(work, 'video.bin'), new Uint8Array(Buffer.from(createHash('sha512').update('seed').digest().toString('hex').repeat(3000))))
   const journal = journalOf()
   const first = await captureCode(work, SESSION)
+  await first?.counted?.()
   for (const part of first?.parts ?? []) journal.records.set(part.path, part.bytes)
   write(join(work, 'a.txt'), 'a small edit after the big file\n')
 
@@ -307,6 +309,7 @@ test('a file over 100 MiB in a folder outside git, as a database a session copie
   const journal = journalOf()
 
   const first = await captureCode(work, SESSION)
+  await first?.counted?.()
   write(join(work, 'notes.md'), '# notes, edited\n')
   const restored = await journal.restore(await journal.capture(work), join(base, 'restored'))
   const said = logged.mock.calls.map(([line]) => String(line))

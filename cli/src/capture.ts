@@ -9,9 +9,9 @@ import zlib from 'node:zlib'
 import { BATCHES, MAX_KEYS, MAX_MESSAGE_BYTES, MAX_OPS, type BatchFrame, type ByteRange, type Claimed, type DeviceRef, type HotFrame, type Listed } from '../../relay/protocol.ts'
 import type { Backup } from './backup.ts'
 import { followHolders, type Holders } from './claims.ts'
-import { captureCode, partPath, restoreCode, type CodeCapture } from './code.ts'
+import { captureCode, partPath, restoreCode } from './code.ts'
 import { devicesOf, stateFolder, type DataFolder, type Device, type MachineRoots } from './device.ts'
-import { isCodeKept, keepCodeFile, keptCodeOf, partsIn, readCodeFile, recordKeptCode } from './kept.ts'
+import { codeSizeOf, dropWaitingCode, isCodeKept, isCodeWaiting, keepWaitingCode, keptCodeOf, partsIn, readCodeFile, recordKeptCode, recordWaitingCode, waitingBytesOf, waitingCodeOf, type WaitingCode } from './kept.ts'
 import type { Call, Read, ReadsKept, Relay } from './relay.ts'
 import { relocate } from './relocate.ts'
 import { Replay } from './sessions.ts'
@@ -68,7 +68,7 @@ const MIGRATIONS: readonly (readonly Migration[])[] = [
   [['sessions', 'roles', "text not null default ''"]],
   [['journals', 'let_go', 'integer not null default 0']],
 ]
-const SESSION_TABLES = ['files', 'stored_chunks', 'doomed_chunks', 'rewrites', 'holders', 'index_changes', 'kept_code', 'backed_up', 'journals', 'sessions'] as const
+const SESSION_TABLES = ['files', 'stored_chunks', 'doomed_chunks', 'rewrites', 'holders', 'index_changes', 'kept_code', 'code_waiting', 'backed_up', 'journals', 'sessions'] as const
 const SCHEMA = OLDEST_SCHEMA + MIGRATIONS.length
 
 export type Role = { readonly name: string; readonly color: string }
@@ -103,7 +103,6 @@ export type Capture = Code & {
   readonly roots: MachineRoots
   readonly hashers: Map<string, Bun.CryptoHasher>
   readonly codeRuns: Map<string, Promise<Error | undefined>>
-  readonly codeWaiting: Map<string, { readonly folder: string; readonly code: CodeCapture }>
   readonly codeStale: Set<string>
   readonly codeReadAt: Map<string, number>
   readonly codeLater: Map<string, ReturnType<typeof setTimeout>>
@@ -191,7 +190,7 @@ export const keptAnswer = <T>(db: Database, name: string): { readonly last: T | 
 const versionOf = (db: Database): number => db.query<{ user_version: number }, []>('pragma user_version').get()?.user_version ?? 0
 
 function startOver(db: Database): void {
-  for (const table of ['files', 'sessions', 'journals', 'line_offsets', 'holders', 'holders_changed', 'index_changed', 'index_changes', 'index_pruned', 'chunks', 'rewrites', 'relay_reads', 'kept_answers', 'key_values', 'kept_code', 'backed_up']) db.run(`drop table if exists ${table}`)
+  for (const table of ['files', 'sessions', 'journals', 'line_offsets', 'holders', 'holders_changed', 'index_changed', 'index_changes', 'index_pruned', 'chunks', 'rewrites', 'relay_reads', 'kept_answers', 'key_values', 'kept_code', 'code_waiting', 'backed_up']) db.run(`drop table if exists ${table}`)
   for (const folder of ['code', 'spool', 'bases']) rmSync(join(dirname(db.filename), folder), { recursive: true, force: true })
   db.run(`pragma user_version = ${OLDEST_SCHEMA}`)
 }
@@ -229,6 +228,7 @@ function makeTables(db: Database): void {
   db.run('create table if not exists doomed_chunks (session text not null, name text not null, at integer not null, primary key (session, name))')
   db.run("create table if not exists rewrites (session text primary key, done integer not null default 0, at integer not null default 0, ops integer not null default 0, failure text not null default '')")
   db.run('create table if not exists kept_code (session text primary key, end integer not null, json text not null)')
+  db.run('create table if not exists code_waiting (session text primary key, folder text not null, record text not null, parts text not null)')
   db.run('create table if not exists backed_up (session text primary key, end integer not null)')
   db.run("create table if not exists relay_reads (key text primary key, status integer not null, etag text not null default '', bytes blob not null default x'')")
   db.run('create table if not exists kept_answers (name text primary key, json text not null)')
@@ -328,7 +328,7 @@ export function openCapture(
     if (useRelay(db, relay.url, bucket)) onOtherRelay(relay.url, bucket)
   })
   const capture: Capture = {
-    ...code, repositoryOf, relay, marks, db, device, roots, hashers: new Map(), codeRuns: new Map(), codeWaiting: new Map(), codeStale: new Set(), codeReadAt: new Map(), codeLater: new Map(), codeEveryMs, readsCode, compactLagMs, diskOf, pieceBytes, backup, codeSkipped: new Set(), sealWaits: new Map(), missingFolders: new Set(), onCode, onReleased,
+    ...code, repositoryOf, relay, marks, db, device, roots, hashers: new Map(), codeRuns: new Map(), codeStale: new Set(), codeReadAt: new Map(), codeLater: new Map(), codeEveryMs, readsCode, compactLagMs, diskOf, pieceBytes, backup, codeSkipped: new Set(), sealWaits: new Map(), missingFolders: new Set(), onCode, onReleased,
     holders: followHolders(relay, db, async (changes) => {
       onPlaced(changes)
       await releaseTaken(capture, changes).catch((error: unknown) => console.error(`${new Date().toISOString()} anyhost could not stop capturing the sessions another machine took: ${String(error)}`))
@@ -700,10 +700,11 @@ const fileRow = (db: Database, session: string, path: string): FileRow | null =>
 
 export const uploadedSizeOf = (db: Database, session: string, path: string): number | undefined => fileRow(db, session, path)?.journal_size
 
-export async function isHeavyUpload(capture: Capture, { session, tool, paths }: Changed, projectEntries: ProjectEntries): Promise<boolean> {
+export async function isHeavyUpload(capture: Capture, { session, tool, paths }: Changed, projectEntries: ProjectEntries, isEveryWrite = false): Promise<boolean> {
   const isFirst = journalOf(capture.db, session) === undefined || letGoOf(capture.db, session) === LET_GO
   if (isFirst && tool === 'mod') return true
-  let gained = 0
+  let gained = isEveryWrite ? 0 : waitingBytesOf(waitingCodeOf(capture.db, session))
+  if (gained > HEAVY_UPLOAD_BYTES) return true
   for (const path of isFirst ? new Set([...paths, ...(await filesOf(session, tool, capture.roots, projectEntries))]) : paths) {
     if (path.endsWith('/')) continue
     const size = statSync(path, { throwIfNoEntry: false })?.size ?? 0
@@ -732,7 +733,7 @@ export function stopJournal(db: Database, session: string, tool: Tool, reason: s
 export function holdElsewhere(db: Database, session: string, holder: string, reason: string, tool: Tool = 'claude'): void {
   db.query(`insert into journals (session, tool, stopped, holder) values (?, ?, ?, ?)
     on conflict (session) do update set stopped = excluded.stopped, holder = excluded.holder`).run(session, tool, reason, holder)
-  for (const table of ['stored_chunks', 'kept_code', 'backed_up']) db.query(`delete from ${table} where session = ?`).run(session)
+  for (const table of ['stored_chunks', 'kept_code', 'code_waiting', 'backed_up']) db.query(`delete from ${table} where session = ?`).run(session)
 }
 
 export function holdHere(db: Database, session: string): void {
@@ -771,7 +772,7 @@ export function captureAnew(capture: Capture, session: string): Set<string> {
     rememberFiles(db, session, paths)
   })()
   rmSync(join(dirname(db.filename), 'code', session), { recursive: true, force: true })
-  capture.codeWaiting.delete(session)
+  dropWaitingCode(db, session)
   return new Set(paths)
 }
 
@@ -781,7 +782,7 @@ export function sendKeptCode(capture: Capture, session: string, tool: Tool): boo
   const { db } = capture
   const kept = keptCodeOf(db, session)
   if (kept === undefined || hasCodeUploaded(db, session)) return false
-  capture.codeWaiting.set(session, { folder: kept.folder, code: { header: readCodeFile(db, kept.record), parts: kept.parts.map((hash) => ({ path: partPath(session, hash), bytes: readCodeFile(db, hash) })) } })
+  recordWaitingCode(db, session, { folder: kept.folder, record: kept.record, parts: kept.parts.map((hash) => [hash, codeSizeOf(db, hash)]) })
   capture.onCode(session, tool, kept.folder)
   return true
 }
@@ -805,16 +806,13 @@ export function isWhole({ db }: Pick<Capture, 'db'>, session: string): boolean {
     .every(({ path, local_size }) => isCodePart(path) || path.endsWith('/') || (statOf(path)?.size ?? 0) - local_size < CHUNKED_FROM)
 }
 
-function keepUploadedCode(capture: Capture, session: string, end: number, { folder, code: { header, parts } }: { readonly folder: string; readonly code: CodeCapture }): void {
+function keepUploadedCode(capture: Capture, session: string, end: number, { folder, record }: WaitingCode): void {
   const { db } = capture
   if (letGoOf(db, session) !== HELD_WHOLE) return
   db.query('delete from kept_code where session = ?').run(session)
   if (!hasNoRoom(capture, session)) return
-  for (const { path, bytes } of parts) keepCodeFile(db, basename(path), bytes)
-  const named = partsIn(header)
+  const named = partsIn(readCodeFile(db, record))
   if (!named.every((hash) => isCodeKept(db, hash))) return
-  const record = sha256(header)
-  keepCodeFile(db, record, header)
   recordKeptCode(db, session, end, { ...writerOf(capture, session), folder, record, parts: named })
 }
 
@@ -1190,7 +1188,7 @@ type Upload = {
   readonly changes: readonly Change[]
   readonly frames: readonly (readonly Change[])[]
   readonly code: { readonly isDone: boolean }
-  readonly waiting: { readonly folder: string; readonly code: CodeCapture } | undefined
+  readonly waiting: WaitingCode | undefined
   readonly left: Set<string>
 }
 
@@ -1289,7 +1287,7 @@ async function readUpload(capture: Capture, session: string, tool: Tool, paths: 
   if (letGoOf(db, session) === LET_GO) {
     if (!isUsedAgain(capture, session, work)) {
       rememberFiles(db, session, [...work].filter((path) => !path.endsWith('/')))
-      capture.codeWaiting.delete(session)
+      dropWaitingCode(db, session)
       return new Set()
     }
     captureAnew(capture, session)
@@ -1325,7 +1323,7 @@ async function readUpload(capture: Capture, session: string, tool: Tool, paths: 
       for (const file of named) work.add(file)
     }
   }
-  const waiting = capture.codeWaiting.get(session)
+  const waiting = waitingCodeOf(db, session)
   const isFilesAlone = isEveryWrite && changes.length > 0 && !capture.codeSkipped.has(session)
   if (isFilesAlone && waiting !== undefined) capture.codeSkipped.add(session)
   else capture.codeSkipped.delete(session)
@@ -1386,8 +1384,10 @@ async function finishUpload(capture: Capture, upload: Upload, puts: readonly Put
     await writeIndex(capture).then(() => problems.clear('index'), (error: unknown) => problems.set('index', error))
   }
   if (waiting !== undefined && !code.isDone) left.add(`${waiting.folder}/`)
-  if (code.isDone) capture.codeWaiting.delete(session)
-  if (code.isDone && waiting !== undefined) keepUploadedCode(capture, session, end, waiting)
+  if (code.isDone && waiting !== undefined) {
+    keepUploadedCode(capture, session, end, waiting)
+    dropWaitingCode(db, session)
+  }
   const isWorking = Date.now() - Date.parse(lastActivity) < RECENT_MS
   if (capture.readsCode && isWorking && (changes.length > 0 || capture.codeStale.has(session))) startCode(capture, session, tool, problems)
   return left
@@ -1405,16 +1405,19 @@ async function frameWritten(capture: Capture, session: string, tool: Tool, start
   return 'written'
 }
 
-async function codeFrames(capture: Capture, session: string, waiting: { readonly folder: string; readonly code: CodeCapture }, isEveryWrite: boolean): Promise<{ frames: Change[][]; isDone: boolean }> {
+async function codeFrames(capture: Capture, session: string, waiting: WaitingCode, isEveryWrite: boolean): Promise<{ frames: Change[][]; isDone: boolean }> {
   const frameBytes = isEveryWrite ? CODE_PIECE_BYTES : FRAME_BYTES
   let room = isEveryWrite ? CODE_PIECE_BYTES * CODE_PIECES : FRAME_BYTES
   const frames: Change[][] = []
   let size = 0
-  for (const { path, bytes } of waiting.code.parts) {
+  for (const [hash, partSize] of waiting.parts) {
+    const path = partPath(session, hash)
     let previous: Change | undefined
     let sent = fileRow(capture.db, session, path)?.journal_size ?? 0
-    if (sent < bytes.length && bytes.length >= CHUNKED_FROM) {
-      if (room <= 0) return { frames, isDone: false }
+    if (sent >= partSize) continue
+    if (room <= 0) return { frames, isDone: false }
+    const bytes = readCodeFile(capture.db, hash)
+    if (bytes.length >= CHUNKED_FROM) {
       if (frames.length === 0) frames.push([])
       frames.at(-1)?.push(chunkedChange(capture, session, path, bytes, 0, { chunks: await chunkListOf(capture, session, bytes) }, false))
       room -= bytes.length - sent
@@ -1434,7 +1437,7 @@ async function codeFrames(capture: Capture, session: string, waiting: { readonly
       sent = to
     }
   }
-  const { header } = waiting.code
+  const header = readCodeFile(capture.db, waiting.record)
   const last = frames.at(-1)
   const record = codeRecord(capture, session, `${waiting.folder}/`, header, 0, header.length)
   if (last === undefined) frames.push([record])
@@ -1460,7 +1463,7 @@ function codeRecord(capture: Capture, session: string, path: string, bytes: Uint
 export function startCode(capture: Capture, session: string, tool: Tool, problems: Problems, isNow = false): void {
   const folder = workingFolderOf(capture.db, session)
   if (folder === '' || isTemporary(folder, capture.roots)) return
-  if (capture.codeRuns.has(session) || capture.codeWaiting.has(session)) {
+  if (capture.codeRuns.has(session) || isCodeWaiting(capture.db, session)) {
     capture.codeStale.add(session)
     return
   }
@@ -1490,21 +1493,20 @@ export function startCode(capture: Capture, session: string, tool: Tool, problem
       capture.missingFolders.add(folder)
       return undefined
     })
-    .then(
-      (code): undefined => {
-        problems.clear(`code ${folder}`)
-        if (code === undefined) return
-        capture.codeWaiting.set(session, { folder, code })
-        capture.onCode(session, tool, folder)
-      },
-      (error: unknown): Error => {
-        problems.set(`code ${folder}`, error)
-        return error instanceof Error ? error : new Error(String(error))
-      },
-    )
+    .then(async (code): Promise<undefined> => {
+      problems.clear(`code ${folder}`)
+      if (code === undefined) return
+      keepWaitingCode(capture.db, session, { folder, record: sha256(code.header), header: code.header, parts: code.parts.map(({ path, bytes }) => ({ sha256: basename(path), bytes })) })
+      await code.counted?.()
+      capture.onCode(session, tool, folder)
+    })
+    .catch((error: unknown): Error => {
+      problems.set(`code ${folder}`, error)
+      return error instanceof Error ? error : new Error(String(error))
+    })
     .finally(() => {
       capture.codeRuns.delete(session)
-      if (!capture.codeWaiting.has(session) && capture.codeStale.has(session)) startCode(capture, session, tool, problems)
+      if (capture.codeStale.has(session) && !isCodeWaiting(capture.db, session)) startCode(capture, session, tool, problems)
     })
   capture.codeRuns.set(session, run)
 }
@@ -1610,7 +1612,7 @@ export function captureAgainFrom(capture: Capture, session: string, tool: Tool, 
   continueJournal(db, { session, tool, end: at, sealed: at }, paths.map((path) => ({ session, path, journalSize: 0, localSize: 0, tail: new Uint8Array(), sha256: '', mtime: 0 })))
   if (isAnew) db.query('update journals set let_go = ? where session = ?').run(UPLOADS_ANEW, session)
   rmSync(join(dirname(db.filename), 'code', session), { recursive: true, force: true })
-  capture.codeWaiting.delete(session)
+  dropWaitingCode(db, session)
   const reached = `The journal of ${session} in R2 reaches byte ${at}, and ${device.name} counted ${end}`
   const hasFiles = tool === 'mod' || paths.some((path) => {
     const owner = ownerOf(path, roots)
@@ -1915,7 +1917,7 @@ export function hasNoRoom(capture: Capture, session: string): boolean {
   const row = db.query<Compaction, [string]>('select sealed, compacted_end, compacted_kept from journals where session = ?').get(session)
   if (row === null) return false
   const fileBytes = db.query<{ path: string; local_size: number }, [string]>("select path, local_size from files where session = ? and path not like '%/'").all(session).reduce((total, { path, local_size }) => total + (isCodePart(path) ? 0 : local_size), 0)
-  const codeBytes = keptCodeOf(db, session)?.parts.reduce((total, hash) => total + readCodeFile(db, hash).length, 0) ?? 0
+  const codeBytes = keptCodeOf(db, session)?.parts.reduce((total, hash) => total + codeSizeOf(db, hash), 0) ?? 0
   const half = capture.diskOf(dirname(db.filename)).free / 2
   return footprintOf(capture, session, row) > half && 3 * (fileBytes + codeBytes) <= half
 }
@@ -1928,7 +1930,7 @@ export async function rewriteJournal(capture: Capture, session: string, tool: To
   if (!isForced && (row === null || row.compact_after > now || row.sealed - row.compacted_end <= row.compacted_kept)) return undefined
   const journal = row ?? { sealed: 0, compacted_end: 0, compacted_kept: 0, compact_after: 0 }
   dropSealedSpool(db, session, journal.sealed)
-  if (capture.codeRuns.has(session) || capture.codeWaiting.has(session)) return undefined
+  if (capture.codeRuns.has(session) || isCodeWaiting(db, session)) return undefined
   const pieceBytes = Math.max(capture.pieceBytes, journal.compacted_kept)
   const footprint = footprintOf(capture, session, journal)
   const disk = capture.diskOf(dirname(db.filename))

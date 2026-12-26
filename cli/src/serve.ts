@@ -34,6 +34,7 @@ import { memoryNow, profiled, PROFILE_MOST_SECONDS } from './profile.ts'
 import { hasCopyHere, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
 import { anyhostEntryOf, archive, askPurge, markDeleted, tagsOf, taggedMetadata, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, snooze, tidyWindows, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
 import { copyT3Marks } from './t3.ts'
+import { sessionsWithWaitingCode } from './kept.ts'
 import { filesUnder, ownerOf, projectEntriesOnce, transcriptOf, watchedFolders, type Tool } from './transcript.ts'
 
 const BACKUP_MS = Number(process.env['ANYHOST_BACKUP_MS'] ?? 60_000)
@@ -628,7 +629,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   const upkeepInJob = (): Promise<void> =>
     jobs.inTurn('', async () => {
       if (!isRewriting && !isUpkeepDue(capture)) return
-      const codeBusy = [...new Set([...capture.codeRuns.keys(), ...capture.codeWaiting.keys()])]
+      const codeBusy = [...capture.codeRuns.keys()]
       const { again = [], upkeep, rewrote = false } = await runJob({ upkeep: { ...upkeepOf(capture), codeBusy } }, 'the seals and rewrites')
       if (upkeep !== undefined) keepUpkeep(capture, upkeep)
       isRewriting = rewrote
@@ -668,7 +669,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     uploadEveryOf(undefined),
     (sessions) => {
       const projectEntries = projectEntriesOnce(roots)
-      const heavy = Promise.all(sessions.map((changed) => isHeavyUpload(capture, changed, projectEntries)))
+      const heavy = Promise.all(sessions.map((changed) => isHeavyUpload(capture, changed, projectEntries, queue.uploadEvery === 0)))
       const light = heavy.then((isHeavy) => {
         const each = sessions.filter((_, at) => isHeavy[at] !== true)
         return new Map(each.length === 0 ? [] : uploadSessions(capture, each, problems, queue.uploadEvery === 0, projectEntries))
@@ -1260,6 +1261,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       for (const path of paths) fileChanged(session, tool, path)
     }
   }
+  for (const { session, folder } of sessionsWithWaitingCode(db)) queue.add(session, journalOf(db, session)?.tool ?? 'claude', `${folder}/`)
   const sweepsAgain = new Map<string, boolean>()
   const turnsEnded = new Set<string>()
   const sweepSoon = (session: string, isTurnEnd: boolean): void => {
@@ -2317,8 +2319,6 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
             sessionsUploading: queue.uploadingNow,
             filesQueued: queue.pending,
             codeCaptures: capture.codeRuns.size,
-            codeWaiting: capture.codeWaiting.size,
-            codeWaitingBytes: [...capture.codeWaiting.values()].reduce((total, { code }) => total + code.parts.reduce((bytes, part) => bytes + part.bytes.length, 0), 0),
           })),
         )
       if (request.method === 'GET' && pathname === '/agents') {

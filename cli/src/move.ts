@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { AgentStatus, Delivered, DeviceRef, Mail, Mailed, Message, Offline, Routed } from '../../relay/protocol.ts'
 import { shownFrom, statusOf, WAIT_HOLD_MS, type Shown } from './activity.ts'
+import { isCodeWaiting } from './kept.ts'
 import { captureAgainFrom, captureAnew, chainOf, changedFiles, checkoutOfEntry, HELD_WHOLE, holdHere, journalIn, journalOf, LET_GO, letGoOf, parentHere, placeOf, recordSummaryFrom, sealJournal, sendKeptCode, startCode, stopJournal, uploadedSizeOf, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim, type Placement } from './claims.ts'
 import { run } from './claude.ts'
@@ -101,7 +102,7 @@ async function upload(capture: Capture, session: string, tool: Tool, here: MoveH
     await drained(paths)
     await Promise.race([capture.codeRuns.get(session), aborted])
     await drained()
-    if (!capture.codeRuns.has(session) && !capture.codeWaiting.has(session)) startCode(capture, session, tool, here.problems, true)
+    if (!capture.codeRuns.has(session) && !isCodeWaiting(db, session)) startCode(capture, session, tool, here.problems, true)
     const failure = await Promise.race([capture.codeRuns.get(session), aborted])
     if (failure !== undefined) throw new Error(`anyhost could not read the code of ${session.slice(0, 8)}: ${failure.message}`)
     await drained()

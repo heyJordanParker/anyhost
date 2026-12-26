@@ -2,8 +2,9 @@ import { expect } from 'bun:test'
 import { test } from './test.ts'
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { keepWaitingCode } from '../src/kept.ts'
 import { memoryRelay, until } from './memory.ts'
-import { anyhostOn, dataFolderOn, HOST, isUploaded, LAPTOP, machineFor, serveOn, SESSION } from './program.ts'
+import { anyhostOn, captureOn, dataFolderOn, HOST, isUploaded, LAPTOP, machineFor, serveOn, SESSION, uploadFiles } from './program.ts'
 
 const MOD = 'diary'
 const FIRST = '{"said":"Plan the trip"}\n'
@@ -69,4 +70,22 @@ test("cmod's Board files that predate the program upload as this machine's own h
   )
 
   expect(['Wake when the fare drops', 'Look at the fares again'].some((text) => isUploaded(relay, `cmod-board@${LAPTOP.id}`, text))).toBe(false)
+}, 60_000)
+
+test('code that waited when the program ended goes up once it runs again, though its session writes nothing more', async () => {
+  const relay = await memoryRelay()
+  const host = await machineFor(relay, HOST, { uploadEvery: 0 })
+  const home = host.env['HOME'] ?? ''
+  const transcript = join(home, '.claude', 'projects', '-work-trip', `${SESSION}.jsonl`)
+  mkdirSync(dirname(transcript), { recursive: true })
+  writeFileSync(transcript, `${JSON.stringify({ type: 'user', message: { role: 'user', content: 'Plan the trip' }, cwd: join(home, 'trip'), sessionId: SESSION })}\n`)
+  const { capture } = captureOn(HOST, relay, home, join(host.env['XDG_STATE_HOME'] ?? '', 'anyhost'))
+  await uploadFiles(capture, SESSION, transcript)
+  keepWaitingCode(capture.db, SESSION, { folder: join(home, 'trip'), record: 'aa11', header: new TextEncoder().encode('the record'), parts: [{ sha256: 'bb22', bytes: new TextEncoder().encode('an edit nobody uploaded') }] })
+  capture.relay.close()
+  capture.db.close()
+
+  await serveOn(host.env)
+
+  await until(() => isUploaded(relay, SESSION, 'an edit nobody uploaded') && isUploaded(relay, SESSION, 'the record'), 'the waiting code uploaded', 30_000)
 }, 60_000)
