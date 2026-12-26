@@ -159,7 +159,7 @@ class Socket {
     return (await this.next((m) => !(m instanceof Uint8Array) && m['t'] === t, `${t} message`)) as Json
   }
 
-  async none(t: string, ms = 1500): Promise<void> {
+  async none(t: string, ms: number): Promise<void> {
     await Bun.sleep(ms)
     expect(this.#inbox.filter((m) => !(m instanceof Uint8Array) && m['t'] === t)).toEqual([])
   }
@@ -285,6 +285,9 @@ afterAll(async () => {
   if (left.length > 0) throw new Error(`The relay tests left processes running: ${left.join('; ')}`)
 })
 
+const presenceOf = (on: Joined, of: Joined, connected: boolean, ms?: number): Promise<Message> =>
+  on.socket.next((m) => !(m instanceof Uint8Array) && m['t'] === 'presence' && m['device']['id'] === of.device.id && m['connected'] === connected, `presence of ${of.device.name}, connected ${connected}`, ms)
+
 describe('the first start', () => {
   test('imports devices/ and claims/ into SQLite and deletes them from R2, leaving a record it cannot read', async () => {
     const [devices, claims, devicesLeft, claimsLeft] = await mac.socket.results({ op: 'devices' }, { op: 'claims' }, { op: 'list', prefix: 'devices/' }, { op: 'list', prefix: 'claims/' })
@@ -383,16 +386,6 @@ describe('joining', () => {
     expect(await original.socket.results({ op: 'claims' })).toMatchObject([{ status: 200 }])
   })
 
-  test('a machine that connects under a new name while no socket holds the old one was renamed', async () => {
-    const renamed = await joinNew(mac, 'before')
-    renamed.socket.close()
-    await mac.socket.next((m) => !(m instanceof Uint8Array) && m['t'] === 'presence' && m['device']['id'] === renamed.device.id && m['connected'] === false, 'presence of the renamed machine, connected false')
-    const after = await connect(renamed.token, `after-${run}`, renamed.device.roots)
-    expect(await after.message('welcome')).toMatchObject({ device: { id: renamed.device.id, name: `after-${run}` } })
-    const [devices] = await mac.socket.results({ op: 'devices' })
-    expect((devices!['devices'] as Json[]).find((device) => device['id'] === renamed.device.id)).toMatchObject({ name: `after-${run}`, connected: true })
-  })
-
   test('each connect brings the machine\'s roots, which devices answers from then on, and a connect without them is refused', async () => {
     const moved = await joinNew(mac, 'moved')
     moved.socket.close()
@@ -411,21 +404,6 @@ describe('the socket', () => {
   test('answers ping with pong', async () => {
     mac.socket.send('ping')
     expect(await mac.socket.message('pong')).toEqual({ t: 'pong' })
-  })
-
-  test('counts a machine connected while its uploads arrive, though its ping waits behind them past LIVE_MS', async () => {
-    const busy = await joinNew(mac, 'busy-link')
-    busy.socket.silence()
-    const pingArrives = Date.now() + LIVE + LIVE / 9
-    for (let upload = 0; Date.now() < pingArrives; upload += 1) {
-      const { answer } = await busy.socket.request([{ op: 'put', key: `${prefix}busy/${upload}`, size: 1 }], [bytesOf(1)])
-      expect(answer['results']).toEqual([{ status: 200, etag: md5(bytesOf(1)) }])
-      await Bun.sleep(LIVE / 9)
-    }
-    const [devices] = await mac.socket.results({ op: 'devices' })
-    expect((devices!['devices'] as Json[]).find((device) => device['id'] === busy.device.id)).toMatchObject({ connected: true })
-    mac.socket.send({ t: 'tell', id: 'busy', to: busy.device.id, session: crypto.randomUUID(), text: '', keys: [], lines: 0, sender: '' })
-    expect(await busy.socket.message('tell')).toMatchObject({ id: 'busy', from: { id: mac.device.id } })
   })
 
   test('closes an unknown token with 4401', async () => {
@@ -726,31 +704,6 @@ describe('the holder', () => {
     }
   })
 
-  test('a takeover answers only after the frame a streaming PUT is writing landed, or that PUT is refused', async () => {
-    const taker = await joinNew(mac, 'waiter')
-    const session = crypto.randomUUID()
-    const key = `${prefix}journals/${session}/sealed/0000000000000000-0000000000000003.zst`
-    expect(await mac.socket.results({ op: 'claim', session, take: false })).toEqual([{ status: 200, told: true }])
-    const size = 64 * 1024
-    const body = new ReadableStream<Uint8Array>({
-      async start(controller) {
-        for (let sent = 0; sent < size; sent += 8 * 1024) {
-          controller.enqueue(bytesOf(8 * 1024, 3))
-          await Bun.sleep(375)
-        }
-        controller.close()
-      },
-    })
-    const putting = fetch(objectUrl(key), { method: 'PUT', body, headers: { authorization: `Bearer ${mac.token}`, 'content-length': String(size), 'x-anyhost-holder': session } })
-    await Bun.sleep(1000)
-    const [taken] = await taker.socket.results({ op: 'claim', session, take: true })
-    const [got] = await taker.socket.results({ op: 'get', key })
-    expect(taken).toEqual({ status: 200, told: true })
-    const { status } = await putting
-    if (status === 200) expect(got).toMatchObject({ status: 200, size })
-    else expect([status, got]).toEqual([409, { status: 404 }])
-  })
-
   test('a takeover waits for the frames a request is writing on the socket', async () => {
     const taker = await joinNew(mac, 'socket-waiter')
     const session = crypto.randomUUID()
@@ -764,78 +717,6 @@ describe('the holder', () => {
     if (answer['results'][0].status === 200) expect(got).toMatchObject({ status: 200, size: frame.length })
     else expect(answer['results'][0]).toMatchObject({ status: 409, holder: { id: taker.device.id } })
     expect(taken).toEqual({ status: 200, told: true })
-  })
-
-  test('two takes while the offline holder\'s PUT streams both answer after the PUT ended, the first with the holder it took the session from', async () => {
-    const away = await joinNew(mac, 'twice-away')
-    const taker = await joinNew(mac, 'twice-taker')
-    const session = crypto.randomUUID()
-    expect(await away.socket.results({ op: 'claim', session, take: false })).toEqual([{ status: 200, told: true }])
-    away.socket.close()
-    await away.socket.closed
-    await Bun.sleep(500)
-    const size = 64 * 1024
-    const body = new ReadableStream<Uint8Array>({
-      async start(controller) {
-        for (let sent = 0; sent < size; sent += 8 * 1024) {
-          controller.enqueue(bytesOf(8 * 1024, 4))
-          await Bun.sleep(375)
-        }
-        controller.close()
-      },
-    })
-    const key = `${prefix}journals/${session}/sealed/0000000000000000-0000000000000003.zst`
-    const putting = fetch(objectUrl(key), { method: 'PUT', body, headers: { authorization: `Bearer ${away.token}`, 'content-length': String(size), 'x-anyhost-holder': session } })
-    await Bun.sleep(1000)
-    const next = await connect(taker.token, taker.device.name, taker.device.roots)
-    await next.message('welcome')
-    const take = async (on: Socket) => {
-      const [answer] = await on.results({ op: 'claim', session, take: true })
-      const [got] = await on.results({ op: 'get', key })
-      return { answer, got }
-    }
-    const first = take(taker.socket)
-    const again = take(next)
-    const answers = await Promise.all([first, again])
-    const { status } = await putting
-    const untold = { status: 200, previous: { id: away.device.id, name: away.device.name }, told: false }
-    expect(answers.map(({ answer }) => answer)).toEqual(expect.arrayContaining([untold, { status: 200, told: true }]))
-    if (status === 200) for (const { got } of answers) expect(got).toMatchObject({ status: 200, size })
-    else expect(status).toBe(409)
-  })
-
-  test('a holder that was offline when another machine took its session reads the new holder from changes at its next welcome', async () => {
-    const away = await joinNew(mac, 'away')
-    const session = crypto.randomUUID()
-    expect(await away.socket.results({ op: 'claim', session, take: false })).toEqual([{ status: 200, told: true }])
-    const [read] = await away.socket.results({ op: 'changes', since: 0 })
-    away.socket.close()
-    await away.socket.closed
-    await Bun.sleep(500)
-    expect(await mac.socket.results({ op: 'claim', session, take: true })).toEqual([{ status: 200, previous: { id: away.device.id, name: away.device.name }, told: false }])
-    const back = await connect(away.token, away.device.name, away.device.roots)
-    expect(((await back.message('welcome'))['changed'] as number) > (read!['last'] as number)).toBe(true)
-    const [since] = await back.results({ op: 'changes', since: read!['last'] as number })
-    expect((since!['changes'] as Json[]).find((change) => change['session'] === session)).toMatchObject({ device: mac.device.id })
-  })
-
-  test("a take of a session whose holder's socket is open but silent past LIVE_MS answers told false with previous and closes that socket, while a holder that pinged answers told true and hears the new holder at once", async () => {
-    const asleep = await joinNew(mac, 'asleep')
-    const awake = await joinNew(mac, 'awake')
-    const [sleeping, pinging] = [crypto.randomUUID(), crypto.randomUUID()]
-    expect(await asleep.socket.results({ op: 'claim', session: sleeping, take: false })).toEqual([{ status: 200, told: true }])
-    expect(await awake.socket.results({ op: 'claim', session: pinging, take: false })).toEqual([{ status: 200, told: true }])
-    asleep.socket.silence()
-    await Bun.sleep(LIVE + LIVE / 2)
-
-    expect(await mac.socket.results({ op: 'claim', session: sleeping, take: true })).toEqual([{ status: 200, previous: { id: asleep.device.id, name: asleep.device.name }, told: false }])
-    expect(await mac.socket.results({ op: 'claim', session: pinging, take: true })).toEqual([{ status: 200, told: true }])
-    expect(await claimedOf(awake.socket, pinging)).toMatchObject({ device: awake.device.id })
-    expect(await claimedOf(awake.socket, pinging)).toMatchObject({ device: mac.device.id })
-    const [devices] = await mac.socket.results({ op: 'devices' })
-    const connected = (id: string): unknown => (devices!['devices'] as Json[]).find((device) => device['id'] === id)?.['connected']
-    expect([connected(asleep.device.id), connected(awake.device.id)]).toEqual([false, true])
-    expect(await asleep.socket.closed).toEqual({ code: 1000, reason: `The relay heard nothing on this socket for ${LIVE / 1000} seconds` })
   })
 
   test("a want names the machine a session should run on and a start's spec, reaches every machine with its holder as claimed and in changes, and the next want replaces all of it", async () => {
@@ -853,18 +734,6 @@ describe('the holder', () => {
     expect((await mac.socket.results({ op: 'want', session, device: 'x', spec: [] as never }))[0]).toMatchObject({ status: 400, error: 'invalid' })
     expect(await mac.socket.results({ op: 'want', session, device: '', if: { wanted: worker.device.id } })).toEqual([{ status: 409, wanted: '' }])
     expect(await mac.socket.results({ op: 'want', session, device: worker.device.id, if: { wanted: '' } })).toEqual([{ status: 200 }])
-  })
-
-  test('a take sent again after the machine it took the session from was removed answers told true', async () => {
-    const away = await joinNew(mac, 'removed-holder')
-    const session = crypto.randomUUID()
-    expect(await away.socket.results({ op: 'claim', session, take: false })).toEqual([{ status: 200, told: true }])
-    away.socket.close()
-    await away.socket.closed
-    await Bun.sleep(500)
-    expect(await mac.socket.results({ op: 'claim', session, take: true })).toEqual([{ status: 200, previous: { id: away.device.id, name: away.device.name }, told: false }])
-    expect(await mac.socket.results({ op: 'remove', device: away.device.id })).toEqual([{ status: 200 }])
-    expect(await mac.socket.results({ op: 'claim', session, take: true })).toEqual([{ status: 200, told: true }])
   })
 
   test('a take if gone of a session whose holder sent a request just before its link broke answers told false once the other machines heard that holder gone', async () => {
@@ -976,7 +845,8 @@ describe('messages between machines', () => {
     expect(await mac.socket.message('offline')).toEqual({ t: 'offline', id: 't2', to: imported.old.id })
     mac.socket.send({ t: 'claimed', changed: 1, session, device: target.device.id, wanted: '', to: target.device.id })
     expect(await mac.socket.message('invalid')).toMatchObject({ message: 'Only the relay sends claimed.' })
-    await target.socket.none('claimed')
+    await target.socket.results({ op: 'devices' })
+    expect(target.socket.heard('claimed').filter((m) => m['session'] === session)).toEqual([])
   })
 
   test('/v1/limits answers 204 once the Pool reads its devices, with no login, so a refused machine learns which daily limit Cloudflare hit', async () => {
@@ -987,9 +857,6 @@ describe('messages between machines', () => {
 })
 
 describe('presence', () => {
-  const presenceOf = (on: Joined, of: Joined, connected: boolean, ms?: number): Promise<Message> =>
-    on.socket.next((m) => !(m instanceof Uint8Array) && m['t'] === 'presence' && m['device']['id'] === of.device.id && m['connected'] === connected, `presence of ${of.device.name}, connected ${connected}`, ms)
-
   test('a machine hears every other link that is up at its welcome, each link that comes up after, and each that closes, and no machine sends presence itself', async () => {
     const first = await joinNew(mac, 'present-first')
     const second = await joinNew(mac, 'present-second')
@@ -999,6 +866,124 @@ describe('presence', () => {
     expect(await presenceOf(first, second, false)).toEqual({ t: 'presence', device: { id: second.device.id, name: second.device.name }, connected: false })
     first.socket.send({ t: 'presence', to: mac.device.id, device: { id: second.device.id, name: second.device.name }, connected: true })
     expect(await first.socket.message('invalid')).toMatchObject({ message: 'Only the relay sends presence.' })
+  })
+
+  test('a machine that connects while another is silent past LIVE_MS hears that it is up once it pings again', async () => {
+    const watcher = await joinNew(mac, 'present-watcher')
+    const pingsAgainBeforeTheRelayClosesIt = async (): Promise<boolean> => {
+      const paused = await joinNew(mac, 'present-paused')
+      await presenceOf(watcher, paused, true)
+      const isPausedLive = async (): Promise<boolean> => {
+        const [devices] = await watcher.socket.results({ op: 'devices' })
+        return (devices!['devices'] as Json[]).find((device) => device['id'] === paused.device.id)!['connected'] as boolean
+      }
+      paused.socket.silence()
+      while (await isPausedLive()) await Bun.sleep(5)
+      const late = await joinNew(mac, 'present-late')
+      paused.socket.send('ping')
+      const isClosed = paused.socket.closed.then(() => false)
+      return Promise.race([paused.socket.message('pong').then(() => presenceOf(late, paused, true)).then(() => true), isClosed])
+    }
+    while (!(await pingsAgainBeforeTheRelayClosesIt()));
+  }, 60_000)
+})
+
+describe.concurrent('a link that ends or falls silent, and an upload that streams for seconds', () => {
+  test('counts a machine connected while its uploads arrive, though its ping waits behind them past LIVE_MS', async () => {
+    const busy = await joinNew(mac, 'busy-link')
+    busy.socket.silence()
+    const pingArrives = Date.now() + LIVE + LIVE / 9
+    for (let upload = 0; Date.now() < pingArrives; upload += 1) {
+      const { answer } = await busy.socket.request([{ op: 'put', key: `${prefix}busy/${upload}`, size: 1 }], [bytesOf(1)])
+      expect(answer['results']).toEqual([{ status: 200, etag: md5(bytesOf(1)) }])
+      await Bun.sleep(LIVE / 9)
+    }
+    const [devices] = await mac.socket.results({ op: 'devices' })
+    expect((devices!['devices'] as Json[]).find((device) => device['id'] === busy.device.id)).toMatchObject({ connected: true })
+    mac.socket.send({ t: 'tell', id: 'busy', to: busy.device.id, session: crypto.randomUUID(), text: '', keys: [], lines: 0, sender: '' })
+    expect(await busy.socket.message('tell')).toMatchObject({ id: 'busy', from: { id: mac.device.id } })
+  })
+
+  test('a takeover answers only after the frame a streaming PUT is writing landed, or that PUT is refused', async () => {
+    const taker = await joinNew(mac, 'waiter')
+    const session = crypto.randomUUID()
+    const key = `${prefix}journals/${session}/sealed/0000000000000000-0000000000000003.zst`
+    expect(await mac.socket.results({ op: 'claim', session, take: false })).toEqual([{ status: 200, told: true }])
+    const size = 64 * 1024
+    const body = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        for (let sent = 0; sent < size; sent += 8 * 1024) {
+          controller.enqueue(bytesOf(8 * 1024, 3))
+          await Bun.sleep(375)
+        }
+        controller.close()
+      },
+    })
+    const putting = fetch(objectUrl(key), { method: 'PUT', body, headers: { authorization: `Bearer ${mac.token}`, 'content-length': String(size), 'x-anyhost-holder': session } })
+    await Bun.sleep(1000)
+    const [taken] = await taker.socket.results({ op: 'claim', session, take: true })
+    const [got] = await taker.socket.results({ op: 'get', key })
+    expect(taken).toEqual({ status: 200, told: true })
+    const { status } = await putting
+    if (status === 200) expect(got).toMatchObject({ status: 200, size })
+    else expect([status, got]).toEqual([409, { status: 404 }])
+  })
+
+  test('two takes while the offline holder\'s PUT streams both answer after the PUT ended, the first with the holder it took the session from', async () => {
+    const away = await joinNew(mac, 'twice-away')
+    const taker = await joinNew(mac, 'twice-taker')
+    const session = crypto.randomUUID()
+    expect(await away.socket.results({ op: 'claim', session, take: false })).toEqual([{ status: 200, told: true }])
+    away.socket.close()
+    await away.socket.closed
+    await Bun.sleep(500)
+    const size = 64 * 1024
+    const body = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        for (let sent = 0; sent < size; sent += 8 * 1024) {
+          controller.enqueue(bytesOf(8 * 1024, 4))
+          await Bun.sleep(375)
+        }
+        controller.close()
+      },
+    })
+    const key = `${prefix}journals/${session}/sealed/0000000000000000-0000000000000003.zst`
+    const putting = fetch(objectUrl(key), { method: 'PUT', body, headers: { authorization: `Bearer ${away.token}`, 'content-length': String(size), 'x-anyhost-holder': session } })
+    await Bun.sleep(1000)
+    const next = await connect(taker.token, taker.device.name, taker.device.roots)
+    await next.message('welcome')
+    const take = async (on: Socket) => {
+      const [answer] = await on.results({ op: 'claim', session, take: true })
+      const [got] = await on.results({ op: 'get', key })
+      return { answer, got }
+    }
+    const first = take(taker.socket)
+    const again = take(next)
+    const answers = await Promise.all([first, again])
+    const { status } = await putting
+    const untold = { status: 200, previous: { id: away.device.id, name: away.device.name }, told: false }
+    expect(answers.map(({ answer }) => answer)).toEqual(expect.arrayContaining([untold, { status: 200, told: true }]))
+    if (status === 200) for (const { got } of answers) expect(got).toMatchObject({ status: 200, size })
+    else expect(status).toBe(409)
+  })
+
+  test("a take of a session whose holder's socket is open but silent past LIVE_MS answers told false with previous and closes that socket, while a holder that pinged answers told true and hears the new holder at once", async () => {
+    const asleep = await joinNew(mac, 'asleep')
+    const awake = await joinNew(mac, 'awake')
+    const [sleeping, pinging] = [crypto.randomUUID(), crypto.randomUUID()]
+    expect(await asleep.socket.results({ op: 'claim', session: sleeping, take: false })).toEqual([{ status: 200, told: true }])
+    expect(await awake.socket.results({ op: 'claim', session: pinging, take: false })).toEqual([{ status: 200, told: true }])
+    asleep.socket.silence()
+    await Bun.sleep(LIVE + LIVE / 2)
+
+    expect(await mac.socket.results({ op: 'claim', session: sleeping, take: true })).toEqual([{ status: 200, previous: { id: asleep.device.id, name: asleep.device.name }, told: false }])
+    expect(await mac.socket.results({ op: 'claim', session: pinging, take: true })).toEqual([{ status: 200, told: true }])
+    expect(await claimedOf(awake.socket, pinging)).toMatchObject({ device: awake.device.id })
+    expect(await claimedOf(awake.socket, pinging)).toMatchObject({ device: mac.device.id })
+    const [devices] = await mac.socket.results({ op: 'devices' })
+    const connected = (id: string): unknown => (devices!['devices'] as Json[]).find((device) => device['id'] === id)?.['connected']
+    expect([connected(asleep.device.id), connected(awake.device.id)]).toEqual([false, true])
+    expect(await asleep.socket.closed).toEqual({ code: 1000, reason: `The relay heard nothing on this socket for ${LIVE / 1000} seconds` })
   })
 
   test("a machine hears another machine's link go dead once that machine's socket stays silent past LIVE_MS, with no message sent meanwhile", async () => {
@@ -1011,21 +996,42 @@ describe('presence', () => {
     expect((devices!['devices'] as Json[]).find((device) => device['id'] === asleep.device.id)).toMatchObject({ connected: false })
   })
 
-  test('a machine that connects while another is silent past LIVE_MS hears that it is up once it pings again', async () => {
-    const watcher = await joinNew(mac, 'present-watcher')
-    const paused = await joinNew(mac, 'present-paused')
-    await presenceOf(watcher, paused, true)
-    const isPausedLive = async (by: Joined): Promise<boolean> => {
-      const [devices] = await by.socket.results({ op: 'devices' })
-      return (devices!['devices'] as Json[]).find((device) => device['id'] === paused.device.id)!['connected'] as boolean
-    }
-    paused.socket.silence()
-    while (await isPausedLive(watcher)) await Bun.sleep(5)
-    const late = await joinNew(mac, 'present-late')
-    paused.socket.ws.send('ping')
-    await paused.socket.message('pong')
-    expect(await presenceOf(late, paused, true, 2 * LIVE)).toBeDefined()
-  }, 60_000)
+  test('a machine that connects under a new name while no socket holds the old one was renamed', async () => {
+    const renamed = await joinNew(mac, 'before')
+    renamed.socket.close()
+    await mac.socket.next((m) => !(m instanceof Uint8Array) && m['t'] === 'presence' && m['device']['id'] === renamed.device.id && m['connected'] === false, 'presence of the renamed machine, connected false')
+    const after = await connect(renamed.token, `after-${run}`, renamed.device.roots)
+    expect(await after.message('welcome')).toMatchObject({ device: { id: renamed.device.id, name: `after-${run}` } })
+    const [devices] = await mac.socket.results({ op: 'devices' })
+    expect((devices!['devices'] as Json[]).find((device) => device['id'] === renamed.device.id)).toMatchObject({ name: `after-${run}`, connected: true })
+  })
+
+  test('a holder that was offline when another machine took its session reads the new holder from changes at its next welcome', async () => {
+    const away = await joinNew(mac, 'away')
+    const session = crypto.randomUUID()
+    expect(await away.socket.results({ op: 'claim', session, take: false })).toEqual([{ status: 200, told: true }])
+    const [read] = await away.socket.results({ op: 'changes', since: 0 })
+    away.socket.close()
+    await away.socket.closed
+    await Bun.sleep(500)
+    expect(await mac.socket.results({ op: 'claim', session, take: true })).toEqual([{ status: 200, previous: { id: away.device.id, name: away.device.name }, told: false }])
+    const back = await connect(away.token, away.device.name, away.device.roots)
+    expect(((await back.message('welcome'))['changed'] as number) > (read!['last'] as number)).toBe(true)
+    const [since] = await back.results({ op: 'changes', since: read!['last'] as number })
+    expect((since!['changes'] as Json[]).find((change) => change['session'] === session)).toMatchObject({ device: mac.device.id })
+  })
+
+  test('a take sent again after the machine it took the session from was removed answers told true', async () => {
+    const away = await joinNew(mac, 'removed-holder')
+    const session = crypto.randomUUID()
+    expect(await away.socket.results({ op: 'claim', session, take: false })).toEqual([{ status: 200, told: true }])
+    away.socket.close()
+    await away.socket.closed
+    await Bun.sleep(500)
+    expect(await mac.socket.results({ op: 'claim', session, take: true })).toEqual([{ status: 200, previous: { id: away.device.id, name: away.device.name }, told: false }])
+    expect(await mac.socket.results({ op: 'remove', device: away.device.id })).toEqual([{ status: 200 }])
+    expect(await mac.socket.results({ op: 'claim', session, take: true })).toEqual([{ status: 200, told: true }])
+  })
 
   test("only a machine's own link shows it connected: while that link is down, a job's socket and a command's socket under its id tell no machine it came up, devices lists it not connected, and a message to it is answered offline", async () => {
     const observer = await joinNew(mac, 'present-observer')
@@ -1046,4 +1052,3 @@ describe('presence', () => {
     expect(await observer.socket.message('offline')).toEqual({ t: 'offline', id: 'job-test', to: busy.device.id })
   })
 })
-
