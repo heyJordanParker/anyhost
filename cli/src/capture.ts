@@ -16,7 +16,7 @@ import type { Call, Read, ReadsKept, Relay } from './relay.ts'
 import { relocate } from './relocate.ts'
 import { Replay } from './sessions.ts'
 import { marksInCopy, type Marks } from './shared.ts'
-import { cutsOf, filesOf, filesUnder, firstUuidIn, forkedTranscript, forkIn, forkStartsIn, historyOf, isTemporary, isUnkept, linesFiles, NAMED_RANK, namedIn, namesFork, oneLine, ownerOf, parentOf, piecesFrom, RENAMED_RANK, summarize, SUMMARY_RULES, transcriptOf, transcribedIn, transcriptsOn, uuidsIn, factsOf, type Facts, type Fork, type Summary, type Tool } from './transcript.ts'
+import { cutsOf, filesOf, type ProjectEntries, projectEntriesOnce, filesUnder, firstUuidIn, forkedTranscript, forkIn, forkStartsIn, historyOf, isTemporary, isUnkept, linesFiles, NAMED_RANK, namedIn, namesFork, oneLine, ownerOf, parentOf, piecesFrom, RENAMED_RANK, summarize, SUMMARY_RULES, transcriptOf, transcribedIn, transcriptsOn, uuidsIn, factsOf, type Facts, type Fork, type Summary, type Tool } from './transcript.ts'
 
 export const FRAME_BYTES = 64 * 2 ** 20
 const SCAN_READ_BYTES = 2 ** 20
@@ -701,11 +701,11 @@ const fileRow = (db: Database, session: string, path: string): FileRow | null =>
 
 export const uploadedSizeOf = (db: Database, session: string, path: string): number | undefined => fileRow(db, session, path)?.journal_size
 
-export async function isHeavyUpload(capture: Capture, { session, tool, paths }: Changed): Promise<boolean> {
+export async function isHeavyUpload(capture: Capture, { session, tool, paths }: Changed, projectEntries: ProjectEntries): Promise<boolean> {
   const isFirst = journalOf(capture.db, session) === undefined || letGoOf(capture.db, session) === LET_GO
   if (isFirst && tool === 'mod') return true
   let gained = 0
-  for (const path of isFirst ? new Set([...paths, ...(await filesOf(session, tool, capture.roots))]) : paths) {
+  for (const path of isFirst ? new Set([...paths, ...(await filesOf(session, tool, capture.roots, projectEntries))]) : paths) {
     if (path.endsWith('/')) continue
     const size = statSync(path, { throwIfNoEntry: false })?.size ?? 0
     gained += Math.max(0, size - (isFirst ? 0 : (fileRow(capture.db, session, path)?.local_size ?? 0)))
@@ -1199,10 +1199,10 @@ export type Changed = { readonly session: string; readonly tool: Tool; readonly 
 type Committed = { readonly status: 200 } | { readonly status: 409; readonly holder: DeviceRef }
 type Put = { readonly start: number; readonly body: Uint8Array; readonly records: readonly Change[]; readonly put: Promise<Committed> }
 
-export function uploadSessions(capture: Capture, sessions: readonly Changed[], problems: Problems, isEveryWrite = false): (readonly [Changed, Promise<Set<string>>])[] {
+export function uploadSessions(capture: Capture, sessions: readonly Changed[], problems: Problems, isEveryWrite = false, projectEntries = projectEntriesOnce(capture.roots)): (readonly [Changed, Promise<Set<string>>])[] {
   const drains = sessions.map((changed) => ({
     changed,
-    upload: readUpload(capture, changed.session, changed.tool, changed.paths, problems, isEveryWrite),
+    upload: readUpload(capture, changed.session, changed.tool, changed.paths, problems, isEveryWrite, projectEntries),
     answered: Promise.withResolvers<readonly Put[]>(),
   }))
   void Promise.allSettled(drains.map(async ({ upload, answered }) => ({ upload: await upload, answered }))).then(async (all) => {
@@ -1267,7 +1267,7 @@ async function writeBatches(capture: Capture, frames: readonly Framed[]): Promis
   return written
 }
 
-async function readUpload(capture: Capture, session: string, tool: Tool, paths: ReadonlySet<string>, problems: Problems, isEveryWrite: boolean): Promise<Upload | Set<string>> {
+async function readUpload(capture: Capture, session: string, tool: Tool, paths: ReadonlySet<string>, problems: Problems, isEveryWrite: boolean, projectEntries: ProjectEntries): Promise<Upload | Set<string>> {
   const { db, roots } = capture
   let journal = journalOf(db, session)
   let isFirst = false
@@ -1275,7 +1275,7 @@ async function readUpload(capture: Capture, session: string, tool: Tool, paths: 
   const data = dataOf(capture, session)
   if (tool === 'mod' && data === undefined) return new Set()
   if (journal === undefined) {
-    const files = data === undefined ? await filesOf(session, tool, roots) : (await filesUnder(data.folder)).map(({ path }) => path)
+    const files = data === undefined ? await filesOf(session, tool, roots, projectEntries) : (await filesUnder(data.folder)).map(({ path }) => path)
     const isWritten = [...work].some((path) => existsSync(path)) && [...work, ...files].some((path) => isTranscript(path, roots) && existsSync(path))
     if (data === undefined && !isWritten) return new Set()
     db.transaction(() => {

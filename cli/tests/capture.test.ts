@@ -13,7 +13,7 @@ import { UploadQueue } from '../src/serve.ts'
 import { downloadJournal } from '../src/sessions.ts'
 import { messagesOf, transcriptsOn, summarize, UNSUMMARIZED, type Tool } from '../src/transcript.ts'
 import { MEMORY, failTest, memoryRelay, noCode, welcomed, type MemoryRelay } from './memory.ts'
-import { SESSION, temporaryFolder } from './program.ts'
+import { SESSION, spawnForTest, temporaryFolder } from './program.ts'
 
 const OTHER = '99999999-2222-3333-4444-555555555555'
 const TRIP = join(temporaryFolder(), 'trip')
@@ -174,6 +174,25 @@ test('a session keeps each prompt it has in a history of several MiB, wherever t
 
   const records = recordsOf(await relay.hotBytes(SESSION)).filter(({ header }) => header.path === history)
   expect(records.map(({ text }) => text).join('')).toBe(mine.join(''))
+})
+
+test('a backup of hundreds of sessions with no transcript takes no more memory for each project folder the computer has', async () => {
+  const folder = temporaryFolder()
+  const roots = rootsUnder(folder)
+  for (let project = 0; project < 150; project += 1) mkdirSync(join(roots.home, '.claude', 'projects', `-work-${project}`), { recursive: true })
+  const script = `
+    const { openCapture, openDatabase, uploadSessions } = await import(${JSON.stringify(join(import.meta.dir, '../src/capture.ts'))})
+    const roots = ${JSON.stringify(roots)}
+    const capture = openCapture({ on: () => () => undefined }, ${JSON.stringify(deviceA)}, roots, { db: openDatabase(${JSON.stringify(join(folder, 'state'))}) })
+    const sessions = Array.from({ length: 300 }, () => crypto.randomUUID()).map((session) => ({ session, tool: 'claude', paths: new Set([roots.home + '/.claude/session-env/' + session + '/hook.sh']) }))
+    const before = process.resourceUsage().maxRSS
+    await Promise.all(uploadSessions(capture, sessions, { set: (_, error) => { throw error }, clear: () => undefined }).map(([, left]) => left))
+    console.log(Math.round((process.resourceUsage().maxRSS - before) / 1024))
+    process.exit(0)`
+  const child = spawnForTest([process.execPath, '-e', script])
+  const [grownMegabytes, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
+  expect(code).toBe(0)
+  expect(Number(grownMegabytes)).toBeLessThan(40)
 })
 
 test('a frame over 1 MiB goes up by HTTP beside the request, and the journal reads it back byte for byte', async () => {
