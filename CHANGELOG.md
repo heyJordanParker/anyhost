@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.34.4] - 2026-12-26
+
+### Added
+- anyhost's server says what fills its memory, at `GET /debug/memory` beside `/debug/profile`, so an agent can find what makes it grow.
+
 ## [0.34.3] - 2026-12-26
 
 ### Fixed
