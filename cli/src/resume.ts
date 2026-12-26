@@ -160,7 +160,7 @@ async function placeFile(session: string, file: ReplayedFile, writers: Writers, 
     const parts: Uint8Array[] = []
     for await (const part of viewOf(file, writers, here)) parts.push(part)
     await mergeLines(path, Buffer.concat(parts))
-    const local = linesOf(await Bun.file(path).text(), lines.lines, session)
+    const local = await linesOf(path, lines.lines, session)
     return { session, path, ...known, localSize: local.length, tail: tailOf(local), sha256: sha256(local) }
   }
   const written = writeTo?.(path) ?? path

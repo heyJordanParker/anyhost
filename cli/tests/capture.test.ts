@@ -161,6 +161,21 @@ test("a session's tool results, plan, pasted text and history lines enter its jo
   expect(records.filter(({ header }) => [atomicWrite, ...subagents].includes(header.path))).toEqual([])
 })
 
+test('a session keeps each prompt it has in a history of several MiB, wherever the prompt stands, and leaves out one still being written', async () => {
+  const relay = await memoryRelay()
+  const { roots, transcript, upload } = machine(deviceA, relay)
+  const history = join(roots.claudeHome, 'history.jsonl')
+  const promptOf = (session: string, display: string): string => `{"display":${JSON.stringify(display)},"project":"/work","sessionId":"${session}"}\n`
+  const others = promptOf(OTHER, 'Наеми кола за София').repeat(10_000)
+  const mine = ['first', 'x'.repeat(3 * 2 ** 20), 'after a long one', 'last'].map((display) => promptOf(SESSION, display))
+  writeFileSync(transcript, lines[1] ?? '')
+  writeFileSync(history, `${mine.join(others)}${promptOf(SESSION, 'half written').slice(0, -1)}`)
+  await upload(transcript, history)
+
+  const records = recordsOf(await relay.hotBytes(SESSION)).filter(({ header }) => header.path === history)
+  expect(records.map(({ text }) => text).join('')).toBe(mine.join(''))
+})
+
 test('a frame over 1 MiB goes up by HTTP beside the request, and the journal reads it back byte for byte', async () => {
   const relay = await memoryRelay()
   const { transcript, upload, capture } = machine(deviceA, relay)
