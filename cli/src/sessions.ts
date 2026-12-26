@@ -1,11 +1,14 @@
-import { closeSync, ftruncateSync, mkdirSync, openSync, rmSync, writeSync } from 'node:fs'
+import { closeSync, ftruncateSync, mkdirSync, openSync, rmSync, truncateSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Metadata } from '@cmodjs/core/records.js'
 import type * as Protocol from '../../relay/protocol.ts'
 import { NOTHING_SHOWN, type Shown } from './activity.ts'
-import { bytesOfChunks, indexedIn, chainOf, chunkReader, chunksIn, decompressDelta, downloadBase, journalIn, ownIndex, RESYNC_MS, type Capture, type ChunkList, type ChunkReader, type IndexedSession, type RecordHeader } from './capture.ts'
+import { bytesOfChunks, chainEndIn, indexedIn, chainOf, chunkReader, chunksIn, decompressDelta, downloadBase, journalIn, linesOf, ownIndex, RESYNC_MS, type JournalRead, type Capture, type ChunkList, type ChunkReader, type IndexedSession, type RecordHeader } from './capture.ts'
 import { devicesOf } from './device.ts'
-import { isTemporary } from './transcript.ts'
+import { codeIn, keptOfManifest, type Manifest } from './kept.ts'
+import type { BackupMark } from './letgo.ts'
+import { partPath } from './code.ts'
+import { isTemporary, linesFiles } from './transcript.ts'
 import type { Read, Relay } from './relay.ts'
 import { pinsInOrder, ruleOf, stateOf, tagsOf, windowsIn, windowsKeyOf, type AgentState, type Rule, type Shared, type Stage, type Tag, type Windows, type Worktree } from './shared.ts'
 
@@ -20,8 +23,11 @@ export type Replayed = {
   readonly end: number
   readonly sealedEnd: number
   readonly fill: (path: string) => Promise<void>
+  readonly isFromBackup: boolean
 }
 type Deferred = { readonly at: number; readonly to: number; readonly chunks: ChunkList }
+
+const CUT_READ_BYTES = 2 ** 20
 
 export const indexKeyOf = (device: string): string => `sessions/${device}/index.json`
 
@@ -497,12 +503,15 @@ export class Replay {
 }
 
 export async function downloadJournal(relay: Relay, session: string, into: string, identify: (header: RecordHeader) => string, bases = join(into, 'bases'), isLater: (path: string) => boolean = () => false): Promise<Replayed> {
-  const { frames, sealedEnd } = await journalIn(relay, session)
-  if (frames[0]?.start !== 0) throw new Error(`The bucket holds no journal of ${session} from byte 0.`)
+  return await replayJournal(relay, session, await journalIn(relay, session), into, identify, bases, isLater)
+}
+
+async function replayJournal(relay: Relay, session: string, { frames, sealedEnd, origin }: JournalRead, into: string, identify: (header: RecordHeader) => string, bases: string, isLater: (path: string) => boolean): Promise<Replayed> {
+  if (frames[0]?.start !== origin) throw new Error(`The bucket holds no journal of ${session} from byte ${origin}.`)
   mkdirSync(into, { recursive: true })
   const replay = new Replay(into, identify, (base) => downloadBase(relay, bases, base), chunkReader(relay, session))
-  let end = 0
-  for await (const { bytes, end: reached } of chainOf(relay, frames, 0)) {
+  let end = origin
+  for await (const { bytes, end: reached } of chainOf(relay, frames, origin)) {
     await replay.push(bytes)
     end = reached
   }
@@ -515,6 +524,71 @@ export async function downloadJournal(relay: Relay, session: string, into: strin
   const torn = [...replay.torn.values()].map(({ path }) => path)
   if (torn.length > 0) throw new Error(`The journal of ${session} lost the start of ${torn.join(', ')}, so anyhost restores none of it. The machine that wrote it uploads it again from its start once it runs anyhost 0.11.17.`)
   const isDeleted = [...replay.deleted].some((path) => path.endsWith(`${session}.jsonl`) && !path.includes('/subagents/') && !replay.files.has(`${path}.zst`))
-  if (!isDeleted) return { files: replay.files, deleted: replay.deleted, code: replay.code, end, sealedEnd, fill }
-  return { files: new Map([...replay.files, ...replay.removed]), deleted: new Set(), code: replay.code, end, sealedEnd, fill }
+  if (!isDeleted) return { files: replay.files, deleted: replay.deleted, code: replay.code, end, sealedEnd, fill, isFromBackup: false }
+  return { files: new Map([...replay.files, ...replay.removed]), deleted: new Set(), code: replay.code, end, sealedEnd, fill, isFromBackup: false }
+}
+
+export async function backupMarkIn(relay: Relay, key: string): Promise<BackupMark> {
+  const got = await relay.runOne({ op: 'get', key })
+  if (got.status !== 200) throw new Error(`${key} left the bucket while anyhost read it.`)
+  return JSON.parse(new TextDecoder().decode(got.bytes)) as BackupMark
+}
+
+export async function manifestsFrom(capture: Pick<Capture, 'backup'>, device: string, manifests: readonly string[], into: string): Promise<Manifest[]> {
+  const missing = await capture.backup().restorePaths('sessions', device, into, manifests)
+  if (missing.length > 0) throw new Error(`No snapshot of the machine ${device} holds ${missing.join(', ')}.`)
+  return await Promise.all(manifests.map(async (path) => (await Bun.file(join(into, path)).json()) as Manifest))
+}
+
+export async function downloadSession(capture: Pick<Capture, 'relay' | 'backup'>, session: string, into: string, identify: (header: RecordHeader) => string, rootsOf: (device: string) => Protocol.Device['roots'], bases = join(into, 'bases'), isLater: (path: string) => boolean = () => false): Promise<Replayed> {
+  const { relay } = capture
+  const journal = await journalIn(relay, session)
+  if (journal.backup === undefined) return await replayJournal(relay, session, journal, into, identify, bases, isLater)
+  const { device, manifest: path } = await backupMarkIn(relay, journal.backup)
+  const restored = join(into, 'backup')
+  const [manifest] = await manifestsFrom(capture, device, [path], restored)
+  const { files: paths = [], code: kept } = manifest ?? {}
+  const keptIn = keptOfManifest(path)
+  const codePaths = kept === undefined ? [] : [kept.record, ...kept.parts].map((hash) => codeIn(keptIn, hash))
+  const missing = await capture.backup().restorePaths('sessions', device, restored, [...paths, ...codePaths])
+  const lost = missing.filter((each) => each.endsWith(`/${session}.jsonl`) || codePaths.includes(each))
+  if (lost.length > 0) throw new Error(`No snapshot of the machine ${device} holds ${lost.join(', ')}, so anyhost restores none of ${session}.`)
+  const files = new Map<string, ReplayedFile>()
+  const place = async (header: Pick<RecordHeader, 'path' | 'device' | 'checkout'>, staged: string): Promise<void> => {
+    const { size } = Bun.file(staged)
+    const hasher = new Bun.CryptoHasher('sha256')
+    for await (const piece of Bun.file(staged).stream()) hasher.update(piece)
+    const last = { ...header, at: 0, size, after: { size, sha256: hasher.digest('hex') } }
+    files.set(identify(last), { staged, size, segments: [{ ...header, offset: 0, size }], last })
+  }
+  const lines = linesFiles(rootsOf(device))
+  for (const file of paths) {
+    const staged = join(restored, file)
+    if (missing.includes(file)) continue
+    const shared = lines.get(file)
+    if (shared !== undefined) await Bun.write(staged, linesOf(await Bun.file(staged).text(), shared.lines, session))
+    else if (file.endsWith('.jsonl')) await cutToLines(staged)
+    await place({ path: file, device }, staged)
+  }
+  const code = new Map<string, { readonly header: RecordHeader; readonly bytes: Uint8Array }>()
+  if (kept !== undefined) {
+    const writer = { device: kept.device, ...(kept.checkout === undefined ? {} : { checkout: kept.checkout }) }
+    for (const hash of kept.parts) await place({ ...writer, path: partPath(session, hash) }, join(restored, codeIn(keptIn, hash)))
+    const bytes = await Bun.file(join(restored, codeIn(keptIn, kept.record))).bytes()
+    const header = { ...writer, path: `${kept.folder}/`, at: 0, size: bytes.length, after: { size: bytes.length, sha256: kept.record } }
+    code.set(identify(header), { header, bytes })
+  }
+  const { end, sealedEnd } = await chainEndIn(relay, session, Promise.resolve(journal))
+  return { files, deleted: new Set(), code, end, sealedEnd, fill: async () => undefined, isFromBackup: true }
+}
+
+async function cutToLines(path: string): Promise<void> {
+  const file = Bun.file(path)
+  for (let to = file.size; to > 0; to -= CUT_READ_BYTES) {
+    const from = Math.max(0, to - CUT_READ_BYTES)
+    const newline = (await file.slice(from, to).bytes()).lastIndexOf(10)
+    if (newline < 0) continue
+    if (from + newline + 1 < file.size) truncateSync(path, from + newline + 1)
+    return
+  }
 }

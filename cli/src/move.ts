@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { AgentStatus, Delivered, DeviceRef, Mail, Mailed, Message, Offline, Routed } from '../../relay/protocol.ts'
 import { shownFrom, statusOf, WAIT_HOLD_MS, type Shown } from './activity.ts'
-import { captureAgainFrom, chainOf, changedFiles, checkoutOfEntry, holdHere, journalIn, journalOf, parentHere, placeOf, recordSummaryFrom, sealJournal, startCode, stopJournal, uploadedSizeOf, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
+import { captureAgainFrom, captureAnew, chainOf, changedFiles, checkoutOfEntry, HELD_WHOLE, holdHere, journalIn, journalOf, LET_GO, letGoOf, parentHere, placeOf, recordSummaryFrom, sealJournal, sendKeptCode, startCode, stopJournal, uploadedSizeOf, workingFolderOf, writeIndex, type Capture, type Problems } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim, type Placement } from './claims.ts'
 import { run } from './claude.ts'
 import { cmod, cmodPath, devicesOf, endSession, otherMachine, stateFolder, waitFor, type Running } from './device.ts'
@@ -106,7 +106,9 @@ async function upload(capture: Capture, session: string, tool: Tool, here: MoveH
     if (failure !== undefined) throw new Error(`anyhost could not read the code of ${session.slice(0, 8)}: ${failure.message}`)
     await drained()
   }
-  await send((await changedFiles(capture, 0, session)).get(session) ?? [])
+  const { db } = capture
+  await send(letGoOf(db, session) === LET_GO ? captureAnew(capture, session) : ((await changedFiles(capture, 0, session)).get(session) ?? []))
+  if (letGoOf(db, session) !== HELD_WHOLE && sendKeptCode(capture, session, tool)) await drained()
   const again = await sealJournal(capture, session, tool, here.problems)
   if (again.size > 0) {
     await send(again)
@@ -116,6 +118,7 @@ async function upload(capture: Capture, session: string, tool: Tool, here: MoveH
       throw new Error(`the journal of ${session} in R2 still ends short of what ${capture.device.name} counted after it uploaded the session's files whole again`)
     }
   }
+  if (letGoOf(db, session) !== HELD_WHOLE) throw new Error(`${capture.device.name} could not upload every file of ${session.slice(0, 8)} again, so its history is still whole only in the backup`)
   await writeIndex(capture)
 }
 

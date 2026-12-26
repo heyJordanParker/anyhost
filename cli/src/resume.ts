@@ -4,12 +4,13 @@ import { appendFile, mkdir, mkdtemp, open, readdir, rename, rm, stat, writeFile 
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import type * as Protocol from '../../relay/protocol.ts'
-import { basesOf, checkoutOfEntry, continueJournal, isCodePart, journalIn, journalOf, linesOf, recordForkStarts, recordSource, recordSummary, saveFile, sha256, stopJournal, tailOf, workingFolderOf, writeIndex, type Capture, type FileState, type IndexedSession, type RecordHeader } from './capture.ts'
+import { basesOf, captureAnew, checkoutOfEntry, continueJournal, isCodePart, journalIn, journalOf, linesOf, recordForkStarts, recordSource, recordSummary, saveFile, sendKeptCode, sha256, stopJournal, tailOf, workingFolderOf, writeIndex, type Capture, type FileState, type IndexedSession, type RecordHeader } from './capture.ts'
 import { claimsOf, HeldElsewhere, takeClaim } from './claims.ts'
 import { checkoutPlaced, cloneRemote, isCheckout, isUnfinishedCheckout, placeCheckout } from './code.ts'
 import { boardData, cmod, cmodPath, dataFolders, devicesOf, runningHere, type MachineRoots } from './device.ts'
+import { recordKeptCode, keepCodeFile } from './kept.ts'
 import { relocate, rewritesContent, type Roots } from './relocate.ts'
-import { downloadJournal, indexesOf, listSessions, titleOfPrompt, type ListedSession, type Replayed, type ReplayedFile } from './sessions.ts'
+import { backupMarkIn, downloadJournal, downloadSession, indexesOf, manifestsFrom, listSessions, titleOfPrompt, type ListedSession, type Replayed, type ReplayedFile } from './sessions.ts'
 import { filesUnder, FORK_VERSION, forkedTranscript, historyOf, lastMessageIn, linesFiles, ownerOf, type Tool } from './transcript.ts'
 
 const NOTHING = new Uint8Array()
@@ -260,7 +261,7 @@ export async function restore(capture: Capture, id: string, options: { take: boo
   const staging = join(dirname(db.filename), 'restore', id)
   await rm(staging, { recursive: true, force: true })
   const isSummarized = (path: string): boolean => (basename(path) === SUMMARIZED && basename(dirname(path)) === id) || (basename(dirname(path)) === SUMMARIZED_FOLDER && basename(dirname(dirname(path))) === id)
-  const replayed = await downloadJournal(relay, id, staging, relocatedTo(rootsOf, provisional), basesOf(db), isSummarized)
+  const replayed = await downloadSession(capture, id, staging, relocatedTo(rootsOf, provisional), (writer) => rootsOf({ device: writer }), basesOf(db), isSummarized)
   const writers: Writers = { rootsOf, tracked: await trackedFilesOf(replayed, id) }
   const jobs = `${join(roots.claudeHome, 'jobs')}/`
   const kept = [...replayed.files].filter(([path]) => !path.startsWith(jobs))
@@ -298,6 +299,16 @@ export async function restore(capture: Capture, id: string, options: { take: boo
   })
   continueJournal(db, { session: id, tool: session.tool, end: replayed.end, sealed: replayed.sealedEnd }, placed)
   for (const path of left) await rm(path, { force: true })
+  if (replayed.isFromBackup) {
+    if (code !== undefined) {
+      const parts = [...replayed.files.keys()].filter(isCodePart)
+      for (const path of parts) keepCodeFile(db, basename(path), await readPart(path))
+      keepCodeFile(db, sha256(code.bytes), code.bytes)
+      recordKeptCode(db, id, replayed.end, { folder: cwd, device: capture.device.id, record: sha256(code.bytes), parts: parts.map((path) => basename(path)) })
+    }
+    captureAnew(capture, id)
+    sendKeptCode(capture, id, session.tool)
+  }
   const transcript = placed.find(({ path }) => {
     const owner = ownerOf(path, roots)
     return owner !== undefined && 'isTranscript' in owner && owner.isTranscript
@@ -359,18 +370,16 @@ const flagsOf = ({ all, ...options }: Readonly<Record<string, unknown>>): string
   ...(all === true ? ['--nested'] : []),
 ]
 
-export async function readSession(capture: Capture, session: ListedSession, part: string, options: Readonly<Record<string, unknown>>, restoreSnapshot: (session: string, path: string, changedAt: number) => Promise<boolean>): Promise<unknown> {
+export async function readSession(capture: Capture, session: ListedSession, part: string, options: Readonly<Record<string, unknown>>): Promise<unknown> {
   const { relay, db } = capture
   const folder = await mkdtemp(join(tmpdir(), 'anyhost-read-'))
   const readFrom = async (source: readonly string[]): Promise<unknown> => JSON.parse(await cmod(['sessions', 'read', part, session.id, ...source, ...flagsOf(options), '--json'], { deadlineMs: Infinity }))
   try {
-    const exported = join(folder, 'export')
-    if (await restoreSnapshot(session.id, exported, Date.parse(session.lastActivity) || 0)) return await readFrom(['--exports', exported])
     const devices = await devicesOf(relay)
     const rootsOf = writersOf(devices, await indexesOf(relay, devices.keys()), session)
     const claudeHome = join(folder, 'claude')
     const projects = join(claudeHome, 'projects')
-    const replayed = await downloadJournal(relay, session.id, join(folder, 'journal'), relocatedTo(rootsOf, { ...rootsOf({ device: session.device }), claudeHome }), basesOf(db))
+    const replayed = await downloadSession(capture, session.id, join(folder, 'journal'), relocatedTo(rootsOf, { ...rootsOf({ device: session.device }), claudeHome }), (writer) => rootsOf({ device: writer }), basesOf(db))
     await mkdir(projects, { recursive: true })
     for (const [path, file] of replayed.files) {
       if (!path.startsWith(`${projects}/`)) continue
@@ -385,7 +394,9 @@ export async function readSession(capture: Capture, session: ListedSession, part
 
 const below = (folder: string, path: string): string | undefined => (path.startsWith(`${folder}/`) ? path.slice(folder.length + 1) : undefined)
 
-const inSessionFolder = (session: string) => ({ path }: RecordHeader): string | undefined => {
+const inSessionFolder = (session: string) => ({ path }: RecordHeader): string | undefined => pathInSessionFolder(session, path)
+
+const pathInSessionFolder = (session: string, path: string): string | undefined => {
   const folder = `/cmod/sessions/${session}/`
   const at = path.lastIndexOf(folder)
   return at < 0 ? undefined : path.slice(at + folder.length)
@@ -404,13 +415,39 @@ async function placeJournal(capture: Capture, journal: string, to: string, place
   return placed.length
 }
 
+async function placeBackedUp(capture: Capture, device: string, manifests: readonly string[], to: string, staging: string): Promise<number> {
+  const wanted = (await manifestsFrom(capture, device, manifests, staging)).flatMap(({ session, files }) =>
+    files.flatMap((path) => {
+      const relative = pathInSessionFolder(session, path)
+      return relative === undefined ? [] : [{ path, place: join(to, session, relative) }]
+    }),
+  )
+  const missing = new Set(await capture.backup().restorePaths('sessions', device, staging, wanted.map(({ path }) => path)))
+  const found = wanted.filter(({ path }) => !missing.has(path))
+  for (const { path, place } of found) {
+    await mkdir(dirname(place), { recursive: true })
+    await rename(join(staging, path), place)
+  }
+  return found.length
+}
+
 export async function placeBoard(capture: Capture, machine: string, sessions: readonly string[], folder: string): Promise<{ readonly store: string; readonly files: number }> {
   const store = join(folder, 'cmod')
   const staging = join(folder, 'staging')
   const board = historyOf(boardData().mod, machine)
   try {
     let files = (await journalIn(capture.relay, board)).frames.length === 0 ? 0 : await placeJournal(capture, board, join(store, 'board'), ({ checkout, path }) => (checkout === undefined ? undefined : below(checkout, path)), join(staging, board))
-    for (const session of sessions) files += await placeJournal(capture, session, join(store, 'sessions', session), inSessionFolder(session), join(staging, session))
+    const backedUp = new Map<string, string[]>()
+    for (const session of sessions) {
+      const { backup } = await journalIn(capture.relay, session)
+      if (backup === undefined) {
+        files += await placeJournal(capture, session, join(store, 'sessions', session), inSessionFolder(session), join(staging, session))
+        continue
+      }
+      const { device, manifest } = await backupMarkIn(capture.relay, backup)
+      backedUp.set(device, [...(backedUp.get(device) ?? []), manifest])
+    }
+    for (const [device, manifests] of backedUp) files += await placeBackedUp(capture, device, manifests, join(store, 'sessions'), join(staging, 'backup', device))
     return { store, files }
   } finally {
     await rm(staging, { recursive: true, force: true })

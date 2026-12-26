@@ -189,11 +189,11 @@ function importedMarks(relay: Relay, db: Database, device: Device): Marks {
   return marks
 }
 
-export function captureOn(device: Device, relay: MemoryRelay, home = join(temporaryFolder(), 'home'), state = join(temporaryFolder(), 'state'), code = noCode, compactLagMs?: number, repositoryOf: Capture['repositoryOf'] = async () => null) {
+export function captureOn(device: Device, relay: MemoryRelay, home = join(temporaryFolder(), 'home'), state = join(temporaryFolder(), 'state'), code = noCode, compactLagMs?: number, repositoryOf: Capture['repositoryOf'] = async () => null, options: Parameters<typeof openCapture>[3] = {}) {
   const roots: MachineRoots = { home, claudeHome: join(home, '.claude'), claudeTmp: join(home, 'tmp', 'claude-1000'), codexHome: join(home, '.codex') }
   const connected = relay.connect(device, roots)
   const db = openDatabase(state)
-  return { roots, capture: openCapture(connected, device, roots, { db, marks: importedMarks(connected, db, device), code, codeEveryMs: 0, repositoryOf, ...(compactLagMs === undefined ? {} : { compactLagMs }) }) }
+  return { roots, capture: openCapture(connected, device, roots, { db, marks: importedMarks(connected, db, device), code, codeEveryMs: 0, repositoryOf, ...options, ...(compactLagMs === undefined ? {} : { compactLagMs }) }) }
 }
 export const uploadFiles = (capture: Capture, session: string, ...paths: string[]): Promise<Set<string>[]> =>
   Promise.all(uploadSessions(capture, [{ session, tool: 'claude', paths: new Set(paths) }], failTest).map(([, left]) => left))
@@ -605,7 +605,7 @@ export const transcriptsReadOn = (machine: { readonly env: Record<string, string
   const seen = temporaryFolder()
   for (const [part, answer] of Object.entries(answers)) writeFileSync(join(seen, `${part}.json`), JSON.stringify(answer))
   const cmod = join(machine.env['XDG_DATA_HOME'] ?? '', 'cmod', 'programs', 'cmod')
-  const read = `echo "$*" >> '${seen}/argv.log'; part="$3"; while [ $# -gt 0 ]; do [ "$1" = --transcripts ] && cp -R "$2/projects" '${seen}/'"$part"; [ "$1" = --exports ] && cp "$2" '${seen}/'"$part.export"; shift; done; cat '${seen}/'"$part.json"`
+  const read = `echo "$*" >> '${seen}/argv.log'; part="$3"; while [ $# -gt 0 ]; do [ "$1" = --transcripts ] && cp -R "$2/projects" '${seen}/'"$part"; shift; done; cat '${seen}/'"$part.json"`
   writeFileSync(cmod, readFileSync(cmod, 'utf8').replace(UNKNOWN_CMOD_COMMAND, `"sessions read "*) ${read} ;;\n  ${UNKNOWN_CMOD_COMMAND}`))
   return seen
 }

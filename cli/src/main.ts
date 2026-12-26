@@ -4,6 +4,7 @@ import { join as joinPath, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import plugin from '../../.claude-plugin/plugin.json'
 import type * as Protocol from '../../relay/protocol.ts'
+import { backupOpener } from './backup.ts'
 import { openCapture, type Capture } from './capture.ts'
 import { connectCloudflare, join, type Connecting, type Progress } from './connect.ts'
 import { callerSession, cmodDevice, deviceFromEnvironment, forgetRelayLogin, inviteMachine, machinesOf, otherMachine, personOptions, relayToken, relayUrl, removeMachine, rootsHere, stateFolder } from './device.ts'
@@ -236,7 +237,7 @@ async function main(argv: string[]): Promise<number> {
     const roots = rootsHere()
     const relay = connectRelay({ url: relayUrl, token: relayToken, forget: forgetRelayLogin, device, roots, isPatient: false })
     try {
-      return await work(openCapture(relay, device, roots))
+      return await work(openCapture(relay, device, roots, { backup: backupOpener(relay, device) }))
     } finally {
       relay.close()
     }

@@ -1,6 +1,7 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ByteRange, DeviceRef } from '../../relay/protocol.ts'
+import { resticProgram, stateFolder } from './device.ts'
 import type { Relay } from './relay.ts'
 
 export const BACKUP = 'backup/'
@@ -16,10 +17,8 @@ const GONE = /no such file|does not exist|at least one source file could not be 
 export type Backup = {
   readonly program: string
   readonly env: Readonly<Record<string, string>>
-  snapshot(session: string, command: readonly string[], at?: number): Promise<void>
   snapshotFiles(tag: string, paths: readonly string[]): Promise<void>
-  newest(): Promise<Map<string, number>>
-  restore(session: string, path: string): Promise<boolean>
+  restorePaths(tag: string, host: string, target: string, paths: readonly string[]): Promise<readonly string[]>
   restoreFiles(tag: string, host: string, target: string, choice: readonly string[]): Promise<string[]>
   forget(tag: string, keep: string): Promise<void>
   prune(): Promise<void>
@@ -28,11 +27,18 @@ export type Backup = {
 
 type Ran = { readonly code: number; readonly error: string }
 
-const SESSION_TAG = 'session='
 const RUNS_ALONE: ReadonlySet<string> = new Set(['forget', 'prune'])
 const LOW_PRIORITY = ['nice', '-n', process.env['ANYHOST_BACKUP_NICE'] ?? '19']
-const tagOf = (session: string): string => `${SESSION_TAG}${session}`
-const timeOf = (at: number): string => new Date(at).toISOString().slice(0, -1).replace('T', ' ')
+const patternOf = (path: string): string => path.replace(/[\\*?[\]]/g, '\\$&').replaceAll('$', '$$$$')
+const SOCKET = /^restic-(\d+)\.sock$/
+
+const isAlive = (pid: number): boolean => {
+  try {
+    return process.kill(pid, 0)
+  } catch {
+    return false
+  }
+}
 
 const rangeOf = (header: string | null): ByteRange | undefined => {
   const [, first, last] = /^bytes=(\d+)-(\d+)$/.exec(header ?? '') ?? []
@@ -87,10 +93,18 @@ const answerRestic = (relay: Relay): ((request: Request) => Promise<Response>) =
   }
 }
 
+export const backupOpener = (relay: Relay, device: DeviceRef): (() => Backup) => {
+  let backup: Backup | undefined
+  return () => (backup ??= openBackup({ relay, device, folder: join(stateFolder(), 'backup'), program: resticProgram() }))
+}
+
 export function openBackup({ relay, device, folder, program }: { readonly relay: Relay; readonly device: DeviceRef; readonly folder: string; readonly program: string }): Backup {
   mkdirSync(folder, { recursive: true })
-  const socket = join(folder, 'restic.sock')
-  rmSync(socket, { force: true })
+  for (const name of readdirSync(folder)) {
+    const pid = Number(SOCKET.exec(name)?.[1])
+    if (pid === process.pid || (pid > 0 && !isAlive(pid))) rmSync(join(folder, name), { force: true })
+  }
+  const socket = join(folder, `restic-${process.pid}.sock`)
   const answer = answerRestic(relay)
   const server = Bun.serve({
     unix: socket,
@@ -147,10 +161,6 @@ export function openBackup({ relay, device, folder, program }: { readonly relay:
   return {
     program,
     env,
-    async snapshot(session, command, at) {
-      await repository()
-      await succeed(['backup', '--host', device.id, '--tag', tagOf(session), ...(at === undefined ? [] : ['--time', timeOf(at)]), '--stdin-filename', session, '--stdin-from-command', '--', ...command], { timeout: SNAPSHOT_DEADLINE_MS })
-    },
     async snapshotFiles(tag, paths) {
       await repository()
       const list = join(folder, 'files')
@@ -159,22 +169,27 @@ export function openBackup({ relay, device, folder, program }: { readonly relay:
       const isOnlyGone = code === SOME_UNREAD && error.split('\n').every((line) => GONE.test(line))
       if (code !== 0 && !isOnlyGone) throw new Error(`restic backup of ${tag} failed with ${code}: ${error}`)
     },
-    async newest() {
+    async restorePaths(tag, host, target, paths) {
       await repository()
-      const path = join(folder, 'snapshots.json')
-      const { code, error } = await run(['snapshots', '--json', '--latest', '1', '--group-by', 'tags'], { stdout: path })
-      if (code !== 0) throw new Error(`restic snapshots failed with ${code}: ${error}`)
-      const groups = (await Bun.file(path).json()) as readonly { readonly snapshots: readonly { readonly time: string; readonly tags?: readonly string[] }[] }[]
-      rmSync(path, { force: true })
-      return new Map(groups.flatMap(({ snapshots }) => snapshots.flatMap(({ time, tags = [] }) => tags.filter((tag) => tag.startsWith(SESSION_TAG)).map((tag): [string, number] => [tag.slice(SESSION_TAG.length), Date.parse(time)]))))
-    },
-    async restore(session, path) {
-      await repository()
-      const { code, error } = await run(['dump', '--tag', tagOf(session), 'latest', session], { stdout: path })
-      if (code === 0) return true
-      rmSync(path, { force: true })
-      if (code === NO_SNAPSHOT && error.includes('no snapshot found')) return false
-      throw new Error(`restic dump of ${session} failed with ${code}: ${error}`)
+      mkdirSync(target, { recursive: true })
+      const listing = `${target}.snapshots`
+      const wanted = `${target}.paths`
+      const isMissing = (path: string): boolean => !existsSync(join(target, path))
+      let missing = [...new Set(paths)].filter(isMissing)
+      try {
+        const { code, error } = await run(['snapshots', '--json', '--host', host, '--tag', tag], { stdout: listing })
+        if (code !== 0) throw new Error(`restic snapshots of ${tag} from ${host} failed with ${code}: ${error}`)
+        const snapshots = (await Bun.file(listing).json()) as readonly { readonly id: string; readonly time: string }[]
+        for (const { id } of [...snapshots].sort((a, b) => Date.parse(b.time) - Date.parse(a.time))) {
+          if (missing.length === 0) break
+          writeFileSync(wanted, missing.map((path) => `${patternOf(path)}\n`).join(''))
+          await succeed(['restore', id, '--target', target, '--include-file', wanted])
+          missing = missing.filter(isMissing)
+        }
+        return missing
+      } finally {
+        for (const path of [listing, wanted]) rmSync(path, { force: true })
+      }
     },
     async restoreFiles(tag, host, target, choice) {
       await repository()

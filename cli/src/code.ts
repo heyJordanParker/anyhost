@@ -427,7 +427,7 @@ async function pushKeep(repo: Repository, remote: Remote, session: string, keep:
 }
 
 const partOf = (bytes: Uint8Array): Part => ({ hash: sha256(bytes), size: bytes.length, bytes })
-const partPath = (session: string, hash: string): string => `anyhost:code/${session}/parts/${hash}`
+export const partPath = (session: string, hash: string): string => `anyhost:code/${session}/parts/${hash}`
 
 type Journaled = { readonly parts: readonly string[]; readonly bundles: readonly Part[]; readonly bundled: string | null; readonly patches: Readonly<Record<string, readonly [string, number]>> }
 const journaledPath = (repo: Repository, session: string): string => join(stateFolder(), 'code', session, `${sha256(repo.commonDir).slice(0, 16)}.json`)
