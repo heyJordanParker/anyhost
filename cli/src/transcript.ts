@@ -159,13 +159,27 @@ const foldersIn = async (folder: string): Promise<string[]> => {
   }
 }
 
-export async function filesOf(session: string, tool: Tool, roots: MachineRoots): Promise<string[]> {
+export type ProjectEntries = () => Promise<ReadonlyMap<string, readonly string[]>>
+
+export function projectEntriesOnce(roots: MachineRoots): ProjectEntries {
+  let listed: Promise<ReadonlyMap<string, readonly string[]>> | undefined
+  const list = async (): Promise<ReadonlyMap<string, readonly string[]>> => {
+    const found = new Map<string, string[]>()
+    await Promise.all((await foldersIn(claudeFolder(roots, 'projects'))).map(async (project) => {
+      for (const name of await readdir(project).catch((error: unknown) => (listingFailed(project, error), []))) found.set(name, [...(found.get(name) ?? []), join(project, name)])
+    }))
+    return found
+  }
+  return () => (listed ??= list())
+}
+
+export async function filesOf(session: string, tool: Tool, roots: MachineRoots, projectEntries: ProjectEntries): Promise<string[]> {
   const lines = [...linesFiles(roots)].filter(([, file]) => file.tool === tool).map(([path]) => path)
   const short = session.slice(0, 8)
-  const projects = await foldersIn(claudeFolder(roots, 'projects'))
+  const entries = await projectEntries()
   const found = await Promise.all([
-    ...projects.map(async (project) => [...((await Bun.file(join(project, `${session}.jsonl`)).exists()) ? [join(project, `${session}.jsonl`)] : []), ...(await sessionFilesUnder(join(project, session)))]),
-    ...[claudeFolder(roots, 'file-history', session), claudeFolder(roots, 'tasks', session), claudeFolder(roots, 'tasks', `session-${short}`), claudeFolder(roots, 'session-env', session), join(sessionFolders(), session)].map(sessionFilesUnder),
+    entries.get(`${session}.jsonl`) ?? [],
+    ...[...(entries.get(session) ?? []), claudeFolder(roots, 'file-history', session), claudeFolder(roots, 'tasks', session), claudeFolder(roots, 'tasks', `session-${short}`), claudeFolder(roots, 'session-env', session), join(sessionFolders(), session)].map(sessionFilesUnder),
   ])
   return [...found.flat().filter((path) => !isSubagentTranscript(path, roots)), ...lines]
 }
