@@ -7,6 +7,7 @@ on:
   pull_request:
 
 permissions:
+  actions: read
   contents: write
 
 concurrency:
@@ -59,8 +60,15 @@ jobs:
           bun run --cwd cli check
           bun run --cwd relay check
 
+      # A test that fails is fixed, and never passed by a second run. A job that failed before its tests may run again.
+      - name: Stop when these tests failed on this commit before
+        if: github.run_attempt > 1
+        run: |
+          failed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" --jq '.jobs[] | select(.name == "mod") | .steps[] | select(.name == "Check the mod, and test the mod and the relay" and .conclusion == "failure") | .name')
+          [ -z "$failed" ] || { echo "::error::A test failed on this commit. Run it alone, find what it waited for, and push the fix."; exit 1; }
+
       - name: Check the mod, and test the mod and the relay
-        run: cmod check .
+        run: bun cli/timed.ts cmod check .
 
   program:
     strategy:
@@ -99,6 +107,13 @@ jobs:
         run: |
           setup/restic.sh "$HOME/.local/bin"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # A test that fails is fixed, and never passed by a second run. A job that failed before its tests may run again.
+      - name: Stop when these tests failed on this commit before
+        if: github.run_attempt > 1
+        run: |
+          failed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" --jq '.jobs[] | select(.name == "program (${{ matrix.shard }})") | .steps[] | select(.name == "Test the anyhost program, shard ${{ matrix.shard }} of 3" and .conclusion == "failure") | .name')
+          [ -z "$failed" ] || { echo "::error::A test failed on this commit. Run it alone, find what it waited for, and push the fix."; exit 1; }
 
       - name: Test the anyhost program, shard ${{ matrix.shard }} of 3
         run: bun run --cwd cli test --shard=${{ matrix.shard }}/3
@@ -165,7 +180,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          cmod publish .
+          bun cli/timed.ts cmod publish .
 
       - name: List the version on main, where Claude Code reads which one is newest
         run: |

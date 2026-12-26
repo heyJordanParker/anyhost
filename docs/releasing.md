@@ -19,7 +19,7 @@
    git push origin release-<version>
    ```
 
-   When a job fails for a reason outside the code, start its run again: each step skips what is already done.
+   When a job fails for a reason outside the code, start its run again: each step skips what is already done. A job whose tests failed stays red on that commit, so push the fix.
 
 CI then:
 

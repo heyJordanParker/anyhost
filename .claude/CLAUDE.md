@@ -27,9 +27,9 @@ anyhost keeps every Claude Code session of every machine the Architect works on 
 
 ### Run the checks of the part you changed, then push to the land branch
 CI on the land branch is the gate. It runs every check and every test once on Linux, as devbox runs, so none of them runs whole on a Mac.
-- `cli/`: `bun run --cwd cli check` type-checks the program, and `bun test --cwd cli ./tests/<name>.test.ts` runs one test file. Run the files that cover the change.
-- `relay/`: `bun run --cwd relay check` type-checks the Worker against Cloudflare's types, and `bun test ./relay/relay.test.ts` runs its tests.
-- `src/`, `hooks/`, `setup/`, `types/` and `tests/`: `bun test ./tests/mod.test.ts` runs the mod's tests. CI's `cmod check .` also type-checks and lints them.
+- `cli/`: `bun run --cwd cli check` type-checks the program, and `bun cli/timed.ts bun test --cwd cli ./tests/<name>.test.ts` runs one test file. Run the files that cover the change.
+- `relay/`: `bun run --cwd relay check` type-checks the Worker against Cloudflare's types, and `bun cli/timed.ts bun test ./relay/relay.test.ts` runs its tests.
+- `src/`, `hooks/`, `setup/`, `types/` and `tests/`: `bun cli/timed.ts bun test ./tests/mod.test.ts` runs the mod's tests. CI's `cmod check .` also type-checks and lints them.
 
 ## Code
 
@@ -40,7 +40,7 @@ CI on the land branch is the gate. It runs every check and every test once on Li
 
 ## The limits the code is shaped around
 
-- Cloudflare's Free plan allows 100,000 Worker requests a day, then answers 429, and 100,000 Pool requests, a WebSocket message counting 1/20, then fails each Pool call. So a machine sends cmod at most 2 messages a second after a burst of 6,000, lists follow pushed messages with a slow re-read, and journal rewrites stop at a daily budget.
+- Cloudflare's Free plan allows 100,000 Worker requests a day, then answers 429, and 100,000 Pool requests, a WebSocket message counting 1/20, then fails each Pool call. So a machine sends at most 2 of cmod's messages a second through the relay after a burst of 6,000, lists follow pushed messages with a slow re-read, and journal rewrites stop at a daily budget.
 - The Pool's SQLite allows 5,000,000 rows read a day free, so a claims read reads only the rows under a prefix.
 - R2's free tier allows 10 GB and 1,000,000 Class A requests a month, so a machine puts one batch a minute, as `docs/architecture/decisions/0001-r2-backup-interval.md` says.
 - The Pool counts a socket alive only if heard recently, because Cloudflare lists a sleeping machine's half-open socket. An auto-answered ping never wakes the Pool, so its alarm sends `presence` for silent sockets.
@@ -53,5 +53,6 @@ CI on the land branch is the gate. It runs every check and every test once on Li
 - Tests take `test` from `cli/tests/test.ts`, start every process that outlives a call through `spawnForTest` and take every folder from `temporaryFolder`.
 - `cli/tests/times.ts` shortens the program's waits through `ANYHOST_*_MS` variables. The tests of a file in `concurrentTestGlob` run at once, 4 at a time under `bun run --cwd cli test`, and `test.serial` runs one that changes process-wide state.
 - A test changes a session's status with `runningOn`'s `status`, which also posts the hook the program reads cmod on.
-- No test judges an order or a wait by the clock, as `docs/architecture/decisions/0008-tests-never-judge-by-the-clock.md` says.
+- Prove an order or a wait in a test by an event, never by the clock, as `docs/architecture/decisions/0008-tests-never-judge-by-the-clock.md` says.
+- A test run ends with its work and its waits, as `docs/architecture/decisions/0009-tests-report-work-and-waits.md` says. `ANYHOST_TEST_LIMIT_MS=120000` gives a test that its limit stopped its second run, alone and by hand. CI runs no failed test again.
 - No test uses `mock.module`, as `docs/architecture/decisions/0004-tests-never-mock-modules.md` says.
