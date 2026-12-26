@@ -26,7 +26,7 @@ import { serveShell } from './shell.ts'
 import { backupOpener } from './backup.ts'
 import { keepDatabaseLogs } from './databases.ts'
 import { keepSnapshots } from './snapshots.ts'
-import { moveToBackup } from './letgo.ts'
+import { copyCode } from './letgo.ts'
 import { startSync, type Sync } from './sync.ts'
 import { followMarks, MARKS_DATABASE } from './marks.ts'
 import { startNetwork, type Network } from './network.ts'
@@ -37,7 +37,7 @@ import { copyT3Marks } from './t3.ts'
 import { filesUnder, ownerOf, transcriptOf, watchedFolders, type Tool } from './transcript.ts'
 
 const BACKUP_MS = Number(process.env['ANYHOST_BACKUP_MS'] ?? 60_000)
-const MOVE_TO_BACKUP_MS = Number(process.env['ANYHOST_MOVE_TO_BACKUP_MS'] ?? 10 * 60_000)
+const COPY_CODE_MS = Number(process.env['ANYHOST_COPY_CODE_MS'] ?? 10 * 60_000)
 const SWEEP_ALL_MS = 60 * 60_000
 const START_ANSWER_MS = Number(process.env['ANYHOST_START_ANSWER_MS'] ?? 25_000)
 const ROLES_SETTLE_MS = 2000
@@ -380,7 +380,7 @@ class JobLines {
 type Upkeep = {
   readonly sealWaits: readonly (readonly [string, { readonly failures: number; readonly passes: number }])[]
 }
-type Work = { readonly upload: { readonly session: string; readonly tool: Tool; readonly paths: readonly string[] } } | { readonly upkeep: Upkeep & { readonly codeBusy: readonly string[] } }
+type Work = { readonly upload: { readonly session: string; readonly tool: Tool; readonly paths: readonly string[] } } | { readonly upkeep: Upkeep & { readonly codeBusy: readonly string[] } } | { readonly copiesCode: true }
 type Job = { readonly login: Login; readonly dataFolders: readonly DataFolder[]; readonly isEveryWrite: boolean } & Work
 type JobLine = {
   readonly problem?: string
@@ -391,7 +391,7 @@ type JobLine = {
   readonly again?: readonly (readonly [string, readonly string[]])[]
   readonly upkeep?: Upkeep
   readonly rewrote?: boolean
-  readonly isMoved?: boolean
+  readonly isCopied?: boolean
   readonly written?: Written
   readonly error?: string
 }
@@ -441,12 +441,16 @@ export async function work(device: Device): Promise<void> {
       say({ left: [...(left ?? [])] })
       return
     }
+    if ('copiesCode' in job) {
+      const { isDone } = await copyCode(capture, problems)
+      say({ isCopied: isDone })
+      return
+    }
     keepUpkeep(capture, job.upkeep)
     for (const session of job.upkeep.codeBusy) capture.codeRuns.set(session, new Promise(() => undefined))
     const again = await sealQuiet(capture, problems)
     const rewrote = (await rewriteNext(capture, problems)) !== undefined
-    const { isDone } = await moveToBackup(capture, problems)
-    say({ isMoved: isDone, again: [...again].map(([session, files]) => [session, [...files]] as const), upkeep: upkeepOf(capture), rewrote })
+    say({ again: [...again].map(([session, files]) => [session, [...files]] as const), upkeep: upkeepOf(capture), rewrote })
   } catch (error) {
     say({ error: error instanceof Error ? error.message : String(error) })
   } finally {
@@ -601,7 +605,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       if (said.clear !== undefined) problems.clear(said.clear)
       if (said.released !== undefined) capture.onReleased(...said.released)
       if (said.written !== undefined) announceWrite(said.written)
-      if (said.left !== undefined || said.upkeep !== undefined) answer = said
+      if (said.left !== undefined || said.upkeep !== undefined || said.isCopied !== undefined) answer = said
       if (said.error !== undefined) failure = said.error
     }
     const decoder = new TextDecoder()
@@ -623,17 +627,27 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
       return new Set(left)
     })
   let isRewriting = true
-  let movedAt = 0
   const upkeepInJob = (): Promise<void> =>
     jobs.inTurn('', async () => {
-      if (!isRewriting && !isUpkeepDue(capture) && Date.now() - movedAt < MOVE_TO_BACKUP_MS) return
+      if (!isRewriting && !isUpkeepDue(capture)) return
       const codeBusy = [...new Set([...capture.codeRuns.keys(), ...capture.codeWaiting.keys()])]
-      const { again = [], upkeep, rewrote = false, isMoved = true } = await runJob({ upkeep: { ...upkeepOf(capture), codeBusy } }, 'the seals and rewrites')
+      const { again = [], upkeep, rewrote = false } = await runJob({ upkeep: { ...upkeepOf(capture), codeBusy } }, 'the seals and rewrites')
       if (upkeep !== undefined) keepUpkeep(capture, upkeep)
       isRewriting = rewrote
-      if (isMoved) movedAt = Date.now()
       queueFiles(new Map(again.map(([session, files]) => [session, new Set(files)])))
     })
+  let copiedAt = 0
+  let isCopying = false
+  const copyCodeInJob = async (): Promise<void> => {
+    if (isCopying || Date.now() - copiedAt < COPY_CODE_MS) return
+    isCopying = true
+    try {
+      const { isCopied = true } = await runJob({ copiesCode: true }, 'the code the backup keeps')
+      if (isCopied) copiedAt = Date.now()
+    } finally {
+      isCopying = false
+    }
+  }
   const sourcesWaiting = new Map<string, string>()
   const placeSource = (session: string): void => {
     const source = sourcesWaiting.get(session)
@@ -1363,6 +1377,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
     await settle('t3', () => copyT3Marks(marks, capture.db))
     if (!isHearingCmod) refreshRunning()
     void settle('snapshots', () => snapshots.takeDue())
+    void settle('kept code', copyCodeInJob)
     await settle('upkeep', upkeepInJob)
     await settle('herdr machines', () => keepHerdrReaching(relay, marks, device))
   }

@@ -199,7 +199,7 @@ test('cmod/Sessions reads a session of a machine that is off from the backup, on
   writeFileSync(manifest, JSON.stringify({ session: SESSION, tool: 'claude', files: [laptop.transcript] }))
   await saved(backup, 'databases', join(folder, 'log'), 'Plan the trip\n')
   await snapshotAt(backup, LAPTOP.id, 'sessions', [manifest, laptop.transcript], '2026-11-14 09:00:00')
-  await relay.objects.put(`journals/${SESSION}/backup/0000000001000000`, JSON.stringify({ device: LAPTOP.id, manifest }))
+  await relay.objects.put(`journals/${SESSION}/backup/0000000001000000`, JSON.stringify({ device: LAPTOP.id, manifest, files: [laptop.transcript] }))
   const seen = transcriptsReadOn(worker, { messages: MESSAGES })
 
   const messages = await cmod.call('cmod/Sessions', 'read', SESSION, 'messages', { last: 2 })

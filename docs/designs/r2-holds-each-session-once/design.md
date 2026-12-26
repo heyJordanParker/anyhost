@@ -171,5 +171,6 @@ How long a session stays: infinity's backup owns it.
 
 - 1: cut from `the-backup-keeps-what-a-role-says`, without how long a session stays.
 - 2: the backup holds the uncommitted code, and the seals and the list are in.
+- 5: what a copy and a read may cost, in handover.md.
 - 4: his yes, the two releases, and handover.md.
 - 3: the three biggest sessions, which are always in use, start over, so the 27 GB hold. The session list goes up as often as today.

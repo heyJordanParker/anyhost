@@ -11,7 +11,7 @@ import type { Backup } from './backup.ts'
 import { followHolders, type Holders } from './claims.ts'
 import { captureCode, partPath, restoreCode, type CodeCapture } from './code.ts'
 import { devicesOf, sessionFolders, stateFolder, type DataFolder, type Device, type MachineRoots } from './device.ts'
-import { keptCodeOf, readCodeFile } from './kept.ts'
+import { isCodeKept, keepCodeFile, keptCodeOf, partsIn, readCodeFile, recordKeptCode } from './kept.ts'
 import type { Call, Read, ReadsKept, Relay } from './relay.ts'
 import { relocate } from './relocate.ts'
 import { Replay } from './sessions.ts'
@@ -806,6 +806,19 @@ export function isWhole({ db }: Pick<Capture, 'db'>, session: string): boolean {
     .every(({ path, local_size }) => isCodePart(path) || path.endsWith('/') || (statOf(path)?.size ?? 0) - local_size < CHUNKED_FROM)
 }
 
+function keepUploadedCode(capture: Capture, session: string, end: number, { folder, code: { header, parts } }: { readonly folder: string; readonly code: CodeCapture }): void {
+  const { db } = capture
+  if (letGoOf(db, session) !== HELD_WHOLE) return
+  db.query('delete from kept_code where session = ?').run(session)
+  if (!hasNoRoom(capture, session)) return
+  for (const { path, bytes } of parts) keepCodeFile(db, basename(path), bytes)
+  const named = partsIn(header)
+  if (!named.every((hash) => isCodeKept(db, hash))) return
+  const record = sha256(header)
+  keepCodeFile(db, record, header)
+  recordKeptCode(db, session, end, { ...writerOf(capture, session), folder, record, parts: named })
+}
+
 async function holdWhole(capture: Capture, session: string): Promise<void> {
   const { relay, db } = capture
   const { listed, origin } = await journalIn(relay, session)
@@ -813,7 +826,10 @@ async function holdWhole(capture: Capture, session: string): Promise<void> {
   const put = await relay.runOne({ op: 'put', key: from, bytes: new Uint8Array(), holder: session })
   if (put.status !== 200) throw new Error(`The relay answered ${put.status} to the put of ${from}, so the backup stays the owner of ${session}'s history.`)
   await deleteFrames(relay, session, [...marksOf(session, listed, BACKUP_MARK), ...marksOf(session, listed, FROM_MARK).filter((key) => key !== from)])
-  db.query('update journals set let_go = ? where session = ?').run(HELD_WHOLE, session)
+  db.transaction(() => {
+    db.query('update journals set let_go = ? where session = ?').run(HELD_WHOLE, session)
+    db.query('delete from kept_code where session = ?').run(session)
+  })()
 }
 
 export const journalOf = (db: Database, session: string): Journal | undefined => {
@@ -1368,6 +1384,7 @@ async function finishUpload(capture: Capture, upload: Upload, puts: readonly Put
   }
   if (waiting !== undefined && !code.isDone) left.add(`${waiting.folder}/`)
   if (code.isDone) capture.codeWaiting.delete(session)
+  if (code.isDone && waiting !== undefined) keepUploadedCode(capture, session, end, waiting)
   const isWorking = Date.now() - Date.parse(lastActivity) < RECENT_MS
   if (capture.readsCode && isWorking && (changes.length > 0 || capture.codeStale.has(session))) startCode(capture, session, tool, problems)
   return left

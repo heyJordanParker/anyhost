@@ -5,7 +5,7 @@ import { openBackup, type Backup } from '../src/backup.ts'
 import { captureCode, restoreCode } from '../src/code.ts'
 import { journalOf, letGoOf, sealJournal, sealQuiet, startCode, writeIndex, type Capture, type Code } from '../src/capture.ts'
 import type { Device } from '../src/device.ts'
-import { codeDue, keepCode, letGo, letGoDue, moveToBackup } from '../src/letgo.ts'
+import { codeDue, copyCode, keepCode, letGo, letGoDue, letGoOfHeld } from '../src/letgo.ts'
 import { restore } from '../src/resume.ts'
 import { recordBackedUp, sessionsToBackUp } from '../src/snapshots.ts'
 import { failTest, memoryRelay, type MemoryRelay } from './memory.ts'
@@ -48,8 +48,10 @@ async function snapshot({ capture }: Computer, isHeld = true): Promise<void> {
 
 async function uploadCode({ capture, work }: Computer): Promise<void> {
   startCode(capture, SESSION, 'claude', failTest, true)
-  await capture.codeRuns.get(SESSION)
-  if (capture.codeWaiting.has(SESSION)) await uploadFiles(capture, SESSION, `${work}/`)
+  while (capture.codeRuns.has(SESSION) || capture.codeWaiting.has(SESSION)) {
+    await capture.codeRuns.get(SESSION)
+    await uploadFiles(capture, SESSION, `${work}/`)
+  }
 }
 
 const idleDays = (capture: Capture, days: number): void => void capture.db.query('update journals set written_at = ? where session = ?').run(Date.now() - days * DAY_MS, SESSION)
@@ -75,9 +77,9 @@ async function sessionOn(computer: Computer): Promise<void> {
 }
 
 async function moveOlderCopy(computer: Computer): Promise<void> {
-  await moveToBackup(computer.capture, failTest)
+  await copyCode(computer.capture, failTest)
   await snapshot(computer)
-  for (const session of letGoDue(computer.capture)) await letGo(computer.capture, session, failTest)
+  await letGoOfHeld(computer.capture, failTest)
 }
 
 test('a session unused for a day leaves the older store once the backup holds it, and restores whole on another machine, with an uncommitted edit, a staged file, an unpushed commit, and what was before a compaction', async () => {
@@ -94,6 +96,8 @@ test('a session unused for a day leaves the older store once the backup holds it
   await uploadCode(laptop)
   idleDays(laptop.capture, 2)
 
+  await sealJournal(laptop.capture, SESSION, 'claude', failTest)
+  const held = await olderCopyIn(relay)
   await moveOlderCopy(laptop)
   const [left, transcript] = [await olderCopyIn(relay), readFileSync(laptop.transcript, 'utf8')]
   await leaves(laptop)
@@ -101,6 +105,7 @@ test('a session unused for a day leaves the older store once the backup holds it
   const { cwd, later } = await restore(mini.capture, SESSION, { take: true, isMove: true })
   await later
 
+  expect(held.length).toBeGreaterThan(0)
   expect(left).toEqual([])
   expect(cwd).toBe(laptop.work)
   expect(readFileSync(mini.transcript, 'utf8')).toBe(transcript)
@@ -119,6 +124,7 @@ test('a session used again after it left the older store goes up whole from a ne
   idleDays(laptop.capture, 2)
   await moveOlderCopy(laptop)
   const end = journalOf(laptop.capture.db, SESSION)?.end ?? 0
+  const isLetGo = letGoOf(laptop.capture.db, SESSION)
 
   appendFileSync(laptop.transcript, lineOf('Book the train', laptop.work))
   writeFileSync(join(laptop.work, 'route.md'), 'Lisbon\nPorto\nBraga\n')
@@ -130,7 +136,7 @@ test('a session used again after it left the older store goes up whole from a ne
   const mini = computerOn(relay, server, laptop.home)
   const { cwd } = await restore(mini.capture, SESSION, { take: true, isMove: true })
 
-  expect(end).toBeGreaterThan(0)
+  expect([end > 0, isLetGo]).toEqual([true, 1])
   expect((await relay.keys(`journals/${SESSION}/`)).filter((key) => key.includes('/backup/'))).toEqual([])
   expect(readFileSync(mini.transcript, 'utf8')).toBe(transcript)
   expect(readFileSync(join(cwd, 'route.md'), 'utf8')).toBe('Lisbon\nPorto\nBraga\n')
@@ -184,7 +190,7 @@ test("a session's older copy stays until a snapshot holds its newest turn and it
   expect(letGoOf(laptop.capture.db, SESSION)).toBe(0)
 }, 60_000)
 
-test('a session in use whose older copy is too big to tidy starts over, and restores whole after it', async () => {
+test('a session in use whose older copy is too big to tidy gives its code to the backup without a read of that copy, starts over, and restores whole after it', async () => {
   const relay = await memoryRelay()
   const laptop = computerOn(relay, mac)
   await sessionOn(laptop)
@@ -192,6 +198,17 @@ test('a session in use whose older copy is too big to tidy starts over, and rest
   await sealJournal(laptop.capture, SESSION, 'claude', failTest)
   laptop.capture.db.query('update journals set compacted_kept = ?, compact_after = ? where session = ?').run(2 ** 60, 4_102_444_800_000, SESSION)
   const due = codeDue(laptop.capture)
+  let isRead = false
+  relay.before = (op) => {
+    if (op.op === 'get' && op.key.startsWith(`journals/${SESSION}/`)) isRead = true
+    return undefined
+  }
+  await copyCode(laptop.capture, failTest)
+  await uploadCode(laptop)
+  appendFileSync(laptop.transcript, lineOf('Book the hotel', laptop.work))
+  await uploadFiles(laptop.capture, SESSION, laptop.transcript)
+  const dueInUse = codeDue(laptop.capture)
+  relay.before = () => undefined
   await moveOlderCopy(laptop)
   const left = await olderCopyIn(relay)
 
@@ -204,7 +221,7 @@ test('a session in use whose older copy is too big to tidy starts over, and rest
   const mini = computerOn(relay, server, laptop.home)
   await restore(mini.capture, SESSION, { take: true, isMove: true })
 
-  expect(due).toEqual([SESSION])
+  expect([due, dueInUse, isRead]).toEqual([[SESSION], [], false])
   expect(left).toEqual([])
   expect(letGoDue(laptop.capture)).toEqual([])
   expect(readFileSync(mini.transcript, 'utf8')).toBe(transcript)

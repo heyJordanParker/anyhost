@@ -14,10 +14,13 @@ export const codeIn = (kept: string, sha256: string): string => join(kept, 'code
 export const manifestOf = (db: Database, session: string): string => join(manifestsIn(keptFolder(db)), `${session}.json`)
 export const keptOfManifest = (manifest: string): string => dirname(dirname(manifest))
 
+export const codePathsOf = (manifest: string, { code }: Pick<Manifest, 'code'>): string[] => (code === undefined ? [] : [code.record, ...code.parts].map((sha256) => codeIn(keptOfManifest(manifest), sha256)))
+
 const writeWhole = (path: string, bytes: Uint8Array | string): void => {
   mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(`${path}.new`, bytes)
-  renameSync(`${path}.new`, path)
+  const staged = `${path}.${process.pid}`
+  writeFileSync(staged, bytes)
+  renameSync(staged, path)
 }
 
 export function keepCodeFile(db: Database, sha256: string, bytes: Uint8Array): void {
@@ -26,6 +29,13 @@ export function keepCodeFile(db: Database, sha256: string, bytes: Uint8Array): v
 }
 
 export const readCodeFile = (db: Database, sha256: string): Uint8Array => new Uint8Array(readFileSync(codeIn(keptFolder(db), sha256)))
+
+export const partsIn = (record: Uint8Array): string[] => {
+  const { parts } = JSON.parse(new TextDecoder().decode(record.subarray(0, record.indexOf(10)))) as { readonly parts: readonly (readonly [string, number, string])[] }
+  return parts.flatMap(([hash, , where]) => (where === 'record' ? [hash] : []))
+}
+
+export const isCodeKept = (db: Database, sha256: string): boolean => existsSync(codeIn(keptFolder(db), sha256))
 
 export const keptCodeOf = (db: Database, session: string): KeptCode | undefined => {
   const row = db.query<{ json: string }, [string]>('select json from kept_code where session = ?').get(session)
