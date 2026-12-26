@@ -2,6 +2,12 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.34.3] - 2026-12-26
+
+### Fixed
+- An agent can list the agents of all your computers again, and message, move, fork, archive, or delete one. With more than about 3,500 sessions each of these failed with "over the 4194304-byte limit".
+- A backup of many prompted sessions takes far less memory: 59 MB in place of 1.2 GB for 15 of them. It read the prompt history of all sessions once for each.
+
 ## [0.34.2] - 2026-12-26
 
 ### Fixed
