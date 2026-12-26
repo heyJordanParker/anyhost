@@ -9260,7 +9260,7 @@ function resultOf2(value) {
   return JSON.stringify(value);
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-rCU9Ir/release/src/program.ts
+// ../../../../../tmp/cmod-publish-anyhost-DPvU4q/release/src/program.ts
 var READY_MS = 1e4;
 var FOLLOW_MS = 1000;
 var programs = new WeakMap;
@@ -9300,7 +9300,7 @@ async function askProgram(mod, path, body) {
   return read;
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-rCU9Ir/release/src/agents.ts
+// ../../../../../tmp/cmod-publish-anyhost-DPvU4q/release/src/agents.ts
 var AGENT = { type: "string", description: "The agent id, or its first 8 characters." };
 var WAKES = "An idle agent takes the message at once, works, and rests again on its own.";
 var STARTS_TURN = new Set(["", "idle"]);
@@ -9310,19 +9310,9 @@ var projectOf = ({ repo }, names) => {
   const path = repo.replace(/\.git$/, "").split(/[/:]/);
   return names[path.slice(-2).join("/").toLowerCase()] ?? path.at(-1) ?? null;
 };
-var GONE = new Set(["archived", "deleted", "purged"]);
 function agentTools(mod) {
   const tell = (agent, told) => askProgram(mod, "/agents/tell", { session: agent, ...told });
-  const listNow = () => askProgram(mod, "/agents");
-  const agentsNow = async () => (await listNow()).agents;
-  const found = (agents, agent) => {
-    const matches = agents.filter(({ id }) => id.startsWith(agent));
-    if (matches[0] === undefined)
-      throw new Error(`No agent's id begins with ${agent}. list_agents lists them.`);
-    if (matches.length > 1)
-      throw new Error(`${matches.length} agents' ids begin with ${agent}. Give more of it.`);
-    return matches[0];
-  };
+  const agentNow = (agent) => askProgram(mod, `/agents/${encodeURIComponent(agent)}`);
   return [
     tool({
       name: "list_machines",
@@ -9362,28 +9352,8 @@ function agentTools(mod) {
         }
       },
       execute: async ({ limit = 30, archived = false, children_of: childrenOf }) => {
-        const agents = await agentsNow();
-        const parent = childrenOf === undefined ? undefined : childrenOf === "me" ? sessions.current.id : found(agents, childrenOf).id;
-        const byId = new Map(agents.map((agent) => [agent.id, agent]));
-        const named = (agent) => {
-          const known = byId.get(agent);
-          return agent === "" ? null : { id: agent, title: known?.title ?? "", machine: known === undefined ? "" : known.holder || known.machine };
-        };
-        return agents.filter((agent) => (archived || !GONE.has(agent.state)) && (parent === undefined || agent.parent === parent)).slice(0, limit).map(({ id, tool: kind, title, firstPrompt, machine, holder, status, lastActivity, repo, cwd, state, parent: startedBy, source }) => ({
-          id,
-          tool: kind,
-          title,
-          firstPrompt: firstPrompt.slice(0, 200),
-          machine,
-          holder,
-          status,
-          lastActivity,
-          repo,
-          cwd,
-          state,
-          parent: named(startedBy),
-          source: named(source)
-        }));
+        const query = new URLSearchParams({ limit: String(limit), archived: String(archived), ...childrenOf === undefined ? {} : { parent: childrenOf === "me" ? sessions.current.id : childrenOf } });
+        return (await askProgram(mod, `/agents?${query}`)).agents;
       }
     }),
     tool({
@@ -9416,8 +9386,7 @@ function agentTools(mod) {
       description: `Send an agent a message wherever it runs, through cmod's mail between sessions: it reads it as a message from this agent at its next tool call, or as its next prompt once idle, and answers with tell_agent when it is done or stuck. An agent that ended wakes under the same id with its whole conversation, in its own terminal. Answers whom it reached, by title, project, machine, state and status, the mail id, and startsTurn: true when the agent rests or idles, so the message starts a turn now, and false while it works or waits for the person, so it takes the message within that turn or once it ends. press_keys answers a permission prompt. ${WAKES}`,
       inputSchema: { type: "object", properties: { agent: AGENT, text: { type: "string" } }, required: ["agent", "text"] },
       execute: async ({ agent, text }) => {
-        const { agents, projectNames } = await listNow();
-        const reached = found(agents, agent);
+        const { agent: reached, projectNames } = await agentNow(agent);
         const { id: mail } = await (await sessions.get(SessionId.parse(reached.id))).send({ type: Prompt, text, as: Session });
         const { id, title, machine, holder, state, status } = reached;
         return { agent: id, title, project: projectOf(reached, projectNames ?? {}), machine: holder || machine, state, status, startsTurn: STARTS_TURN.has(status), mail };
@@ -9477,8 +9446,7 @@ function agentTools(mod) {
       description: "Move an agent to another machine, which runs it from then on with its whole conversation and code. The machine that runs the agent moves it once its turn ends.",
       inputSchema: { type: "object", properties: { agent: AGENT, machine: { type: "string" } }, required: ["agent", "machine"] },
       execute: async ({ agent, machine }) => {
-        const [agents, { here, machines }] = await Promise.all([agentsNow(), askProgram(mod, "/machines")]);
-        const moved = found(agents, agent);
+        const [{ agent: moved }, { here, machines }] = await Promise.all([agentNow(agent), askProgram(mod, "/machines")]);
         const runsOn = moved.holder || moved.machine;
         if (runsOn === machines.find(({ id }) => id === here)?.name)
           return await askProgram(mod, "/move", { session: moved.id, machine });
@@ -9491,7 +9459,7 @@ function agentTools(mod) {
       description: "Archive an agent whose work is finished, which moves it out of the active list on every machine, or bring an archived one back with archived false. Working in an archived agent brings it back by itself.",
       inputSchema: { type: "object", properties: { agent: AGENT, archived: { type: "boolean", description: "true by default." } }, required: ["agent"] },
       execute: async ({ agent, archived = true }) => {
-        const { id } = found(await agentsNow(), agent);
+        const { id } = (await agentNow(agent)).agent;
         await askProgram(mod, "/agents/archive", { session: id, archived });
         return `${archived ? "Archived" : "Brought back"} ${id.slice(0, 8)}.`;
       }
@@ -9523,7 +9491,7 @@ function agentTools(mod) {
       description: "Delete an agent on every machine, which stops it, working or not. An agent moves to Deleted, and R2 keeps its whole history, so open_agent brings it back. A subagent is purged instead: its turn-by-turn history leaves R2 and every machine, and its row stays under its parent. An agent cannot delete itself.",
       inputSchema: { type: "object", properties: { agent: AGENT }, required: ["agent"] },
       execute: async ({ agent }) => {
-        const { id } = found(await agentsNow(), agent);
+        const { id } = (await agentNow(agent)).agent;
         if (id === sessions.current.id)
           throw new Error(`${id.slice(0, 8)} is this agent, which cannot delete itself.`);
         await askProgram(mod, "/agents/delete", { session: id });
@@ -9544,8 +9512,7 @@ function agentTools(mod) {
         required: ["agent", "title", "prompt"]
       },
       execute: async ({ agent, title, prompt, at }) => {
-        const [agents, here] = await Promise.all([agentsNow(), device.read()]);
-        const source = found(agents, agent);
+        const [{ agent: source }, here] = await Promise.all([agentNow(agent), device.read()]);
         if ((source.holder || source.machine) !== here.name)
           return await askProgram(mod, "/agents/fork", { session: source.id, at: at ?? "", prompt, sender: sessions.current.id });
         const id = SessionId.parse(source.id);
@@ -9562,7 +9529,7 @@ function agentTools(mod) {
   ];
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-rCU9Ir/release/src/connect.tsx
+// ../../../../../tmp/cmod-publish-anyhost-DPvU4q/release/src/connect.tsx
 var CONNECT_WAIT_MS = 15000;
 var pause = (mod, ms) => new Promise((resolve) => void mod.after(ms, resolve));
 function follow(mod) {
@@ -9712,12 +9679,12 @@ function ConnectingView({ mod, connecting }) {
   }, connecting.error));
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-rCU9Ir/release/src/state.ts
+// ../../../../../tmp/cmod-publish-anyhost-DPvU4q/release/src/state.ts
 var initialState = {
   memory: { connecting: null, isFollowing: false, joined: null, joining: null, relayState: null, machines: null, isAdding: false, removing: null, problem: null }
 };
 
-// ../../../../../tmp/cmod-publish-anyhost-rCU9Ir/release/src/views/machines.tsx
+// ../../../../../tmp/cmod-publish-anyhost-DPvU4q/release/src/views/machines.tsx
 function momentOf(iso) {
   const at = new Date(iso);
   const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -9851,7 +9818,7 @@ function MachineList({ mod, machines, removing }) {
   }, "[Cancel]"))))));
 }
 
-// ../../../../../tmp/cmod-publish-anyhost-rCU9Ir/release/src/mod.ts
+// ../../../../../tmp/cmod-publish-anyhost-DPvU4q/release/src/mod.ts
 var MACHINES_EVERY_MS = 1e4;
 var MOVING = new Set(["waiting", "uploading", "moving"]);
 var labelsOf = (found) => found.map(({ name, color }) => `${name} ${color}`);
@@ -10023,7 +9990,7 @@ var anyhost = defineMod({
   }
 });
 
-// ../../../../../tmp/cmod-publish-anyhost-rCU9Ir/release/hooks/register.ts
+// ../../../../../tmp/cmod-publish-anyhost-DPvU4q/release/hooks/register.ts
 function register(addHook, options) {
   registerMod(addHook, anyhost, options);
 }
