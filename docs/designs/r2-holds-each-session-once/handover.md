@@ -20,11 +20,18 @@ The byte count of a journal never starts at 0 again. The relay's Pool keeps the 
 All of these hold:
 
 - the session is unused for a day, or too big to tidy
-- the table `kept_code` holds its newest code at the journal's last byte, or it has none
+- the table `kept_code` holds its newest code, or it has none. An upload of newer code removes the row
 - the table `backed_up` says a finished snapshot holds the session up to that byte
 - its transcript is on the disk, unchanged since its last upload
 
 A session whose transcript is gone from the disk before its journal went keeps its journal. The MacBook has 1,635 of these.
+
+## What a copy and a read cost
+
+- The code is copied out in a job of its own, so no upload waits for it.
+- A session in use that is too big to tidy is never read back from R2. Its next upload of code carries every part, and those go into the backup's folder.
+- A restore names its files in one restic command, because the body of `backup/<byte>` lists them. It takes no lock. A second command runs only for a file added since.
+- The restic config and key never change, so the program keeps them in memory.
 
 ## When the session is used again
 

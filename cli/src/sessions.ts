@@ -1,11 +1,11 @@
 import { closeSync, ftruncateSync, mkdirSync, openSync, rmSync, truncateSync, writeSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { Metadata } from '@cmodjs/core/records.js'
 import type * as Protocol from '../../relay/protocol.ts'
 import { NOTHING_SHOWN, type Shown } from './activity.ts'
 import { bytesOfChunks, chainEndIn, indexedIn, chainOf, chunkReader, chunksIn, decompressDelta, downloadBase, journalIn, linesOf, ownIndex, RESYNC_MS, type JournalRead, type Capture, type ChunkList, type ChunkReader, type IndexedSession, type RecordHeader } from './capture.ts'
 import { devicesOf } from './device.ts'
-import { codeIn, keptOfManifest, type Manifest } from './kept.ts'
+import { codeIn, codePathsOf, keptOfManifest, type Manifest } from './kept.ts'
 import type { BackupMark } from './letgo.ts'
 import { partPath } from './code.ts'
 import { isTemporary, linesFiles } from './transcript.ts'
@@ -544,13 +544,18 @@ export async function downloadSession(capture: Pick<Capture, 'relay' | 'backup'>
   const { relay } = capture
   const journal = await journalIn(relay, session)
   if (journal.backup === undefined) return await replayJournal(relay, session, journal, into, identify, bases, isLater)
-  const { device, manifest: path } = await backupMarkIn(relay, journal.backup)
+  const { device, manifest: path, files: marked } = await backupMarkIn(relay, journal.backup)
   const restored = join(into, 'backup')
-  const [manifest] = await manifestsFrom(capture, device, [path], restored)
-  const { files: paths = [], code: kept } = manifest ?? {}
   const keptIn = keptOfManifest(path)
-  const codePaths = kept === undefined ? [] : [kept.record, ...kept.parts].map((hash) => codeIn(keptIn, hash))
-  const missing = await capture.backup().restorePaths('sessions', device, restored, [...paths, ...codePaths])
+  const isNeeded = (each: string): boolean => each === path || each.endsWith(`/${session}.jsonl`) || dirname(each) === dirname(codeIn(keptIn, 'any'))
+  const unread = await capture.backup().restorePaths('sessions', device, restored, [path, ...marked], isNeeded)
+  if (unread.includes(path)) throw new Error(`No snapshot of the machine ${device} holds ${path}.`)
+  const manifest = (await Bun.file(join(restored, path)).json()) as Manifest
+  const { files: paths, code: kept } = manifest
+  const codePaths = codePathsOf(path, manifest)
+  const tried = new Set(marked)
+  const added = [...paths, ...codePaths].filter((each) => !tried.has(each))
+  const missing = [...unread, ...(added.length === 0 ? [] : await capture.backup().restorePaths('sessions', device, restored, added, isNeeded))]
   const lost = missing.filter((each) => each.endsWith(`/${session}.jsonl`) || codePaths.includes(each))
   if (lost.length > 0) throw new Error(`No snapshot of the machine ${device} holds ${lost.join(', ')}, so anyhost restores none of ${session}.`)
   const files = new Map<string, ReplayedFile>()
