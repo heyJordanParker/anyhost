@@ -134,6 +134,19 @@ test.each([
   expect((await statusOn(host.socket)).relay).toMatchObject({ state: 'offline', message })
 })
 
+test('GET /debug/memory says what the program holds, before and after a collection', async () => {
+  const relay = await memoryRelay()
+  const machine = await machineFor(relay, HOST)
+  await serveOn(machine.env)
+
+  const memory = (await (await fetch('http://localhost/debug/memory', { unix: machine.socket })).json()) as { before: { rss: number }; afterCollection: { rss: number }; objects: Record<string, number>; held: Record<string, number> }
+
+  expect(memory.before.rss).toBeGreaterThan(0)
+  expect(memory.afterCollection.rss).toBeGreaterThan(0)
+  expect(memory.objects['string']).toBeGreaterThan(0)
+  expect(memory.held).toMatchObject({ codeWaiting: 0, codeWaitingBytes: 0 })
+}, 60_000)
+
 test('GET /debug/profile samples the program for the seconds it names, as pprof profiles a Go server, and refuses a length out of range', async () => {
   const relay = await memoryRelay()
   const machine = await machineFor(relay, HOST)

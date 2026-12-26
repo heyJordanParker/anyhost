@@ -30,7 +30,7 @@ import { copyCode } from './letgo.ts'
 import { startSync, type Sync } from './sync.ts'
 import { followMarks, MARKS_DATABASE } from './marks.ts'
 import { startNetwork, type Network } from './network.ts'
-import { profiled, PROFILE_MOST_SECONDS } from './profile.ts'
+import { memoryNow, profiled, PROFILE_MOST_SECONDS } from './profile.ts'
 import { hasCopyHere, purgeHere, purgeSession, purgesDue, type Purge } from './purges.ts'
 import { anyhostEntryOf, archive, askPurge, markDeleted, tagsOf, taggedMetadata, nameProject, organize, pin, settle as settleSession, SETTLE_MOST_DAYS, PURGE_AFTER_DAYS, SHARED_KEY, snooze, tidyWindows, visit, windowsIn, windowsKeyOf, type AgentState, type Organize, type Shared } from './shared.ts'
 import { copyT3Marks } from './t3.ts'
@@ -120,7 +120,7 @@ const UPDATE_MOST_MS = 60 * 60_000
 const panesOf = (layout: Split | Pane): readonly Pane[] => ('children' in layout ? layout.children.flatMap(panesOf) : [layout])
 const SHOWN_EVERY_MS = 30_000
 const CMOD_SHOWN_EVERY_MS = 5000
-const ROUTES = 'anyhost serves GET /status, /machines, /agents, /agents/<session>, /shell, /claims/<session> and /debug/profile?seconds=<n>, POST /connect, /connect/account, /connect/r2, /join, /machines/add, /machines/invite, /machines/remove, /move, /move/keep, /new, /agents/tell, /agents/open, /agents/archive, /agents/settle, /agents/snooze, /agents/visit, /agents/pin, /agents/delete, /agents/fork, /agents/show, /organize, /projects/name, /settings, /sessions/changed and /shown'
+const ROUTES = 'anyhost serves GET /status, /machines, /agents, /agents/<session>, /shell, /claims/<session>, /debug/profile?seconds=<n> and /debug/memory, POST /connect, /connect/account, /connect/r2, /join, /machines/add, /machines/invite, /machines/remove, /move, /move/keep, /new, /agents/tell, /agents/open, /agents/archive, /agents/settle, /agents/snooze, /agents/visit, /agents/pin, /agents/delete, /agents/fork, /agents/show, /organize, /projects/name, /settings, /sessions/changed and /shown'
 
 export const serveSocket = (): string => join(stateFolder(), 'serve.sock')
 
@@ -196,6 +196,10 @@ export class UploadQueue {
 
   get pending(): number {
     return [...this.queued.values()].reduce((total, { paths }) => total + paths.size, 0)
+  }
+
+  get uploadingNow(): number {
+    return this.uploading.size
   }
 
   get uploadEvery(): number {
@@ -2368,6 +2372,16 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
         if (!(Number.isInteger(seconds) && seconds >= 1 && seconds <= PROFILE_MOST_SECONDS)) return failed(400, `/debug/profile takes seconds, a whole number from 1 to ${PROFILE_MOST_SECONDS}, not ${String(seconds)}.`)
         return Response.json(await profiled(seconds))
       }
+      if (request.method === 'GET' && pathname === '/debug/memory')
+        return Response.json(
+          memoryNow(() => ({
+            sessionsUploading: queue.uploadingNow,
+            filesQueued: queue.pending,
+            codeCaptures: capture.codeRuns.size,
+            codeWaiting: capture.codeWaiting.size,
+            codeWaitingBytes: [...capture.codeWaiting.values()].reduce((total, { code }) => total + code.parts.reduce((bytes, part) => bytes + part.bytes.length, 0), 0),
+          })),
+        )
       if (request.method === 'GET' && pathname === '/agents') {
         const { searchParams } = new URL(request.url)
         const after = searchParams.get('after')
