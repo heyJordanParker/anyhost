@@ -631,6 +631,8 @@ export function httpsRemoteOf(url: string): string | undefined {
   return found?.[1] === undefined ? undefined : `https://github.com/${found[1]}.git`
 }
 
+const repositoryAt = (url: string): string => httpsRemoteOf(url) ?? url.replace(/^file:\/\//, '')
+
 async function readRemote<T>(url: string, read: (from: string, env: Readonly<Record<string, string>>) => Promise<T>): Promise<T> {
   const https = httpsRemoteOf(url)
   if (https === undefined) return await read(url, {})
@@ -717,8 +719,8 @@ async function fetchCommits(repo: Repository, record: CodeRecord, parts: Readonl
   const ref = `refs/anyhost/${record.session}`
   const url = record.remote?.url
   if (url !== undefined && !fresh) {
-    const name = (await remotesOf(repo)).find((remote) => remote.url === url)?.name
-    const into = name === undefined ? 'refs/heads/*' : `+refs/heads/*:refs/remotes/${name}/*`
+    const name = (await remotesOf(repo)).find((remote) => repositoryAt(remote.url) === repositoryAt(url))?.name
+    const into = `+refs/heads/*:refs/${name === undefined ? 'anyhost/heads' : `remotes/${name}`}/*`
     await readRemote(url, (from, env) => git(repo, ['fetch', '-q', from, into], { env, deadline: NETWORK_MS }))
   }
   if (record.bundles.length > 0) {

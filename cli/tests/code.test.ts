@@ -336,6 +336,25 @@ test('a move onto a checkout with work of its own changes nothing there, makes n
   expect(readdirSync(base).filter((name) => name.startsWith('target'))).toEqual(['target'])
 })
 
+test('a move onto a clean checkout gets the pushed commits, whether its remote spells the repository another way or it has no such remote', async () => {
+  const { base, remote, work } = repository()
+  const [spelled, unnamed] = [join(base, 'spelled'), join(base, 'unnamed')]
+  sh(base, ['clone', '-q', `file://${remote}`, spelled])
+  sh(base, ['clone', '-q', remote, unnamed])
+  sh(unnamed, ['remote', 'set-url', 'origin', join(base, 'fork.git')])
+  write(join(work, 'route.md'), 'Lisbon\n')
+  sh(work, ['add', '-A'])
+  sh(work, ['commit', '-q', '-m', 'pushed from the laptop'])
+  sh(work, ['push', '-q', 'origin', 'HEAD:main'])
+  const journal = journalOf()
+  const record = await journal.capture(work)
+
+  for (const root of [spelled, unnamed]) await journal.restore(record, root)
+
+  expect([spelled, unnamed].map((root) => sh(root, ['log', '-1', '--format=%s']).trim())).toEqual(['pushed from the laptop', 'pushed from the laptop'])
+  expect(sh(spelled, ['log', '-1', '--format=%s', 'origin/main']).trim()).toBe('pushed from the laptop')
+})
+
 test('an open onto a checkout of the repository leaves it exactly as it is, whatever commit and changes it holds', async () => {
   const { base, remote, work } = repository()
   write(join(work, 'a.txt'), 'the session edits a\n')
