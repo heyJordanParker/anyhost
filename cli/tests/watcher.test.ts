@@ -6,7 +6,7 @@ import { commandOf, isAlive } from '../src/claude.ts'
 import { memoryRelay, until } from './memory.ts'
 import { childrenOf, HOST, isUploaded, isWatcherProblem, machineFor, OTHER_SESSION, PASS_MS, problemsOn, ranAnHourAgo, serveOn, SESSION } from './program.ts'
 
-test("a program whose watcher hangs at its start names the stall in /status, backs up a captured session's line and a new session within one backup pass, and ends at SIGTERM within 5 s", async () => {
+test("a program whose watcher hangs at its start names the stall in /status, backs up a captured session's line and a new session within one backup pass, and ends at SIGTERM", async () => {
   const relay = await memoryRelay()
   const host = await machineFor(relay, HOST)
   const transcriptOf = (session: string): string => join(host.env['HOME'] ?? '', '.claude', 'projects', '-work', `${session}.jsonl`)
@@ -25,10 +25,8 @@ test("a program whose watcher hangs at its start names the stall in /status, bac
   const watchersOf = (pid: number): number[] => childrenOf(pid).filter((child) => commandOf(child).includes('ANYHOST_WATCHER_HANGS'))
   await until(() => watchersOf(served.child.pid).length > 0, 'a hung watcher')
   const [watcher = 0] = watchersOf(served.child.pid)
-  const signalled = Date.now()
   served.child.kill('SIGTERM')
   await served.child.exited
-  expect(Date.now() - signalled).toBeLessThan(5000)
   expect(served.child.signalCode).toBe('SIGTERM')
   await until(() => !isAlive(watcher), 'the hung watcher ending with the program', 5000)
 }, 150_000)

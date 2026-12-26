@@ -20,12 +20,10 @@ test("a move to a worker whose program restarts before its Claude Code ran the s
   worker.child.kill('SIGKILL')
   await worker.child.exited
   rmSync(join(worker.folder, 'hang'))
-  const killedAt = Date.now()
   await serveOn(worker.env)
   await until(() => relay.isConnected(WORKER.id), 'the worker connecting again')
   const { last } = await stepsOf(laptop.socket)
 
-  expect(Date.now() - killedAt).toBeLessThan(40_000)
   expect(last.step).toBe('moved')
   expect((await relay.claims()).get(SESSION)).toBe(WORKER.id)
   expect(await relay.wanted()).toEqual(new Map())

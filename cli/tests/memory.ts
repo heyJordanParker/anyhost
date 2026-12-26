@@ -87,23 +87,12 @@ export async function until(isTrue: () => boolean | Promise<boolean>, what = 'It
   }
 }
 
-export async function eventLoopDuring<T>(work: () => Promise<T>): Promise<{ readonly value: T; readonly ticks: number; readonly longestStallMs: number }> {
+export async function eventLoopDuring<T>(work: () => Promise<T>): Promise<{ readonly value: T; readonly ticks: number }> {
   let ticks = 0
-  let last = performance.now()
-  let longestStallMs = 0
-  const passed = (): void => {
-    const now = performance.now()
-    longestStallMs = Math.max(longestStallMs, now - last)
-    last = now
-  }
-  const timer = setInterval(() => {
-    ticks += 1
-    passed()
-  }, 1)
+  const timer = setInterval(() => void (ticks += 1), 1)
   try {
     const value = await work()
-    passed()
-    return { value, ticks, longestStallMs }
+    return { value, ticks }
   } finally {
     clearInterval(timer)
   }

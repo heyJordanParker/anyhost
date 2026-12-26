@@ -53,4 +53,5 @@ CI on the land branch is the gate. It runs every check and every test once on Li
 - Tests take `test` from `cli/tests/test.ts`, start every process that outlives a call through `spawnForTest` and take every folder from `temporaryFolder`.
 - `cli/tests/times.ts` shortens the program's waits through `ANYHOST_*_MS` variables. The tests of a file in `concurrentTestGlob` run at once, 4 at a time under `bun run --cwd cli test`, and `test.serial` runs one that changes process-wide state.
 - A test changes a session's status with `runningOn`'s `status`, which also posts the hook the program reads cmod on.
+- No test judges an order or a wait by the clock, as `docs/architecture/decisions/0008-tests-never-judge-by-the-clock.md` says.
 - No test uses `mock.module`, as `docs/architecture/decisions/0004-tests-never-mock-modules.md` says.

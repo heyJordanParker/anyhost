@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite'
-import { expect, spyOn } from 'bun:test'
-import { resultOf, test } from './test.ts'
+import { expect, jest, spyOn } from 'bun:test'
+import { resultOf, test, whenTestEnds } from './test.ts'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { MAX_MESSAGE_BYTES } from '../../relay/protocol.ts'
@@ -500,6 +500,8 @@ test('a lines file names the sessions that wrote new lines, and never the lines 
 })
 
 test('the queue at 0 tries a failed upload again by itself, 1 second later and then twice as long each time', async () => {
+  jest.useFakeTimers()
+  whenTestEnds(() => void jest.useRealTimers())
   const tries: number[] = []
   const failures: string[] = []
   const started = Date.now()
@@ -515,7 +517,10 @@ test('the queue at 0 tries a failed upload again by itself, 1 second later and t
     (session) => void failures.push(session),
   )
   queue.add(SESSION, 'claude', '/a')
-  await Bun.sleep(3200)
+  for (let second = 0; second < 4; second += 1) {
+    for (let tick = 0; tick < 5; tick += 1) await Promise.resolve()
+    jest.advanceTimersByTime(1000)
+  }
   expect(tries.map((at) => Math.round(at / 1000))).toEqual([0, 1, 3])
   expect(failures).toEqual([SESSION, SESSION])
   expect(queue.pending).toBe(0)

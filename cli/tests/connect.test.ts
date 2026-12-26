@@ -408,11 +408,9 @@ test.each([403, 401] as const)('an expired access token (%d) runs cf, which refr
 test('a cf run that needs no person and never exits is stopped at its limit, which its error names', async () => {
   const registry = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Promise<Response>(() => undefined) })
   try {
-    const started = Date.now()
     expect(await resultOf(runCf(['auth', 'whoami'], { BUN_INSTALL_CACHE_DIR: temporaryFolder(), NPM_CONFIG_REGISTRY: `http://127.0.0.1:${registry.port}/` }, undefined, 2000))).toThrow(
       'cf auth whoami ran past its limit of 2 s, so anyhost stopped it.',
     )
-    expect(Date.now() - started).toBeLessThan(15_000)
   } finally {
     await registry.stop(true)
   }

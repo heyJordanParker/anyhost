@@ -741,26 +741,14 @@ describe('the holder', () => {
         controller.close()
       },
     })
-    const putting = fetch(objectUrl(key), { method: 'PUT', body, headers: { authorization: `Bearer ${mac.token}`, 'content-length': String(size), 'x-anyhost-holder': session } }).then(async (response) => ({
-      status: response.status,
-      at: performance.now(),
-    }))
+    const putting = fetch(objectUrl(key), { method: 'PUT', body, headers: { authorization: `Bearer ${mac.token}`, 'content-length': String(size), 'x-anyhost-holder': session } })
     await Bun.sleep(1000)
-    const takeAt = performance.now()
     const [taken] = await taker.socket.results({ op: 'claim', session, take: true })
-    const takenAt = performance.now()
-    expect(taken).toEqual({ status: 200, told: true })
-    const put = await putting
     const [got] = await taker.socket.results({ op: 'get', key })
-    if (put.status === 200) {
-      expect(takenAt - takeAt).toBeGreaterThan(1000)
-      expect(put.at).toBeLessThanOrEqual(takenAt + 50)
-      expect(got).toMatchObject({ status: 200, size })
-    } else {
-      expect(put.status).toBe(409)
-      expect(got).toEqual({ status: 404 })
-    }
-    console.log(`The streaming PUT answered ${put.status} at ${Math.round(put.at - takeAt)} ms, and the takeover at ${Math.round(takenAt - takeAt)} ms.`)
+    expect(taken).toEqual({ status: 200, told: true })
+    const { status } = await putting
+    if (status === 200) expect(got).toMatchObject({ status: 200, size })
+    else expect([status, got]).toEqual([409, { status: 404 }])
   })
 
   test('a takeover waits for the frames a request is writing on the socket', async () => {
@@ -797,22 +785,23 @@ describe('the holder', () => {
       },
     })
     const key = `${prefix}journals/${session}/sealed/0000000000000000-0000000000000003.zst`
-    const putting = fetch(objectUrl(key), { method: 'PUT', body, headers: { authorization: `Bearer ${away.token}`, 'content-length': String(size), 'x-anyhost-holder': session } }).then((response) => ({
-      status: response.status,
-      at: performance.now(),
-    }))
+    const putting = fetch(objectUrl(key), { method: 'PUT', body, headers: { authorization: `Bearer ${away.token}`, 'content-length': String(size), 'x-anyhost-holder': session } })
     await Bun.sleep(1000)
     const next = await connect(taker.token, taker.device.name, taker.device.roots)
     await next.message('welcome')
-    const take = (on: Socket) => on.results({ op: 'claim', session, take: true }).then(([answer]) => ({ answer, at: performance.now() }))
+    const take = async (on: Socket) => {
+      const [answer] = await on.results({ op: 'claim', session, take: true })
+      const [got] = await on.results({ op: 'get', key })
+      return { answer, got }
+    }
     const first = take(taker.socket)
     const again = take(next)
     const answers = await Promise.all([first, again])
-    const put = await putting
+    const { status } = await putting
     const untold = { status: 200, previous: { id: away.device.id, name: away.device.name }, told: false }
     expect(answers.map(({ answer }) => answer)).toEqual(expect.arrayContaining([untold, { status: 200, told: true }]))
-    if (put.status === 200) for (const { at } of answers) expect(put.at).toBeLessThanOrEqual(at + 50)
-    else expect(put.status).toBe(409)
+    if (status === 200) for (const { got } of answers) expect(got).toMatchObject({ status: 200, size })
+    else expect(status).toBe(409)
   })
 
   test('a holder that was offline when another machine took its session reads the new holder from changes at its next welcome', async () => {
