@@ -7,7 +7,7 @@
 > AND OUR WRITES ARE OUT OF FUKCING CONTROL & I ALREADY FUCKING REQUESTED YOU TO FIGURE IT THE FUCK OUT SO WE DON'T GO OVER THE FREE FUCKING TIER WIHT SOME FUCKING SPARE ROOM
 
 - **100 gigs:** anyhost's share was 92.0 GB on 12-24. About 66 GB of it are second copies, and they leave.
-- **Writes:** about 40,000 paid calls a day fall to between 16,500 and 19,000.
+- **Writes:** about 40,000 paid calls a day fall to between 15,300 and 18,000. With constructor's 124,000 a month that is 58% to 66% of the free million. Most of the rest are a move's, and go with it in infinity.
 - **Not met here:** about 26 GB stay, 11 of them old copies a move still reads. He allowed more than 10 GB on 12-23. The 11 leave once moves go from computer to computer in infinity.
 
 ## Related requests
@@ -15,9 +15,16 @@
 12-22:
 > Do this carefully. We store way too much in R2.
 
+> It should be compressed & eveyrthing should stay way below the daily limits AND free limits of R2.
+
 > 43 gigs is still absurd. 99% of he sessions are on my machine and they don’t take that much space here. Something is wildly off and you’re half assing your checks
 
+12-19, on old versions of a session:
+> as long as we're not keeping code snapshots & some insane volume of data, I'm okay with 30 days
+
 12-23:
+> if the machine is offline, we STILL MOVE THE SESSION. that is the f*cking capability
+
 > backups are f*cking backups. they don't store partial data. THEY BACK UP.
 
 > Yes, we can go over 10GB.
@@ -30,7 +37,7 @@
 12-26:
 > there was another proposal in anyhost on this. And we ended up with a FAR smaller number. And a ton of new isntructions from me. This seems misaligned & poorly orchestrated.
 
-So how long a session stays is no part of this design. infinity's backup owns it, junk included. No session leaves R2 here. Only a second copy of it does.
+So how long a session stays is no part of this design. infinity's backup owns it, junk included. No session leaves R2 here, and neither does the newest copy of its uncommitted code. Only second copies and old versions do.
 
 ## Problem
 
@@ -41,7 +48,7 @@ One case: three sessions hold 13.1 GB in the older store. 6.5 GB of that are cop
 ### Cause
 
 1. The older store can't be deleted, because it is the only place in R2 with a session unused for 7 days.
-2. The backup leaves those sessions out: `RESUMABLE_DAYS = 7` in `cli/src/snapshots.ts`, and it also leaves out what was before a compaction.
+2. The backup leaves those sessions out: `RESUMABLE_DAYS = 7` in `cli/src/snapshots.ts`, and it also leaves out what was before a compaction, and a session's uncommitted code.
 
 **Root cause:** the backup was decided as an addition for the sessions in use, and the older store kept the rest. So R2 has two owners of one fact, a session's history.
 **Also causes:** two formats to fix in parallel, which the architecture review counted among the four causes of most fixes.
@@ -60,21 +67,27 @@ He stops paying for copies, and one backup is enough to trust, because it holds 
 
 - A session used in the last 7 days is in R2 twice.
 - An older one is there only in the older store.
+- The uncommitted code a session worked on is only in the older store, at any age. Git has none of it.
 - 508 sessions stand on no computer, only in the older store, 0.39 GB.
 
 ## Solution
 
-The backup holds every session whole. Then the older store lets go of each session unused for a day.
+The backup holds every session whole, with the newest copy of its uncommitted code. Then the older store lets go of each session unused for a day.
 
 ## User's perspective
 
-- Every session he can open today still opens, with its computer on or off. None gets an end.
-- R2 goes from 92 GB to about 26.
+- Every session he can open today still opens with the code it was working on, with its computer on or off. None gets an end.
+- R2 goes from 92 GB to about 27.
 - A session unused for a day opens up to 1.5 seconds slower on dev-nbg-1 while its own computer is off, and under 1 second slower on the Mac Studio.
 
 ## UX
 
-none
+He asked for neither of these, so the Proposal names both:
+
+- **Opening a session unused for a day, with its computer off:** the slower open above.
+- **The session list of another computer:** the last message and time of a session follow up to a minute late. A new, renamed, moved, or deleted session, and whether one works or waits, show at once, as today.
+
+No section of `UX.md` changes.
 
 ## Architecture
 
@@ -84,27 +97,28 @@ none
 -   unused for longer          the older store only
 +   every session              the backup
 +   used in the last day       the older store too, because a move reads it
+  its uncommitted code
+-   any age                    the older store only
++   unused for a day           the backup
++   used in the last day       the older store
 ```
 
 **The fault today:** two stores own one history. **The boundary after:** the backup owns it, and the older store is the working copy of a move.
 
-- **What goes in:** each session's conversation, plan, tasks, tool output, and what was before a compaction. Claude Code's built-in subagents and copies of code stay out, as today.
+- **What goes in:** each session's conversation, plan, tasks, tool output, and what was before a compaction. Claude Code's built-in subagents stay out, as today.
+- **The code:** when a session is unused for a day, its newest code record, and the parts that record names, are read from the older store into files in anyhost's state folder, each part once by its `sha256`. The snapshot takes them. The next record replaces them, so R2 never collects versions while a session works. One path does this for old sessions and for each later one.
+- **A restore** reads the older store for a session it still holds, and the backup for any other. `restoreCode` takes the record and its parts from either.
 - **One snapshot** of all of them every 15 minutes when one changed. restic stores only new parts. Two runs over 50,000 files, one changed between them, took 4.5 s of processor time for the second, on the MacBook at a load of 160.
 - **An older version** of a file stays 7 days, as today. A conversation that is gone from the disk by accident holds back the cleanup, and `anyhost doctor` names it. A purged one does not.
 - **A read** takes the session's files out of the newest snapshot that holds them. Today `restore` finds only the single-session snapshots of 12-22, tagged `session=<id>`. It reads the common snapshot instead.
 - **The 508 sessions** are placed on the Mac Studio first, as `anyhost resume` places one.
-- **What leaves:** the journal and chunks of a session unused for a day, once a snapshot newer than its last use holds it. Also 3.4 GB of batches of dropped Codex sessions, and the 5,522 single-session snapshots of 12-22.
-- **Nothing leaves early:** R2 can't undo a delete. So first every session has its snapshot, 50 random ones read back equal, and he said yes to the list.
-- **Rewrites of old journals** end, 1,596 a day, because the store they tidy goes.
+- **What leaves:** the journal and chunks of a session unused for a day, once a snapshot newer than its last use holds it with its code. Also 3.4 GB of batches of dropped Codex sessions, and the 5,522 single-session snapshots of 12-22.
+- **Nothing leaves early:** R2 can't undo a delete. So first every session has its snapshot, 50 random ones and every code copy read back equal, and he said yes to the list.
+- **Fewer paid calls:** the rewrites of old journals go with the store they tidy, a journal seals at most once an hour, and a new last message uploads the session list at most once a minute. [cost.md](cost.md) has each count.
 
 ### Cost
 
-| In R2, GB | 12-24 | After |
-| --- | --- | --- |
-| older store and leftovers | 71.5 | about 11 |
-| the backup | 20.5 | about 15 |
-
-The 15 are 8.5 for every session as it is, 0.7 for what was before a compaction, 2.2 for a week of changes, and 3.5 for the mods' data and databases. It grows with new sessions until infinity's backup sets when they end.
+R2 holds about 27 GB: 11 in the older store, and 16 in the backup, at most 1 of them code. Paid calls fall to between 15,300 and 18,000 a day. [cost.md](cost.md) has each part and how it was measured.
 
 ### The five questions
 
@@ -118,7 +132,7 @@ The 15 are 8.5 for every session as it is, 0.7 for what was before a compaction,
 
 ### Capabilities
 
-No line changes. "A person can set how long the backup keeps the sessions of a role or an agent" stays `(not built)` and is infinity's.
+No line changes. "A person can continue a session with the code it was working on" and "A person can restore a session whose machine is gone" hold at any age. "A person can set how long the backup keeps the sessions of a role or an agent" stays `(not built)` and is infinity's.
 
 ### Precedent
 
@@ -147,15 +161,18 @@ How long a session stays: infinity's backup owns it.
 `bun test --cwd cli ./tests/snapshots.test.ts`, each red first:
 
 - A session idle for 8 days, with a compaction, restores byte for byte on another machine, and moves from a machine that is off.
+- A session idle for 2 days with an uncommitted edit, a staged file, and an unpushed commit restores all three on another machine while its own is off, after its older copy is gone. The same after it was used and left idle again gives the newer edit.
+- Three writes with 10 quiet minutes between them seal once in the hour. Ten new last messages in a minute upload the list once, and a new session uploads it at once.
 - A conversation deleted from the disk by hand is still restored after 8 days, and doctor names it. A purged one is not.
 - A session's older copy goes only when a snapshot newer than its last use holds it.
 
 ## Done when
 
-- 50 random idle sessions read back from R2 equal their files by `sha256`.
+- 50 random idle sessions read back from R2 equal their files by `sha256`, and so does every code copy.
 - R2 holds no older copy of a session unused for a day, and under 30 GB in all.
 - anyhost's paid calls are under 19,000 a day in Cloudflare's count.
 
 ## Revisions
 
 - 1: cut from `the-backup-keeps-what-a-role-says`, refused because it and infinity's design both asked him how long a session stays.
+- 2: a session's uncommitted code is in the backup before the older store lets go of it, and the seals and the list, which the number of paid calls counted on, are in.
