@@ -30,7 +30,10 @@ const dueIn = (capture: Capture, condition: string, now: number): string[] => {
   return [...new Set([...tooBigToTidy(capture, condition), ...sessionsWhere(capture, condition, now - RECENT_MS)])].filter((session) => (failed[session] ?? 0) < now - RETRY_MS)
 }
 
-export const codeDue = (capture: Capture, now = Date.now()): string[] => dueIn(capture, `not ${CODE_IS_KEPT}`, now)
+const hasTranscript = ({ db, roots }: Capture, session: string): boolean =>
+  db.query<{ path: string }, [string]>("select path from files where session = ? and sha256 != ''").all(session).some(({ path }) => isTranscript(path, roots) && existsSync(path))
+
+export const codeDue = (capture: Capture, now = Date.now()): string[] => dueIn(capture, `not ${CODE_IS_KEPT}`, now).filter((session) => hasTranscript(capture, session))
 export const letGoDue = (capture: Capture, now = Date.now()): string[] => dueIn(capture, `${CODE_IS_KEPT} and exists (select 1 from backed_up where backed_up.session = journals.session and backed_up.end = journals.end)`, now)
 
 type Collected = { readonly header: RecordHeader; readonly body: Uint8Array }
@@ -110,11 +113,10 @@ export async function keepCode(capture: Capture, session: string): Promise<void>
 }
 
 export async function letGo(capture: Capture, session: string, problems: Problems): Promise<boolean> {
-  const { relay, db, device, roots } = capture
+  const { relay, db, device } = capture
   const journal = journalOf(db, session)
   if (journal === undefined || capture.codeRuns.has(session) || capture.codeWaiting.has(session)) return false
-  const transcripts = db.query<{ path: string }, [string]>("select path from files where session = ? and sha256 != ''").all(session).filter(({ path }) => isTranscript(path, roots))
-  if (!transcripts.some(({ path }) => existsSync(path)) || (await changedFiles(capture, 0, session)).size > 0) return false
+  if (!hasTranscript(capture, session) || (await changedFiles(capture, 0, session)).size > 0) return false
   if ((await sealJournal(capture, session, journal.tool, problems)).size > 0) return false
   const mark = backupMarkOf(session, journal.end)
   const manifest = manifestOf(db, session)

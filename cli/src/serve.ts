@@ -26,7 +26,7 @@ import { serveShell } from './shell.ts'
 import { backupOpener } from './backup.ts'
 import { keepDatabaseLogs } from './databases.ts'
 import { keepSnapshots } from './snapshots.ts'
-import { copyCode } from './letgo.ts'
+import { copyCode, letGoDue, letGoOfHeld } from './letgo.ts'
 import { startSync, type Sync } from './sync.ts'
 import { followMarks, MARKS_DATABASE } from './marks.ts'
 import { startNetwork, type Network } from './network.ts'
@@ -447,6 +447,7 @@ export async function work(device: Device): Promise<void> {
     for (const session of job.upkeep.codeBusy) capture.codeRuns.set(session, new Promise(() => undefined))
     const again = await sealQuiet(capture, problems)
     const rewrote = (await rewriteNext(capture, problems)) !== undefined
+    await letGoOfHeld(capture, problems)
     say({ again: [...again].map(([session, files]) => [session, [...files]] as const), upkeep: upkeepOf(capture), rewrote })
   } catch (error) {
     say({ error: error instanceof Error ? error.message : String(error) })
@@ -624,7 +625,7 @@ export async function serve(device: Device, names?: RelayNames, cloudflare?: Clo
   let isRewriting = true
   const upkeepInJob = (): Promise<void> =>
     jobs.inTurn('', async () => {
-      if (!isRewriting && !isUpkeepDue(capture)) return
+      if (!isRewriting && !isUpkeepDue(capture) && letGoDue(capture).length === 0) return
       const codeBusy = [...new Set([...capture.codeRuns.keys(), ...capture.codeWaiting.keys()])]
       const { again = [], upkeep, rewrote = false } = await runJob({ upkeep: { ...upkeepOf(capture), codeBusy } }, 'the seals and rewrites')
       if (upkeep !== undefined) keepUpkeep(capture, upkeep)
