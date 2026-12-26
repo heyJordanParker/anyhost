@@ -10,7 +10,7 @@ import { BATCHES, MAX_KEYS, MAX_MESSAGE_BYTES, MAX_OPS, type BatchFrame, type By
 import type { Backup } from './backup.ts'
 import { followHolders, type Holders } from './claims.ts'
 import { captureCode, partPath, restoreCode, type CodeCapture } from './code.ts'
-import { devicesOf, sessionFolders, stateFolder, type DataFolder, type Device, type MachineRoots } from './device.ts'
+import { devicesOf, stateFolder, type DataFolder, type Device, type MachineRoots } from './device.ts'
 import { isCodeKept, keepCodeFile, keptCodeOf, partsIn, readCodeFile, recordKeptCode } from './kept.ts'
 import type { Call, Read, ReadsKept, Relay } from './relay.ts'
 import { relocate } from './relocate.ts'
@@ -91,7 +91,6 @@ export type IndexedSession = {
   readonly roles?: readonly Role[]
   readonly size: number
   readonly deleted: boolean
-  readonly board?: boolean
 } & Facts
 export type Code = { readonly captureCode: typeof captureCode; readonly restoreCode: typeof restoreCode }
 export type Repository = NonNullable<ReturnType<CmodInterfaces['cmod/Sessions']['methods']['repository']>>
@@ -2330,14 +2329,11 @@ type BuiltIndex = { readonly cursor: number; readonly readAllAt: number; readonl
 
 const builtIndexes = new WeakMap<Database, BuiltIndex>()
 
-const boardPrefix = (): string => `${sessionFolders()}/`
-
-const entryOf = (row: SessionRow, isOnBoard: boolean, unkept: readonly string[] | undefined): IndexedSession => ({
+const entryOf = (row: SessionRow, unkept: readonly string[] | undefined): IndexedSession => ({
   id: row.id, tool: row.tool, title: row.title, named: row.title_rank >= NAMED_RANK, firstPrompt: row.first_prompt, cwd: row.cwd, repo: row.repo, ...(row.repo_url === '' ? {} : { repoUrl: row.repo_url }), repoFolder: row.repo_folder,
   entrypoint: row.entrypoint, lastSaid: row.last_said, lastActivity: row.last_activity, lastPromptAt: row.last_prompt_at, source: row.source, ...(row.instance === '' ? {} : { instance: row.instance }), ...(row.roles === '' ? {} : { roles: JSON.parse(row.roles) as Role[] }), size: row.size,
   deleted: unkept !== undefined && !unkept.some((path) => existsSync(path)),
   ...factsOf(row.metadata, row.entrypoint, row.parent),
-  ...(isOnBoard ? { board: true } : {}),
 })
 
 const byActivity = (a: IndexedSession, b: IndexedSession): number => (a.lastActivity < b.lastActivity ? 1 : a.lastActivity > b.lastActivity ? -1 : 0)
@@ -2347,10 +2343,9 @@ const changeCount = (db: Database): number => db.query<{ changed: number }, []>(
 function readWholeIndex(db: Database): BuiltIndex {
   return db.transaction((): BuiltIndex => {
     const cursor = changeCount(db)
-    const onBoard = new Set(db.query<{ session: string }, [string]>('select distinct session from files where path >= ?1 and path < ?1 || char(0x10FFFF)').all(boardPrefix()).map(({ session }) => session))
     const transcripts = new Map<string, TranscriptRow[]>()
     for (const row of db.query<TranscriptRow, []>(`select session, path, sha256 != '' as kept from files where ${IS_TRANSCRIPT_PATH}`).all()) transcripts.set(row.session, [...(transcripts.get(row.session) ?? []), row])
-    const entries = new Map(db.query<SessionRow, []>('select * from sessions').all().map((row) => [row.id, entryOf(row, onBoard.has(row.id), unkeptPathsOf(row.id, transcripts.get(row.id) ?? []))]))
+    const entries = new Map(db.query<SessionRow, []>('select * from sessions').all().map((row) => [row.id, entryOf(row, unkeptPathsOf(row.id, transcripts.get(row.id) ?? []))]))
     db.query('delete from index_changes where changed < ?1 and session not in (select id from sessions) and session not in (select session from files)').run(cursor)
     db.query('update index_pruned set below = ?').run(cursor)
     return { cursor, readAllAt: Date.now(), entries, sessions: [...entries.values()].sort(byActivity) }
@@ -2366,9 +2361,8 @@ function readChangedIndex(db: Database, built: BuiltIndex, cursor: number): Buil
       entries.delete(session)
       continue
     }
-    const isOnBoard = db.query<{ found: number }, [string, string]>('select 1 as found from files where session = ?1 and path >= ?2 and path < ?2 || char(0x10FFFF) limit 1').get(session, boardPrefix()) !== null
     const transcripts = db.query<TranscriptRow, [string]>(`select session, path, sha256 != '' as kept from files where session = ? and ${IS_TRANSCRIPT_PATH}`).all(session)
-    entries.set(session, entryOf(row, isOnBoard, unkeptPathsOf(session, transcripts)))
+    entries.set(session, entryOf(row, unkeptPathsOf(session, transcripts)))
   }
   return { cursor, readAllAt: built.readAllAt, entries, sessions: changed.length === 0 ? built.sessions : [...entries.values()].sort(byActivity) }
 }

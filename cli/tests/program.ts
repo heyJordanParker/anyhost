@@ -485,7 +485,7 @@ export const postTo = async (socket: string, path: string, body: object): Promis
   const answer = await fetch(`http://localhost${path}`, { unix: socket, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
   return { status: answer.status, body: (await answer.json()) as Record<string, unknown> }
 }
-export type ListedAgent = { readonly id: string; readonly status: string; readonly holder: string; readonly deleted: boolean; readonly parent: string; readonly roles?: readonly { readonly name: string; readonly color: string }[]; readonly pinned: string; readonly board?: boolean }
+export type ListedAgent = { readonly id: string; readonly status: string; readonly holder: string; readonly deleted: boolean; readonly parent: string; readonly roles?: readonly { readonly name: string; readonly color: string }[]; readonly pinned: string }
 export type ListedMachine = { readonly id: string; readonly connected: boolean }
 type Listing = { readonly agents: readonly ListedAgent[]; readonly machines: readonly ListedMachine[]; readonly version: string }
 async function watchListing(socket: string, isDone: (listed: Listing) => boolean | Promise<boolean>): Promise<void> {
@@ -607,15 +607,6 @@ export const transcriptsReadOn = (machine: { readonly env: Record<string, string
   const cmod = join(machine.env['XDG_DATA_HOME'] ?? '', 'cmod', 'programs', 'cmod')
   const read = `echo "$*" >> '${seen}/argv.log'; part="$3"; while [ $# -gt 0 ]; do [ "$1" = --transcripts ] && cp -R "$2/projects" '${seen}/'"$part"; shift; done; cat '${seen}/'"$part.json"`
   writeFileSync(cmod, readFileSync(cmod, 'utf8').replace(UNKNOWN_CMOD_COMMAND, `"sessions read "*) ${read} ;;\n  ${UNKNOWN_CMOD_COMMAND}`))
-  return seen
-}
-
-export const boardReadOn = (machine: { readonly env: Record<string, string> }, answers: Readonly<Record<string, unknown>>): string => {
-  const seen = temporaryFolder()
-  for (const [command, answer] of Object.entries(answers)) writeFileSync(join(seen, `${command}.json`), JSON.stringify(answer))
-  const cmod = join(machine.env['XDG_DATA_HOME'] ?? '', 'cmod', 'programs', 'cmod')
-  const read = `echo "$*" >> '${seen}/argv.log'; echo "\${CLAUDE_CODE_SESSION_ID:-\${CMOD_AS:-nobody}}" >> '${seen}/as.log'; command="$2"; read=$(wc -l < '${seen}/argv.log' | tr -d ' '); while [ $# -gt 0 ]; do [ "$1" = --store ] && cp -R "$2" '${seen}/store-'"$read"; shift; done; cat '${seen}/'"$command.json"`
-  writeFileSync(cmod, readFileSync(cmod, 'utf8').replace(UNKNOWN_CMOD_COMMAND, `"board "*) ${read} ;;\n  ${UNKNOWN_CMOD_COMMAND}`))
   return seen
 }
 
@@ -854,6 +845,7 @@ function startCmodServe(machine: { readonly env: Record<string, string> }, relay
     once,
     session: async (id: string) => (await sessionsHere()).find((each) => each.id === id),
     provides: (name: string): Promise<void> => once(() => provided.includes(name)),
+    provided: (): readonly string[] => [...provided],
     listens: (name: string, event: string): Promise<void> => once(() => listening.some((each) => each.name === name && each.event === event)),
     listenerCount: (name: string, event: string): number => listening.filter((each) => each.name === name && each.event === event).length,
     tell,

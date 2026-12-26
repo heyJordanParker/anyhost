@@ -6,7 +6,6 @@ anyhost is a cmod mod and its program, which keep a person's sessions and marks 
 
 - `cmod/Archive`: archives and unarchives a session, lists the archived ones, and tells each change
 - `cmod/Sessions`: the sessions of the machines that are off
-- `cmod/Board`: the Boards of the machines that are off
 - `cmod/Devices`: the person's other machines, and cmod's messages to them
 - `cmod/Repository`: files kept in the person's R2
 - `anyhost/Machines`: lists, adds, removes, and starts sessions on machines

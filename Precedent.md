@@ -22,5 +22,5 @@ anyhost copies one established system for each of its parts.
 - Deviation: pnpm overwrites what is in place, and anyhost keeps it <- a checkout holds the person's own work.
 - A copy of a session another machine holds copies Dropbox's conflicted copy: a turn the Pool refused becomes a fork titled `<title> (conflicted copy from <machine>)`, so no turn is lost.
 - Undo copies Gmail's Undo Send: an action with an undo toast waits in `anyhost.outbox` until the toast hides, and undo drops it.
-- cmod's Board travels with its machine and sessions: anyhost journals `board/` as the history `cmod-board@<device>` and `sessions/<session>/` in that session's journal, so a move carries them, and answers Board reads for a machine that is off from its copy in `boards/<device>`.
+- cmod's Board is one of cmod's replicated databases, so every machine holds all of it, and anyhost answers no read of it. Its files from before 2026-12-20 stay in R2, `board/` as the history `cmod-board@<device>` and `sessions/<session>/` in that session's journal.
 - Deviation: a moved session's paths are rewritten into this machine's <- a moved session must read as local.

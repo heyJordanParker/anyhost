@@ -557,16 +557,10 @@ async function replayJournal(relay: Relay, session: string, { frames, sealedEnd,
   return { files: new Map([...replay.files, ...replay.removed]), deleted: new Set(), code: replay.code, end, sealedEnd, fill, isFromBackup: false }
 }
 
-export async function backupMarkIn(relay: Relay, key: string): Promise<BackupMark> {
+async function backupMarkIn(relay: Relay, key: string): Promise<BackupMark> {
   const got = await relay.runOne({ op: 'get', key })
   if (got.status !== 200) throw new Error(`${key} left the bucket while anyhost read it.`)
   return JSON.parse(new TextDecoder().decode(got.bytes)) as BackupMark
-}
-
-export async function manifestsFrom(capture: Pick<Capture, 'backup'>, device: string, manifests: readonly string[], into: string): Promise<Manifest[]> {
-  const missing = await capture.backup().restorePaths('sessions', device, into, manifests)
-  if (missing.length > 0) throw new Error(`No snapshot of the machine ${device} holds ${missing.join(', ')}.`)
-  return await Promise.all(manifests.map(async (path) => (await Bun.file(join(into, path)).json()) as Manifest))
 }
 
 export async function downloadSession(capture: Pick<Capture, 'relay' | 'backup'>, session: string, into: string, identify: (header: RecordHeader) => string, rootsOf: (device: string) => Protocol.Device['roots'], bases = join(into, 'bases'), isLater: (path: string) => boolean = () => false): Promise<Replayed> {
