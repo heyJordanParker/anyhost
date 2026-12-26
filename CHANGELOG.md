@@ -2,6 +2,11 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.34.2] - 2026-12-26
+
+### Fixed
+- A session moves to a machine whose checkout names the same GitHub repository in its other spelling, `https://` or `git@`. The move failed with "invalid refspec".
+
 ## [0.34.1] - 2026-12-26
 
 ### Fixed
