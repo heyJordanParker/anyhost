@@ -5,13 +5,13 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync
 import { basename, dirname, join } from 'node:path'
 import { MAX_MESSAGE_BYTES } from '../../relay/protocol.ts'
 import {
-  chainOf, changedFiles, CHANGED_FILES, CHUNKED_FROM, compressHot, continueJournal, decompress, encodeRecord, framesOf, isCodePart, journalOf, openCapture, openDatabase, ownIndex, SEAL_EVERY_MS, spoolOf,
+  chainOf, changedFiles, isHeavyUpload, CHANGED_FILES, CHUNKED_FROM, compressHot, continueJournal, decompress, encodeRecord, framesOf, isCodePart, journalOf, openCapture, openDatabase, ownIndex, SEAL_EVERY_MS, spoolOf,
   sealJournal, sealQuiet, sessionsOf, startLineOffsets, uploadSessions, type Problems, type RecordHeader,
 } from '../src/capture.ts'
 import type { Device, MachineRoots } from '../src/device.ts'
 import { UploadQueue } from '../src/serve.ts'
 import { downloadJournal } from '../src/sessions.ts'
-import { messagesOf, transcriptsOn, summarize, UNSUMMARIZED, type Tool } from '../src/transcript.ts'
+import { messagesOf, projectEntriesOnce, transcriptsOn, summarize, UNSUMMARIZED, type Tool } from '../src/transcript.ts'
 import { MEMORY, failTest, memoryRelay, noCode, welcomed, type MemoryRelay } from './memory.ts'
 import { SESSION, spawnForTest, temporaryFolder } from './program.ts'
 
@@ -210,6 +210,40 @@ test('a frame over 1 MiB goes up by HTTP beside the request, and the journal rea
   expect(relay.requests.flat().some((op) => op.op === 'put' && op.key === frame?.key)).toBe(false)
   const replayed = await downloadJournal(capture.relay, SESSION, temporaryFolder(), ({ path }) => path)
   expect(toolResults.map((path) => readFileSync(replayed.files.get(path)?.staged ?? '', 'utf8'))).toEqual(incompressible)
+})
+
+test("code that waits for its upload takes none of the server's memory, and more than 1 MiB of it goes up in a process of its own", async () => {
+  const relay = await memoryRelay()
+  const { transcript, capture, roots } = machine(deviceA, relay, temporaryFolder(), {
+    captureCode: async (_folder, session) => ({ header: new TextEncoder().encode(session), parts: [{ path: `anyhost:code/${session}/parts/${session}`, bytes: new Uint8Array(16 * 2 ** 20).fill(session.charCodeAt(0)) }] }),
+    restoreCode: async (_header, _readPart, at) => at,
+  })
+  const sessions = Array.from({ length: 10 }, () => crypto.randomUUID()).map((session) => ({ session, tool: 'claude' as const, paths: new Set([join(dirname(transcript), `${session}.jsonl`)]) }))
+  for (const { session, paths } of sessions) for (const path of paths) writeFileSync(path, (lines[1] ?? '').replace(SESSION, session))
+  Bun.gc(true)
+  const before = process.memoryUsage().external
+  await Promise.all(uploadSessions(capture, sessions, failTest).map(([, left]) => left))
+  while (capture.codeRuns.size > 0) await Promise.all(capture.codeRuns.values())
+  Bun.gc(true)
+
+  expect((process.memoryUsage().external - before) / 2 ** 20).toBeLessThan(32)
+  expect(await isHeavyUpload(capture, { session: sessions[0]?.session ?? '', tool: 'claude', paths: new Set() }, projectEntriesOnce(roots))).toBe(true)
+})
+
+test('code that waits when the program ends goes up after its next start, so R2 lacks no part a later record names', async () => {
+  const relay = await memoryRelay()
+  const folder = temporaryFolder()
+  const part = { path: `anyhost:code/${SESSION}/parts/dd44`, bytes: new TextEncoder().encode('an edit') }
+  const code = { captureCode: async () => ({ header: new TextEncoder().encode('header 1'), parts: [part] }), restoreCode: async (_header: unknown, _readPart: unknown, at: string) => at }
+  const ended = machine(deviceA, relay, folder, code)
+  writeFileSync(ended.transcript, lines[1] ?? '')
+  await ended.upload(ended.transcript)
+  await ended.capture.codeRuns.get(SESSION)
+  ended.capture.relay.close()
+
+  await machine(deviceA, relay, folder, code).upload(`${TRIP}/`)
+
+  expect(recordsOf(await relay.hotBytes(SESSION)).filter(({ header }) => isCodePart(header.path) || header.path.endsWith('/')).map(({ header, text }) => `${header.path} ${text}`)).toEqual([`${part.path} an edit`, `${TRIP}/ header 1`])
 })
 
 test('a code record whose upload failed goes up with the next drain, since captureCode counts its parts as written', async () => {

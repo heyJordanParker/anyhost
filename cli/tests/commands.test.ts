@@ -144,7 +144,7 @@ test('GET /debug/memory says what the program holds, before and after a collecti
   expect(memory.before.rss).toBeGreaterThan(0)
   expect(memory.afterCollection.rss).toBeGreaterThan(0)
   expect(memory.objects['string']).toBeGreaterThan(0)
-  expect(memory.held).toMatchObject({ codeWaiting: 0, codeWaitingBytes: 0 })
+  expect(memory.held).toMatchObject({ codeCaptures: 0 })
 }, 60_000)
 
 test('GET /debug/profile samples the program for the seconds it names, as pprof profiles a Go server, and refuses a length out of range', async () => {

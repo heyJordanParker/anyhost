@@ -5,7 +5,7 @@ import { MAX_KEYS } from '../../relay/protocol.ts'
 import { backupMarkOf, basesOf, bornCurrent, bytesOfChunks, chainOf, changedFiles, chunkReader, chunksPrefix, decompressDelta, deleteFrames, downloadBase, hasNoRoom, isTranscript, journalIn, journalOf, journalPrefix, keptAnswer, LET_GO, RECENT_MS, sealJournal, sha256, type Capture, type ChunkReader, type Problems, type RecordHeader } from './capture.ts'
 import { partPath } from './code.ts'
 import { stateFolder } from './device.ts'
-import { codePathsOf, keepCodeFile, manifestOf, partsIn, recordKeptCode, type Manifest } from './kept.ts'
+import { codePathsOf, isCodeWaiting, keepCodeFile, manifestOf, partsIn, recordKeptCode, type Manifest } from './kept.ts'
 
 const PASS_MS = 20_000
 const COPY_MS = 5 * 60_000
@@ -115,7 +115,7 @@ export async function keepCode(capture: Capture, session: string): Promise<void>
 export async function letGo(capture: Capture, session: string, problems: Problems): Promise<boolean> {
   const { relay, db, device } = capture
   const journal = journalOf(db, session)
-  if (journal === undefined || capture.codeRuns.has(session) || capture.codeWaiting.has(session)) return false
+  if (journal === undefined || capture.codeRuns.has(session) || isCodeWaiting(db, session)) return false
   if (!hasTranscript(capture, session) || (await changedFiles(capture, 0, session)).size > 0) return false
   if ((await sealJournal(capture, session, journal.tool, problems)).size > 0) return false
   const mark = backupMarkOf(session, journal.end)

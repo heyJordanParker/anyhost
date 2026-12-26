@@ -5,6 +5,7 @@ import { openBackup, type Backup } from '../src/backup.ts'
 import { captureCode, restoreCode } from '../src/code.ts'
 import { journalOf, letGoOf, sealJournal, sealQuiet, startCode, writeIndex, type Capture, type Code } from '../src/capture.ts'
 import type { Device } from '../src/device.ts'
+import { isCodeWaiting } from '../src/kept.ts'
 import { codeDue, copyCode, keepCode, letGo, letGoDue, letGoOfHeld } from '../src/letgo.ts'
 import { restore } from '../src/resume.ts'
 import { recordBackedUp, sessionsToBackUp } from '../src/snapshots.ts'
@@ -48,7 +49,7 @@ async function snapshot({ capture }: Computer, isHeld = true): Promise<void> {
 
 async function uploadCode({ capture, work }: Computer): Promise<void> {
   startCode(capture, SESSION, 'claude', failTest, true)
-  while (capture.codeRuns.has(SESSION) || capture.codeWaiting.has(SESSION)) {
+  while (capture.codeRuns.has(SESSION) || isCodeWaiting(capture.db, SESSION)) {
     await capture.codeRuns.get(SESSION)
     await uploadFiles(capture, SESSION, `${work}/`)
   }

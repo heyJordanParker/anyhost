@@ -55,7 +55,7 @@ type CodeRecord = {
 
 type Part = { readonly hash: string; readonly size: number; readonly bytes?: Uint8Array }
 
-export type CodeCapture = { readonly header: Uint8Array; readonly parts: readonly { readonly path: string; readonly bytes: Uint8Array }[] }
+export type CodeCapture = { readonly header: Uint8Array; readonly parts: readonly { readonly path: string; readonly bytes: Uint8Array }[]; readonly counted?: () => Promise<void> }
 
 type Repository = {
   readonly kind: 'repo' | 'folder'
@@ -564,9 +564,11 @@ export async function captureCode(folder: string, session: string): Promise<Code
   )
   const fresh = [...parts.values()].filter((part) => records.has(part.hash) && !held.has(part.hash))
   const patches = Object.fromEntries([...used].filter(([, part]) => records.has(part.hash)).map(([key, part]) => [key, [part.hash, part.size] as const]))
-  await saveJournaled(repo, session, { parts: [...held, ...fresh.map((part) => part.hash)], bundles: bundles.map(({ hash, size }) => ({ hash, size })), bundled, patches })
-  recorded.set(session, fingerprint)
-  return { header, parts: fresh.map((part) => ({ path: partPath(session, part.hash), bytes: part.bytes ?? new Uint8Array() })) }
+  const counted = async (): Promise<void> => {
+    await saveJournaled(repo, session, { parts: [...held, ...fresh.map((part) => part.hash)], bundles: bundles.map(({ hash, size }) => ({ hash, size })), bundled, patches })
+    recorded.set(session, fingerprint)
+  }
+  return { header, parts: fresh.map((part) => ({ path: partPath(session, part.hash), bytes: part.bytes ?? new Uint8Array() })), counted }
 }
 
 async function bundlesOf(repo: Repository, session: string, keep: string | null, remote: Remote | null, journaled: Journaled): Promise<{ bundles: Part[]; bundled: string | null }> {
