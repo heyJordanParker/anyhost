@@ -12,10 +12,10 @@ async function leftBy(shared: string, args: readonly string[], ending = ''): Pro
   for (const file of files) {
     writeFileSync(
       file,
-      `import { test } from 'bun:test'
-import { mkdtempSync } from 'node:fs'
+      `import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { temporaryFolder } from '${join(import.meta.dir, 'program.ts')}'
+import { spawnForTest, temporaryFolder } from '${join(import.meta.dir, 'program.ts')}'
+import { test } from '${join(import.meta.dir, 'test.ts')}'
 test('makes folders', async () => { temporaryFolder(); mkdtempSync(tmpdir() + '/program-'); ${ending} })
 `,
     )
@@ -32,9 +32,11 @@ test('a run of several test files side by side leaves nothing in the temporary f
   expect(await leftBy(temporaryFolder(), ['--parallel=2'])).toEqual([])
 })
 
-test('the next run deletes the files of a run that was killed halfway', async () => {
+test('the next run stops the programs of a run that was killed halfway, and deletes its files', async () => {
   const shared = temporaryFolder()
+  const writes = "const write = () => require('node:fs').mkdirSync(process.env.TMPDIR + '/written', { recursive: true }); write(); setInterval(write, 5); process.stdout.write('.')"
+  const killed = `const program = spawnForTest([process.execPath, '-e', ${JSON.stringify(writes)}]); await program.stdout.getReader().read(); process.kill(process.pid, 'SIGKILL')`
 
-  expect((await leftBy(shared, [], "process.kill(process.pid, 'SIGKILL')")).length).toBe(1)
+  expect((await leftBy(shared, [], killed)).length).toBe(1)
   expect(await leftBy(shared, [])).toEqual([])
 })

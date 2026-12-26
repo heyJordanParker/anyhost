@@ -345,6 +345,7 @@ export async function machineFor(relay: MemoryRelay, device: Device, person: Rec
     XDG_STATE_HOME: join(folder, 'state'),
     XDG_DATA_HOME: join(folder, 'data'),
     CLAUDE_CONFIG_DIR: join(home, '.claude'),
+    TMPDIR: tmpdir(),
     CLAUDE_CODE_TMPDIR: join(folder, 'tmp'),
     CODEX_HOME: join(home, '.codex'),
     CLAUDE_CODE_EXECPATH: join(folder, 'bin', 'claude'),
