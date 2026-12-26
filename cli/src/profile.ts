@@ -1,4 +1,4 @@
-import { profile } from 'bun:jsc'
+import { heapStats, profile } from 'bun:jsc'
 
 type Frame = { readonly name: string; readonly line: number; readonly column: number }
 type Traces = { readonly traces: readonly { readonly frames: readonly Frame[] }[] }
@@ -33,4 +33,14 @@ export function profiled(seconds: number): Promise<Profile> {
     return { seconds, samples: traces.length, self: ranked(self), total: ranked(total), stacks: ranked(stacks), functions }
   })().finally(() => (profiling = undefined))
   return profiling
+}
+
+export type Memory = { readonly before: NodeJS.MemoryUsage; readonly afterCollection: NodeJS.MemoryUsage; readonly objects: Readonly<Record<string, number>>; readonly held: Readonly<Record<string, number>> }
+
+export function memoryNow(held: () => Readonly<Record<string, number>>): Memory {
+  const before = process.memoryUsage()
+  const objects = Object.fromEntries(Object.entries(heapStats().objectTypeCounts).sort((a, b) => b[1] - a[1]).slice(0, SHOWN))
+  const holding = held()
+  Bun.gc(true)
+  return { before, afterCollection: process.memoryUsage(), objects, held: holding }
 }
