@@ -2,6 +2,17 @@
 
 What changed in each version of anyhost, for the people who use it. cmod publish releases the section for the version, and cmod's Settings shows it.
 
+## [0.35.0] - 2026-12-27
+
+### Changed
+- R2 no longer stores a session twice. Once a session is unused for a day and the backup holds it whole, with its uncommitted code, its older copy leaves R2. No file of a session on your computers changes.
+- When the computer a session is on is off, a session unused for a day opens on another computer up to 1.5 seconds later than before.
+
+### Fixed
+- A session's tab stays open in Herdr when the session moves to another computer.
+- A line that a session writes right after another one shows in the list at once.
+- A session is read from the backup also when your home folder has a long path.
+
 ## [0.34.7] - 2026-12-27
 
 ### Fixed
