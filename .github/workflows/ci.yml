@@ -5,6 +5,7 @@ on:
     branches: ['th_*', 'release-*']
     paths-ignore: ['.claude-plugin/marketplace.json']
   pull_request:
+  workflow_dispatch:
 
 permissions:
   actions: read
@@ -120,7 +121,7 @@ jobs:
 
   release:
     needs: [mod, program]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release-')
+    if: startsWith(github.ref, 'refs/heads/release-')
     concurrency:
       group: release
     runs-on: ubuntu-latest

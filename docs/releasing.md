@@ -1,6 +1,6 @@
 # Releasing
 
-`main` is the development branch and `release` the production branch. `main` takes only finished work, so a version is `main` whole. Pushing it as `release-<version>` releases it. A push to `main` releases nothing, and only a release moves `release`. The [CI workflow](../.github/workflows/ci.yml) tests the release branch on Linux, which the Mac you push from does not run, then runs `cmod publish`, which builds the `anyhost` program, attaches it to a GitHub release, and points the mod's marketplace at the new version. Claude Code then updates everyone who installed anyhost.
+`main` is the development branch and `release` the production branch. `main` takes only finished work, so a version is `main` whole. Pushing it as `release-<version>` and starting that branch's run releases it. A push to `main` releases nothing, and only a release moves `release`. The [CI workflow](../.github/workflows/ci.yml) tests the release branch on Linux, which the Mac you push from does not run, then runs `cmod publish`, which builds the `anyhost` program, attaches it to a GitHub release, and points the mod's marketplace at the new version. Claude Code then updates everyone who installed anyhost.
 
 ## Release a version
 
@@ -18,11 +18,14 @@
    git push origin <release thread id>:main
    ```
 
-5. Push that commit as the release branch, which releases it:
+5. Push that commit as the release branch, and start its run, which releases it:
 
    ```bash
    git push origin <release thread id>:release-<version>
+   gh workflow run ci.yml --ref release-<version>
    ```
+
+   GitHub starts no run by itself here: the workflow ignores a push that changes nothing but `marketplace.json`, and a new branch at a commit GitHub already has changes nothing.
 
    When a job fails for a reason outside the code, start its run again: each step skips what is already done. A job whose tests failed stays red on that commit, so push the fix.
 
