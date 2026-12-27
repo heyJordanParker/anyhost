@@ -21,12 +21,12 @@ anyhost keeps every Claude Code session of every machine the Architect works on 
 ## Commands
 
 - The program's tests need `relay/dist/relay.js`, which `bun run --cwd cli check` builds, and `bun install --cwd relay` for Miniflare.
-- `main` is the development branch and `release` the production branch, which only `cmod publish` in CI moves. `main`'s ruleset refuses a commit without green `mod` and `program` checks, so a change lands by pushing `land/<thread id>` and, once its CI run is green, pushing that commit to `main`. The release job alone bypasses the ruleset, with the deploy key `RELEASE_DEPLOY_KEY`, because GitHub lets no app bypass a ruleset on a personal account.
-- A version is released by pushing `release-<version>`, cut from the last version's tag with the finished commits picked onto it, as `docs/releasing.md` says. A push to `main` releases nothing.
+- `main` is the development branch and `release` the production branch, which only `cmod publish` in CI moves. `main`'s ruleset refuses a commit without green `mod` and `program` checks, so a thread is built on a branch named after it, which CI runs, and `main` takes that branch once the run is green and the thread is accepted. After a rebase, CI runs again first. The release job alone bypasses the ruleset, with the deploy key `RELEASE_DEPLOY_KEY`, because GitHub lets no app bypass a ruleset on a personal account.
+- A version is released by pushing `release-<version>`, which is `main` whole, as `docs/releasing.md` says. A push to `main` releases nothing.
 - Unreleased repository code never runs against the live relay: a version it does not know locks the installed anyhost out.
 
-### Run the checks of the part you changed, then push to the land branch
-CI on the land branch is the gate. It runs every check and every test once on Linux, as devbox runs, so none of them runs whole on a Mac.
+### Run the checks of the part you changed, then push the thread's branch
+CI on the thread's branch is the gate. It runs every check and every test once on Linux, as devbox runs, so none of them runs whole on a Mac.
 - `cli/`: `bun run --cwd cli check` type-checks the program, and `bun cli/timed.ts bun test --cwd cli ./tests/<name>.test.ts` runs one test file. Run the files that cover the change.
 - `relay/`: `bun run --cwd relay check` type-checks the Worker against Cloudflare's types, and `bun cli/timed.ts bun test ./relay/relay.test.ts` runs its tests.
 - `src/`, `hooks/`, `setup/`, `types/` and `tests/`: `bun cli/timed.ts bun test ./tests/mod.test.ts` runs the mod's tests. CI's `cmod check .` also type-checks and lints them.

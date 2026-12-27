@@ -1,22 +1,27 @@
 # Releasing
 
-`main` is the development branch and `release` the production branch. A version is released from a branch of its own, `release-<version>`, so work on `main` that is not finished neither ships nor holds a finished fix back. A push to `main` releases nothing, and only a release moves `release`. The [CI workflow](../.github/workflows/ci.yml) tests the release branch on Linux, which the Mac you push from does not run, then runs `cmod publish`, which builds the `anyhost` program, attaches it to a GitHub release, and points the mod's marketplace at the new version. Claude Code then updates everyone who installed anyhost.
+`main` is the development branch and `release` the production branch. `main` takes only finished work, so a version is `main` whole. Pushing it as `release-<version>` releases it. A push to `main` releases nothing, and only a release moves `release`. The [CI workflow](../.github/workflows/ci.yml) tests the release branch on Linux, which the Mac you push from does not run, then runs `cmod publish`, which builds the `anyhost` program, attaches it to a GitHub release, and points the mod's marketplace at the new version. Claude Code then updates everyone who installed anyhost.
 
 ## Release a version
 
-1. Cut the branch at the last version's tag, and pick each finished thread's commits onto it, oldest first. A fix that does not apply builds on unfinished work, and waits for it.
+1. Start the release thread's branch on `main`:
 
    ```bash
-   git switch --create release-<version> v<last version>
-   git cherry-pick <commit>...
+   git switch --create <release thread id> origin/main
    ```
 
 2. Raise `version` in `.claude-plugin/plugin.json` and in `package.json`, and add a `## [<version>] - <date>` section to `CHANGELOG.md` with what changed for the people who use anyhost, then run `cmod check .`, which refuses two versions that differ. All three go in one commit, `chore: release <version>`. `cmod publish` refuses a version without a section. The relay refuses an anyhost older than the newest one a machine connected with, so a linked checkout that ran an unreleased version leaves the machine refused once it is unlinked. The `anyhost` program prints the same version, because it reads that file when it is built. On a machine whose anyhost is `cmod link`ed to this checkout, run `cmod setup .` right after: cmod's link watch installs the program at the new version, while its setup record stays at the old one until setup runs, and the relay refuses the older program anyhost last connected with (4426), so the service restarts in a loop until then.
 3. Run `bun install`, `bun install --cwd cli` and `bun install --cwd relay`, then the checks `.claude/CLAUDE.md` names for the parts the release changes.
-4. Push the branch, which releases it:
+4. Push the thread's branch. Once its CI run is green and the thread is accepted, bring it to `main`:
 
    ```bash
-   git push origin release-<version>
+   git push origin <release thread id>:main
+   ```
+
+5. Push that commit as the release branch, which releases it:
+
+   ```bash
+   git push origin <release thread id>:release-<version>
    ```
 
    When a job fails for a reason outside the code, start its run again: each step skips what is already done. A job whose tests failed stays red on that commit, so push the fix.
@@ -31,7 +36,7 @@ CI then:
    - runs `bun run build` in `cli/` for every machine `package.json`'s `os` and `cpu` allow, which compiles `anyhost-darwin-arm64`, `anyhost-darwin-x64`, `anyhost-linux-arm64`, and `anyhost-linux-x64` with `bun build --compile`;
    - writes `SHA256SUMS` for the release archive and the program;
    - commits `.claude-plugin/marketplace.json`, which names the release archive and its sha256, as a second `release v<version>` commit, tags that commit `v<version>`, creates the GitHub release with every file attached and the version's changelog section as its notes, then pushes the `release` branch and the release branch;
-4. commits the version, its changelog section and `marketplace.json` to `main` as `chore: main lists anyhost <version>`, where Claude Code reads which version is newest.
+4. commits `marketplace.json` to `main` as `chore: main lists anyhost <version>`, where Claude Code reads which version is newest.
 
 ## See what a release would hold
 
