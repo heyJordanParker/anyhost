@@ -105,7 +105,7 @@ The backup owns the history, and the older store is the working copy of a move.
 - **A restore** reads the older store for a session it still holds, and the newest snapshot that holds it for any other. Today it finds only the single-session snapshots of 12-22. `restoreCode` takes the record and its parts from either.
 - **One snapshot** of all of them every 15 minutes when one changed. restic stores only new parts.
 - **An older version** of a file stays 7 days, as today. A conversation that is gone from the disk by accident holds back the cleanup, and `anyhost doctor` names it. A purged one does not.
-- **The 508 sessions** are placed on the Mac Studio first, as `anyhost resume` places one.
+- **The sessions that stand on no computer** stay in the older store as they are. `letGo` passes over a session with no transcript on its computer.
 - **What leaves:** the journal and chunks of a session unused for a day, once a snapshot newer than its last use holds it with its code. Also 3.4 GB of batches of dropped Codex sessions, and the 5,522 single-session snapshots of 12-22.
 - **A session in use that is too big to tidy** starts over: once the backup holds it with its code, its older copy goes between two turns, and its files go up again from the start. [start-over.md](start-over.md) has the steps.
 - **Nothing leaves early:** R2 can't undo a delete. So first every session has its snapshot, 50 random ones and every code copy read back equal. So it ships in two releases. The first fills the backup and reads from it, and deletes nothing. The second deletes, once every computer runs the first and the reads were equal. [handover.md](handover.md) has the marks and tables of the handover.
