@@ -31,6 +31,12 @@ CI on the thread's branch is the gate. It runs every check and every test once o
 - `relay/`: `bun run --cwd relay check` type-checks the Worker against Cloudflare's types, and `bun cli/timed.ts bun test ./relay/relay.test.ts` runs its tests.
 - `src/`, `hooks/`, `setup/`, `types/` and `tests/`: `bun cli/timed.ts bun test ./tests/mod.test.ts` runs the mod's tests. CI's `cmod check .` also type-checks and lints them.
 
+### Validate a release, then let it go out
+anyhost's one User is the Architect, and a release reaches every machine he works on at once, so a bug fix goes out as soon as this round passes:
+- On the release branch, `cmod publish --dry-run .` builds the release and prints what it holds.
+- `gh workflow run ci.yml --ref release-<version>` starts the run that tests every part on Linux and publishes only once all of them passed.
+- Once it published, `cmod update anyhost`, then `anyhost --version` and `anyhost doctor`, on this Mac, on `mac-studio` and on `devbox`, show the new version and a check beside each part. A part without one is a fault of the release, filed with /triage.
+
 ## Code
 
 - A new table, index or trigger of `anyhost.db` goes in `makeTables`, and a change to one that exists is a new step in `MIGRATIONS`.
